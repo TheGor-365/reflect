@@ -56,6 +56,7 @@ function createSessionDeletionListener({verifyAuth,verifyAppCheck,authorizeAccou
       if(result?.revoked!==true) throw Error("invalid-result");
       return respond(res,200,{status:"revoked"},true);
     }catch(error){
+      if(error?.message==="account-revoked") return respond(res,403,{error:"permission-denied"},true);
       if(error?.code==="resource-exhausted") return respond(res,429,{error:"resource-exhausted"},true);
       if(error?.message==="archived-session-deletion-blocked") return respond(res,409,{error:"archived-session"},true);
       if(error?.message==="session-not-found") return respond(res,404,{error:"session-not-found"},true);
@@ -66,11 +67,11 @@ function createSessionDeletionListener({verifyAuth,verifyAppCheck,authorizeAccou
 // Auth must check revocation; App Check must consume tokens. Authorization is
 // privacy-specific, not a paid AI entitlement. No route or secret loading.
 function createSessionDeletionComposition({db,projectId,deleteField,locallyEnabled=false,
-  verifyAuth,verifyAppCheck,authorizeAccount,clock=Date.now}={}){
+  verifyAuth,verifyAppCheck,authorizeAccount,clock=Date.now,accountFenceEnabled=false}={}){
   if(projectId!=="reflect-ai-staging"||typeof locallyEnabled!=="boolean") throw Error("unsafe-deletion-environment");
   if(!locallyEnabled) return null;
-  const retention=createProvenanceRetention({db,projectId,deleteField,requireDeletionFlag:true});
-  const runtime=createSessionDeletionRuntime({db,projectId,locallyEnabled,clock});
+  const retention=createProvenanceRetention({db,projectId,deleteField,requireDeletionFlag:true,accountFenceEnabled});
+  const runtime=createSessionDeletionRuntime({db,projectId,locallyEnabled,clock,accountFenceEnabled});
   return createSessionDeletionListener({verifyAuth,verifyAppCheck,authorizeAccount,rateLimit:runtime.rateLimit,
     revoke:retention.revokeAndDeleteSession});
 }
