@@ -13,7 +13,7 @@ const receiptPath = uid => `_reflectAiPrivate/reflect-8fdc8/attemptOwners/${uid}
 const clone = obj => structuredClone(obj);
 
 class MemoryDb {
-  constructor() { this.docs = new Map(); this.tail = Promise.resolve(); this.reads = []; }
+  constructor() { this.projectId = 'reflect-ai-staging'; this.docs = new Map(); this.tail = Promise.resolve(); this.reads = []; }
   seed(uid = UID) {
     this.docs.set(sessionPath(uid), {
       chatHistory: [{ id: USER_ID, role: "user", content: TEXT }],
@@ -53,11 +53,11 @@ class MemoryDb {
     return next;
   }
 }
-const setup = (provenance = null) => {
+const setup = (provenance = null, accountFenceEnabled = false) => {
   let time = Date.parse("2026-11-13T13:00:00Z");
   const db = new MemoryDb(); db.seed();
   const store = createAiTurnRecovery({
-    db, projectId: "reflect-ai-staging", clock: () => time, provenance
+    db, projectId: "reflect-ai-staging", clock: () => time, provenance, accountFenceEnabled
   });
   return { store, db, tick: ms => { time += ms; } };
 };
@@ -484,4 +484,56 @@ test("R139 rotated recovery configuration still honors private revocation", asyn
   db.docs.set(guardPath, { provenanceRevoked: true });
   await forbid(() => store.persistReply(attempt, signedReply), "permission-denied");
   assert.equal(db.docs.get(receiptPath(UID)).provenance, undefined);
+});
+
+const accountMarker = uid => "_reflectAiPrivate/reflect-8fdc8/accountRevocations/"+uid;
+const statusInput = {uid:UID,sessionId:SID,sourceTurnId:USER_ID};
+test("AD3 account fence denies claim and status before reading owner data",async()=>{
+ const {store,db}=setup(null,true);
+ db.docs.set(accountMarker(UID),{});
+ const before=clone(db.docs);
+ await assert.rejects(store.claim(params()),/account-revoked/);
+ await assert.rejects(store.status(statusInput),/account-revoked/);
+ assert.deepEqual(db.reads,[accountMarker(UID),accountMarker(UID)]);
+ assert.deepEqual(db.docs,before);
+});
+test("AD3 revocation after claim blocks provider start and failure mutation",async()=>{
+ const {store,db}=setup(null,true);
+ const attempt=await store.claim(params());
+ db.docs.set(accountMarker(UID),{revoked:false});
+ const before=clone(db.docs);
+ await assert.rejects(store.providerStarted(attempt),/account-revoked/);
+ await assert.rejects(store.finishFailed(attempt,{beforeProvider:true}),/account-revoked/);
+ assert.deepEqual(db.docs,before);
+});
+test("AD3 late provider reply cannot persist after account revocation",async()=>{
+ for(const provenance of [null,signingOptions]){
+  const {store,db}=setup(provenance,true);
+  const attempt=await store.claim(params());
+  await store.providerStarted(attempt);
+  db.docs.set(accountMarker(UID),{});
+  const before=clone(db.docs);
+  await assert.rejects(store.persistReply(attempt,signedReply),/account-revoked/);
+  await assert.rejects(store.finishFailed(attempt,{beforeProvider:false}),/account-revoked/);
+  assert.deepEqual(db.docs,before);
+  assert.equal(db.docs.get(receiptPath(UID)).billedPossible,true);
+ }
+});
+test("AD3 active owner completes fenced recovery despite foreign marker",async()=>{
+ const {store,db}=setup(signingOptions,true);
+ db.docs.set(accountMarker("other"),{});
+ const attempt=await store.claim(params());
+ await store.providerStarted(attempt);
+ await store.persistReply(attempt,signedReply);
+ assert.equal((await store.status(statusInput)).status,"persisted_reply");
+ assert.ok(db.docs.get(receiptPath(UID)).provenance);
+});
+test("AD3 default off preserves original recovery behavior",async()=>{
+ const {store,db}=setup();
+ db.docs.set(accountMarker(UID),{});
+ const attempt=await store.claim(params());
+ await store.providerStarted(attempt);
+ await store.persistReply(attempt,signedReply);
+ assert.equal((await store.status(statusInput)).status,"persisted_reply");
+ assert.equal(db.reads.includes(accountMarker(UID)),false);
 });
