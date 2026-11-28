@@ -30,6 +30,7 @@ function fakeFirestore() {
   const state = new Map();
   const reads = [], created = [], updates = [];
   const db = {
+    projectId: PROJECT_ID,
     doc(path) {
       if (!path || path.includes("//")) throw Error("invalid Firestore path");
       return {
@@ -41,10 +42,20 @@ function fakeFirestore() {
         }
       };
     },
+    collection(path) {
+      const chain = {
+        doc(id) { return db.collection(path+"/"+id); },
+        collection(id) { return db.collection(path+"/"+id); },
+        where(field, op, value) { assert.deepEqual([field,op,value],["status","==","active"]); return chain; },
+        limit(n) { assert.equal(n,100); return {query:true,path}; }
+      };
+      return chain;
+    },
     async runTransaction(operation) {
       const pending = [];
       const result = await operation({
         async get(ref) {
+          if(ref.query) { reads.push('query:'+ref.path); const docs=[...state].filter(([path,d])=>path.startsWith(ref.path+'/')&&d.status==='active').map(([path,d])=>({id:path.split('/').pop(),data:()=>d})); return {docs,size:docs.length}; }
           reads.push(ref.path);
           const exists = state.has(ref.path);
           return { exists, data: () => state.get(ref.path) };
@@ -70,9 +81,9 @@ function fakeFirestore() {
   };
   return { db, state, reads, created, updates };
 }
-const build = ({ store = fakeFirestore(), now = START } = {}) => ({
+const build = ({ store = fakeFirestore(), now = START, accountFenceEnabled = false } = {}) => ({
   store, api: createContextConsentStore({
-    db: store.db, projectId: PROJECT_ID, clock: () => now
+    db: store.db, projectId: PROJECT_ID, clock: () => now, accountFenceEnabled
   })
 });
 
@@ -301,4 +312,60 @@ test("private Firestore read failures cannot become permission", async () => {
   assert.equal(await api.check({
     uid: UID, grantId: GRANT, sourceId: SESSION, scope: SCOPE
   }), false);
+});
+
+const fencePath = uid => "_reflectAiPrivate/"+NAMESPACE+"/accountRevocations/"+uid;
+const checkInput = {uid:UID,grantId:GRANT,sourceId:SESSION,scope:SCOPE};
+
+test("enabled account fence blocks new grants before quota or session reads",async()=>{
+ const {store,api}=build({accountFenceEnabled:true});
+ store.state.set(sessionPath(),{});
+ store.state.set(fencePath(UID),{});
+ const before=structuredClone(store.state);
+ await assert.rejects(api.execute(grant(),principal()),/account-revoked/);
+ assert.deepEqual(store.reads,[fencePath(UID)]);
+ assert.deepEqual(store.state,before);
+});
+test("revoked account cannot replay or revoke grant, check or list",async()=>{
+ const {store,api}=build({accountFenceEnabled:true});
+ store.state.set(sessionPath(),{});
+ await api.execute(grant(),principal());
+ store.state.set(fencePath(UID),{revoked:false});
+ const before=structuredClone(store.state);
+ store.reads.length=0;
+ await assert.rejects(api.execute(grant(),principal()),/account-revoked/);
+ await assert.rejects(api.execute(revoke(),principal()),/account-revoked/);
+ assert.equal(await api.check(checkInput),false);
+ await assert.rejects(api.list(principal()),/account-revoked/);
+ assert.deepEqual(store.reads,Array(4).fill(fencePath(UID)));
+ assert.deepEqual(store.state,before);
+});
+test("active owner checks and lists in fenced transactions, foreign fence irrelevant",async()=>{
+ const {store,api}=build({accountFenceEnabled:true});
+ store.state.set(sessionPath(),{});
+ store.state.set(fencePath(OTHER_UID),{});
+ await api.execute(grant(),principal());
+ store.reads.length=0;
+ assert.equal(await api.check(checkInput),true);
+ assert.deepEqual(store.reads,[fencePath(UID),grantPath()]);
+ store.reads.length=0;
+ assert.deepEqual(await api.list(principal()),{grants:[{grantId:GRANT,sourceId:SESSION,scope:SCOPE,expiresAtMs:START+TTL_MS}]});
+ assert.deepEqual(store.reads,[fencePath(UID),"query:_reflectAiPrivate/"+NAMESPACE+"/contextGrants/"+UID+"/grants"]);
+ await api.execute(revoke(),principal());
+ assert.equal(await api.check(checkInput),false);
+});
+test("fence read failure denies every consent operation",async()=>{
+ const {store,api}=build({accountFenceEnabled:true});
+ store.db.runTransaction=async fn=>fn({get:async()=>{throw Error("private failure");}});
+ await assert.rejects(api.execute(grant(),principal()),{message:"account-fence-unavailable"});
+ assert.equal(await api.check(checkInput),false);
+ await assert.rejects(api.list(principal()),{message:"account-fence-unavailable"});
+});
+test("default off preserves legacy grant behavior even with marker",async()=>{
+ const {store,api}=build();
+ store.state.set(fencePath(UID),{});
+ store.state.set(sessionPath(),{});
+ await api.execute(grant(),principal());
+ assert.equal(await api.check(checkInput),true);
+ assert.equal(store.reads.includes(fencePath(UID)),false);
 });
