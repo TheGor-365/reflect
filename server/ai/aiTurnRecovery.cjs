@@ -1,4 +1,5 @@
 "use strict";
+const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.cjs");
 
 /**
  * P0.1 opt-in STAGING-only server owned AI turn receipts.
@@ -158,7 +159,7 @@ function validateStatusBody(body) {
   return body;
 }
 
-function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = null }) {
+function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = null, accountFenceEnabled = false }) {
   if (projectId !== PROJECT || !db || typeof db.doc !== "function" ||
       typeof db.runTransaction !== "function" || typeof clock !== "function") {
     fail("unsafe-environment");
@@ -183,6 +184,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       fail("unsafe-environment");
     }
   }
+  const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
   const claimedMessages = new WeakMap();
   const refs = target => ({ session: db.doc(sessionPath(target)),
     receipt: db.doc(receiptPath(target)),
@@ -209,6 +211,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
     if (!nowOk(nowMs)) fail("unavailable");
     const { session, receipt, guard } = refs(target);
     return db.runTransaction(async tx => {
+      if(accountFence) await accountFence.requireActive(tx,target.uid);
       await requireUnrevoked(tx, guard);
       const [stored, prior] = await Promise.all([tx.get(session), tx.get(receipt)]);
       const { hasReply, history, index, data } = checkSession(stored, target, message);
@@ -250,6 +253,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
     const nowMs = clock();
     const { receipt, guard } = refs(target);
     await db.runTransaction(async tx => {
+      if(accountFence) await accountFence.requireActive(tx,target.uid);
       await requireUnrevoked(tx, guard);
       const snap = await tx.get(receipt);
       const data = snap.exists && snap.data();
@@ -264,6 +268,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
     const nowMs = clock();
     const { receipt } = refs(target);
     await db.runTransaction(async tx => {
+      if(accountFence) await accountFence.requireActive(tx,target.uid);
       const snap = await tx.get(receipt);
       const data = snap.exists && snap.data();
       if (!data || data.requestId !== attempt.requestId ||
@@ -285,6 +290,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
     const sourceText = signing ? claimedMessages.get(attempt) : undefined;
     if (signing && typeof sourceText !== "string") fail("permission-denied");
     await db.runTransaction(async tx => {
+      if(accountFence) await accountFence.requireActive(tx,target.uid);
       await requireUnrevoked(tx, guard);
       const [stored, snap] = await Promise.all([tx.get(session), tx.get(receipt)]);
       const { history, hasReply } = checkSession(stored, target, sourceText);
@@ -323,7 +329,10 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
   async function status({ uid, sessionId, sourceTurnId }) {
     const target = validateTurnTarget({ uid, sessionId, sourceTurnId });
     const { session, receipt } = refs(target);
-    const [stored, snap] = await Promise.all([session.get(), receipt.get()]);
+    const [stored, snap] = accountFence ? await db.runTransaction(async tx=>{
+      await accountFence.requireActive(tx,target.uid);
+      return Promise.all([tx.get(session),tx.get(receipt)]);
+    }) : await Promise.all([session.get(), receipt.get()]);
     const { hasReply } = checkSession(stored, target);
     const data = snap.exists ? snap.data() : null;
     const state = publicState(data, hasReply, clock());
