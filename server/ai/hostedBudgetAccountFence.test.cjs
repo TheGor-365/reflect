@@ -36,7 +36,9 @@ test("existing reservation settles after revocation without new reservation or r
  for(const [k,v] of before)if(k!==key)assert.deepEqual(f.docs.get(k),v);
  assert.equal(f.docs.size,before.size);
  await assert.rejects(f.api.reserve({...input,requestId:"request-fixture-0002"}),/account-revoked/);
- await assert.rejects(f.api.finish({uid,requestId:"missing-request-0001",status:"failed",nowMs}),/missing-reservation/);
+ const settled=structuredClone(f.docs);
+ await assert.rejects(f.api.finish({uid,requestId:"missing-request-0001",status:"failed",nowMs}),{name:"PolicyError",code:"missing-reservation",message:"AI request rejected by server policy."});
+ assert.deepEqual(f.docs,settled);
 });
 test("default off retains compatibility and foreign owner marker does not block active owner",async()=>{
  const legacy=fixture(false);legacy.docs.set(marker,{});await legacy.api.reserve(input);
