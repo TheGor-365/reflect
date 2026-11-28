@@ -237,14 +237,17 @@ function createRequestListener({
 // Isolated wiring candidate: only explicit trusted dependencies can exercise
 // the privacy route in tests. Environment activation remains hard-blocked.
 function createPrivacyDeletionRoute({ db, auth, appCheck, deleteField,
-  projectId, locallyEnabled = false } = {}) {
+  projectId, locallyEnabled = false, accountFenceEnabled = false } = {}) {
   const { createTrustedSessionDeletion } = require("../privacy/provenanceRetentionDeletionAuth.cjs");
   return createTrustedSessionDeletion({
-    db, auth, appCheck, deleteField, projectId, locallyEnabled
+    db, auth, appCheck, deleteField, projectId, locallyEnabled, accountFenceEnabled
   });
 }
 
 function createRuntime() {
+  if (process.env.REFLECT_ACCOUNT_FENCE_ENABLED === "yes") {
+    throw Error("AD3 account fence activation blocked pending coordinated review");
+  }
   const enabled = process.env.REFLECT_AI_ENABLED === "yes";
   // R139 privacy lifecycle has not passed activation review. Refuse even an
   // accidentally configured flag; no secret loading or live route yet.
