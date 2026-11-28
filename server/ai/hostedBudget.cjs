@@ -1,4 +1,5 @@
 "use strict";
+const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.cjs");
 
 /**
  * Durable staging budget. No plaintext user content, model output or
@@ -25,11 +26,12 @@ const fail = code => { throw new PolicyError(code); };
 const hash = value => createHash("sha256").update(value).digest("hex");
 const int = value => Number.isSafeInteger(value) && value >= 0;
 
-function createHostedBudget(db, projectId) {
+function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
   if (!STAGING_ID.test(projectId || "") ||
       !db || db.projectId !== projectId ||
       typeof db.runTransaction !== "function" ||
       typeof db.collection !== "function") fail("unsafe-environment");
+  const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
   const root = db.collection(ROOT).doc(NAMESPACE);
   const flag = root.collection("runtimeFlags").doc("ai");
   const ledger = (uid, requestId) => root.collection("requestLedger")
@@ -67,6 +69,7 @@ function createHostedBudget(db, projectId) {
     }
     const estimated = Math.min(LIMITS.maxInputTokens, estimatedRaw);
     return db.runTransaction(async tx => {
+      if(accountFence) await accountFence.requireActive(tx,uid);
       const [flagSnap, ledgerSnap, ownerSnap, globalSnap] = await Promise.all([
         tx.get(flag), tx.get(req), tx.get(keys.owner), tx.get(keys.global)
       ]);
@@ -119,6 +122,8 @@ function createHostedBudget(db, projectId) {
     });
   }
 
+  // Settlement of existing hashed ledger entries must remain possible after revocation.
+  // Never creates a new reservation or refunds reserved money.
   async function finish({ uid, requestId, status, nowMs, actualUsdTicks = null }) {
     if (!["completed", "failed"].includes(status) ||
         (actualUsdTicks !== null && !int(actualUsdTicks)) ||
