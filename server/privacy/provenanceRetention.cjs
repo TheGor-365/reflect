@@ -1,4 +1,5 @@
 "use strict";
+const {createAccountRevocationFence}=require("./accountRevocationFence.cjs");
 
 // C3c.2c prototype. No runtime route, scheduler or live activation.
 // Caller must provide an authenticated server principal and an explicit
@@ -12,7 +13,7 @@ const DELETION_FLAG = "_reflectAiPrivate/reflect-8fdc8/runtimeFlags/sessionDelet
 const JOB_ROOT = "_reflectAiPrivate/reflect-8fdc8/retentionJobs";
 const jobId = (uid, sid) => createHash("sha256").update(JSON.stringify([uid,sid])).digest("hex");
 
-function createProvenanceRetention({ db, projectId, deleteField, workerAttempt = null, clock = Date.now, sweepClaim = null, requireDeletionFlag = false }) {
+function createProvenanceRetention({ db, projectId, deleteField, workerAttempt = null, clock = Date.now, sweepClaim = null, requireDeletionFlag = false, accountFenceEnabled = false }) {
   if (projectId !== "reflect-ai-staging" || !db ||
       typeof db.doc !== "function" || typeof db.collection !== "function" ||
       typeof db.runTransaction !== "function" || typeof deleteField !== "function") {
@@ -25,6 +26,7 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
     throw Error("invalid-retention-attempt");
   }
   if(typeof requireDeletionFlag!=="boolean") throw Error("invalid-deletion-flag");
+  const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
   const sweep=sweepClaim===null?null:validateSweepClaim(sweepClaim);
   if(sweep&&workerAttempt===null) throw Error("invalid-sweep-claim");
   async function requireAttempt(tx, uid, sessionId) {
@@ -128,6 +130,7 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
     const guard = db.doc(`_reflectAiPrivate/reflect-8fdc8/attemptOwners/${uid}/sessions/${sessionId}`);
     const job = db.doc(JOB_ROOT + "/" + jobId(uid, sessionId));
     return db.runTransaction(async tx => {
+      if(accountFence) await accountFence.requireActive(tx,uid);
       if(requireDeletionFlag){
         const flag=await tx.get(db.doc(DELETION_FLAG));
         if(!flag.exists||flag.data()?.enabled!==true) throw Error("session-deletion-disabled");
