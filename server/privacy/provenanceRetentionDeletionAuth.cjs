@@ -30,11 +30,11 @@ function createPrivacyAuthAdapters({db,projectId,auth,appCheck,clock=Date.now}={
   }
   return Object.freeze({verifyAuth,verifyAppCheck,authorizeAccount});
 }
-function createTrustedSessionDeletion({db,projectId,auth,appCheck,deleteField,locallyEnabled=false,clock=Date.now}={}){
+function createTrustedSessionDeletion({db,projectId,auth,appCheck,deleteField,locallyEnabled=false,clock=Date.now,accountFenceEnabled=false}={}){
   if(projectId!=="reflect-ai-staging"||typeof locallyEnabled!=="boolean")
     throw Error("unsafe-privacy-auth-environment");
   if(!locallyEnabled) return null;
   const adapters=createPrivacyAuthAdapters({db,projectId,auth,appCheck,clock});
-  return createSessionDeletionComposition({db,projectId,deleteField,locallyEnabled,clock,...adapters});
+  return createSessionDeletionComposition({db,projectId,deleteField,locallyEnabled,clock,accountFenceEnabled,...adapters});
 }
 module.exports={createPrivacyAuthAdapters,createTrustedSessionDeletion};
