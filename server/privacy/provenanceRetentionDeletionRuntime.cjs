@@ -1,19 +1,22 @@
 "use strict";
+const {createAccountRevocationFence}=require("./accountRevocationFence.cjs");
 // Isolated staging-only runtime. No AI entitlement or provider calls.
 const {DELETION_FLAG}=require("./provenanceRetention.cjs");
 const QUOTA_ROOT="_reflectAiPrivate/reflect-8fdc8/sessionDeletionQuotas";
 const LIMIT=60,WINDOW_MS=3600000;
 const UID=/^[A-Za-z0-9_-]{1,128}$/;
 const fail=code=>{throw Object.assign(Error(code),{code});};
-function createSessionDeletionRuntime({db,projectId,locallyEnabled=false,clock=Date.now}={}){
+function createSessionDeletionRuntime({db,projectId,locallyEnabled=false,clock=Date.now,accountFenceEnabled=false}={}){
   if(projectId!=="reflect-ai-staging"||!db||typeof db.doc!=="function"||
     typeof db.runTransaction!=="function"||typeof locallyEnabled!=="boolean"||
     typeof clock!=="function") fail("unsafe-deletion-environment");
+  const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
   async function rateLimit(uid){
     if(typeof uid!=="string"||!UID.test(uid)) fail("invalid-argument");
     if(!locallyEnabled) fail("unavailable");
     const ref=db.doc(QUOTA_ROOT+"/"+uid),flag=db.doc(DELETION_FLAG);
     return db.runTransaction(async tx=>{
+      if(accountFence) await accountFence.requireActive(tx,uid);
       const [gate,snapshot]=await Promise.all([tx.get(flag),tx.get(ref)]);
       if(!gate.exists||gate.data()?.enabled!==true) fail("unavailable");
       const now=clock();
