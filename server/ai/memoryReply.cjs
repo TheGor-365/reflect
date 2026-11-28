@@ -189,16 +189,17 @@ function createMemoryReplyExecutor({
 
 function createMemoryReplyHandler({
   db, projectId, appId, readSecret, transport, consentStore,
-  clock = Date.now, evidenceV2Enabled = false
+  clock = Date.now, evidenceV2Enabled = false, accountFenceEnabled = false
 }) {
   if (projectId !== PROJECT_ID || appId !== APP_ID ||
       typeof evidenceV2Enabled !== "boolean" ||
       !db || !consentStore || typeof consentStore.check !== "function" ||
       typeof readSecret !== "function" ||
       typeof transport !== "function") fail("unsafe-environment");
+  if(accountFenceEnabled !== false) fail("unsafe-environment"); // Requires trusted fenced consent composition before opt-in.
   return createMemoryReplyExecutor({
-    budget: createHostedBudget(db, projectId),
-    recovery: createAiTurnRecovery({ db, projectId, clock }),
+    budget: createHostedBudget(db, projectId, {accountFenceEnabled}),
+    recovery: createAiTurnRecovery({ db, projectId, clock, accountFenceEnabled }),
     memory: createSessionMemoryAdapter({ db, consentStore, projectId }),
     adapter: createXaiProviderAdapter({
       readSecret, transport, timeoutMs: 20000, evidenceV2Enabled
