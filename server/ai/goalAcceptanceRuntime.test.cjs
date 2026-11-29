@@ -4,10 +4,10 @@ const assert = require("node:assert/strict");
 const { createGoalAcceptanceRuntime, LIMIT, HOUR_MS } = require("./goalAcceptanceRuntime.cjs");
 const ROOT = "_reflectAiPrivate/reflect-8fdc8";
 const FLAG = ROOT + "/runtimeFlags/goalAcceptance";
-function fixture(locallyEnabled = true) {
+function fixture(locallyEnabled = true, accountFenceEnabled=false) {
   const docs = new Map();
   let now = HOUR_MS * 100, tail = Promise.resolve(), reads = 0;
-  const db = { doc: path => ({ path, async get() {
+  const db = { projectId:"reflect-ai-staging", doc: path => ({ path, async get() {
     reads++; return { exists: docs.has(path), data: () => structuredClone(docs.get(path)) };
   }}), runTransaction(work) {
     const execute = async () => {
@@ -20,7 +20,7 @@ function fixture(locallyEnabled = true) {
     const next = tail.then(execute); tail = next.catch(() => {}); return next;
   }};
   const runtime = createGoalAcceptanceRuntime({db, projectId:"reflect-ai-staging",
-    locallyEnabled, clock: () => now});
+    locallyEnabled, accountFenceEnabled, clock: () => now});
   return { docs, runtime, reads: () => reads, advance: ms => { now += ms; } };
 }
 const denied = (call, code) => assert.rejects(call, e => e.code === code);
@@ -65,4 +65,22 @@ test("disabled or malformed storage and invalid UID do not consume quota", async
   await denied(()=>f.runtime.rateLimit("alice"),"unavailable");
   await denied(()=>f.runtime.rateLimit("../bob"),"invalid-argument");
   assert.equal(f.docs.get(ROOT+"/goalAcceptanceQuotas/alice").uid,"bob");
+});
+
+test("account fence denies quota mutation before flag or quota reads",async()=>{
+ const f=fixture(true,true);
+ f.docs.set(FLAG,{enabled:true});
+ f.docs.set(ROOT+"/accountRevocations/alice",{});
+ const before=structuredClone(f.docs);
+ await assert.rejects(f.runtime.rateLimit("alice"),/account-revoked/);
+ assert.equal(f.reads(),1);
+ assert.deepEqual(f.docs,before);
+ await f.runtime.rateLimit("bob");
+ assert.equal(f.docs.get(ROOT+"/goalAcceptanceQuotas/bob").count,1);
+});
+test("default off preserves quota behavior with account marker",async()=>{
+ const f=fixture();f.docs.set(FLAG,{enabled:true});
+ f.docs.set(ROOT+"/accountRevocations/alice",{});
+ await f.runtime.rateLimit("alice");
+ assert.equal(f.docs.get(ROOT+"/goalAcceptanceQuotas/alice").count,1);
 });
