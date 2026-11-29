@@ -208,7 +208,7 @@ function createMemoryReplyHandler({
     adapter: createXaiProviderAdapter({
       readSecret, transport, timeoutMs: 20000, evidenceV2Enabled
     }),
-    readSettings: uid => readOwnerSettings(db, uid),
+    readSettings: uid => readOwnerSettings(db, uid, {projectId,accountFenceEnabled}),
     clock, appId, evidenceV2Enabled
   });
 }
