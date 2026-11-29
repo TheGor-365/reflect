@@ -4,7 +4,7 @@ Repository TheGor-365/reflect. Source branch fix/reflect-goal-suggestion-eligibi
 Authoritative history: docs/roadmap/REFLECT_P0_MEANINGFUL_E2E_SCENARIO_2026-11-24.md. This compact execution plan supersedes scattered NEXT instructions for ordering only, not historical evidence or safety gates.
 
 ## 0. Resume exact checkpoint
-**Current next gate:** A2.1 at `52c850c9dae5aa1543508bb3cfed021775409b17`; A1 below is historical and already verified. Run new accountRuntimeTrust.test.cjs plus related auth/replay/entitlement/accountFenceComposition tests in clean detached review worktree before further edits.
+**Current next gate:** A2.2 at `3bea6091e39395361c63222de4ab9b55ed230e27`; A1 and A2.1 verified. Run candidate HTTP tests and related regression suites before further edits.
 - [x] Remote source checked identical to 045d1f2be37dc2b6bb4d8ff90f8a6b2edc8d58ae on 2026-11-29.
 - [x] Last owner verified local detached HEAD 5530e48bcb52bb773dc14c5c4e87600434b92be4: 198 cumulative + 32 memory/context = 230/230 targeted tests, clean. Read-only tracked runtime inventory subsequently completed there.
 - [x] AD.3c.4c.3a local gate at 045d1f2be37dc2b6bb4d8ff90f8a6b2edc8d58ae: goal quota fence d4face4, composition 6ec31f0, callable guard df1cafd, package dependency 52a317d, two new tests 045d1f2. Owner verified 258/258 plus isolated package smoke.
@@ -105,3 +105,6 @@ Exact detached source HEAD `045d1f2be37dc2b6bb4d8ff90f8a6b2edc8d58ae`. Owner ter
 
 ## A2.1 shared runtime trust candidate — COMMITTED 2026-11-29
 Source HEAD `52c850c9dae5aa1543508bb3cfed021775409b17` (parent implementation `3b1516b7603f8b6e5ba1a45e5e803420f17343b8`). Added server/railway/accountRuntimeTrust.cjs and its test. Explicit default-off factory reuses trusted privacy Auth + consumed App Check + durable replay, checks exact staging metadata and shared Auth/AppCheck app identity, creates fenced AI entitlement and separate privacy authorization. Three synthetic tests authored, NOT yet run. No live runtime registration, provider or cloud calls. A2 remains incomplete; next owner gate exact HEAD, then wire handlers and dispatcher. A3 settings/egress and frontend CI blocker remain open.
+
+## A2.1 VERIFIED / A2.2 COMMITTED — 2026-11-29
+Owner local exact `52c850c9dae5aa1543508bb3cfed021775409b17`: 43/43 pass, zero fail/skip, A2_1_RUNTIME_TRUST_PASS, REVIEW_WORKTREE_CLEAN, NO_PUSH_NO_DEPLOY_NO_PROVIDER_CALLS. A2.2 source commits `30ec69ad824ff6a98828307a53826fdc08665dbc` dispatcher goal route, `9de6d090ad71cc05930381ac10690ac3d25e8086` explicit fenced candidate, `3bea6091e39395361c63222de4ab9b55ed230e27` four synthetic HTTP tests. Candidate reuses shared trusted auth and replay, fenced entitlement, recovery, consent, preview quota and readers, goal acceptance and independent privacy authorization/deletion; hard-off provider, no external transport injection, no live registration. Tests authored not executed. Next exact local gate at 3bea6091, then active-owner composed route checks and A3. A2 not closed; signing parity, SDK integration and full CI remain pending. No deploy or live data access.
