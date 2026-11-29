@@ -322,7 +322,7 @@ test("enabled account fence blocks new grants before quota or session reads",asy
  store.state.set(sessionPath(),{});
  store.state.set(fencePath(UID),{});
  const before=structuredClone(store.state);
- await assert.rejects(api.execute(grant(),principal()),/account-revoked/);
+ await assert.rejects(api.execute(grant(),principal()),{code:"permission-denied"});
  assert.deepEqual(store.reads,[fencePath(UID)]);
  assert.deepEqual(store.state,before);
 });
@@ -333,10 +333,10 @@ test("revoked account cannot replay or revoke grant, check or list",async()=>{
  store.state.set(fencePath(UID),{revoked:false});
  const before=structuredClone(store.state);
  store.reads.length=0;
- await assert.rejects(api.execute(grant(),principal()),/account-revoked/);
- await assert.rejects(api.execute(revoke(),principal()),/account-revoked/);
+ await assert.rejects(api.execute(grant(),principal()),{code:"permission-denied"});
+ await assert.rejects(api.execute(revoke(),principal()),{code:"permission-denied"});
  assert.equal(await api.check(checkInput),false);
- await assert.rejects(api.list(principal()),/account-revoked/);
+ await assert.rejects(api.list(principal()),{code:"permission-denied"});
  assert.deepEqual(store.reads,Array(4).fill(fencePath(UID)));
  assert.deepEqual(store.state,before);
 });
@@ -357,9 +357,9 @@ test("active owner checks and lists in fenced transactions, foreign fence irrele
 test("fence read failure denies every consent operation",async()=>{
  const {store,api}=build({accountFenceEnabled:true});
  store.db.runTransaction=async fn=>fn({get:async()=>{throw Error("private failure");}});
- await assert.rejects(api.execute(grant(),principal()),{message:"account-fence-unavailable"});
+ await assert.rejects(api.execute(grant(),principal()),{code:"unavailable"});
  assert.equal(await api.check(checkInput),false);
- await assert.rejects(api.list(principal()),{message:"account-fence-unavailable"});
+ await assert.rejects(api.list(principal()),{code:"unavailable"});
 });
 test("default off preserves legacy grant behavior even with marker",async()=>{
  const {store,api}=build();
