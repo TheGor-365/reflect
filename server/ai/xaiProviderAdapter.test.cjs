@@ -457,3 +457,33 @@ test("A3 active owner passes all boundaries and storage outage fails closed",asy
  await assert.rejects(unavailable.invoke("Synthetic",null,null,null,"owner-fixture"),denied("unavailable"));
  assert.equal(calls,1);
 });
+
+test("A3.3c observed revocation aborts pending transport without retry",async()=>{
+ let active=true,calls=0,aborted=false;
+ const adapter=createXaiProviderAdapter({ownerPollMs:10,requireOwnerActive:async()=>active,readSecret:()=>FAKE_KEY,transport:(_url,options)=>{
+  calls++;active=false;
+  return new Promise((resolve,reject)=>{
+   const watchdog=setTimeout(()=>reject(Error("fixture watchdog")),500);
+   options.signal.addEventListener("abort",()=>{aborted=true;clearTimeout(watchdog);reject(Error("private abort"));},{once:true});
+  });
+ }});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("permission-denied"));
+ assert.equal(calls,1);assert.equal(aborted,true);
+});
+test("A3.3c polling storage failure aborts transport and stays redacted",async()=>{
+ let calls=0;
+ const adapter=createXaiProviderAdapter({ownerPollMs:10,requireOwnerActive:async()=>{if(calls)throw Error("PRIVATE_STORAGE");return true;},readSecret:()=>FAKE_KEY,transport:(_url,options)=>{
+  calls++;return new Promise((resolve,reject)=>{
+   const watchdog=setTimeout(()=>reject(Error("fixture watchdog")),500);
+   options.signal.addEventListener("abort",()=>{clearTimeout(watchdog);reject(Error("private abort"));},{once:true});
+  });
+ }});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("unavailable"));
+ assert.equal(calls,1);
+});
+test("A3.3c fast response stops polling after completion",async()=>{
+ let checks=0;
+ const adapter=createXaiProviderAdapter({ownerPollMs:100,requireOwnerActive:async()=>{checks++;return true;},readSecret:()=>FAKE_KEY,transport:async()=>success()});
+ await adapter.invoke("Synthetic",null,null,null,"owner-fixture");
+ const settled=checks;await new Promise(resolve=>setTimeout(resolve,150));assert.equal(checks,settled);
+});
