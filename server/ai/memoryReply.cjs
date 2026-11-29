@@ -22,7 +22,7 @@ const { createHostedBudget, MAX_MESSAGE_BYTES } = require("./hostedBudget.cjs");
 const { createAiTurnRecovery } = require("./aiTurnRecovery.cjs");
 const { createSessionMemoryAdapter } = require("./sessionMemory.cjs");
 const { createXaiProviderAdapter } = require("./xaiProviderAdapter.cjs");
-const { readOwnerSettings, settingsForCommittedTurn } =
+const { readOwnerSettings, settingsForCommittedTurn, createProviderOwnerCheck } =
   require("./hostedHandler.cjs");
 const { VERSION } = require("./interactionContract.cjs");
 const { PROJECT_ID } = require("../privacy/contextConsent.cjs");
@@ -72,7 +72,7 @@ function validateMemoryReplyPayload(data) {
 /** Shared core is dependency-injected for isolated, non-billable fixtures. */
 function createMemoryReplyExecutor({
   budget, recovery, memory, adapter, readSettings, clock = Date.now,
-  appId = APP_ID, evidenceV2Enabled = false
+  appId = APP_ID, evidenceV2Enabled = false, requireOwnerActive = null
 }) {
   if (!budget || typeof budget.reserve !== "function" ||
       typeof budget.finish !== "function" ||
@@ -84,7 +84,8 @@ function createMemoryReplyExecutor({
       !adapter || typeof adapter.invoke !== "function" ||
       typeof readSettings !== "function" ||
       typeof clock !== "function" || appId !== APP_ID ||
-      typeof evidenceV2Enabled !== "boolean") {
+      typeof evidenceV2Enabled !== "boolean" ||
+      (requireOwnerActive !== null && typeof requireOwnerActive !== "function")) {
     fail("unsafe-environment");
   }
 
@@ -144,7 +145,7 @@ function createMemoryReplyExecutor({
         authorizedContext: checked
       }, evidenceV2Enabled ? {
         sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
-      } : null);
+      } : null, requireOwnerActive ? uid : undefined);
       // Reply and attempt receipt commit together BEFORE a public HTTP 200.
       await recovery.persistReply(attempt, reply);
       // The previously reserved budget remains held if closeout fails.
@@ -154,6 +155,7 @@ function createMemoryReplyExecutor({
           nowMs: clock(), actualUsdTicks: reply.actualUsdTicks
         });
       } catch { /* Never grant another attempt on ambiguous closeout. */ }
+      if(requireOwnerActive) await requireOwnerActive(uid);
       return Object.freeze({
         text: reply.text,
         ...(reply.interaction ? {
@@ -201,15 +203,16 @@ function createMemoryReplyHandler({
     const {createContextConsentStore}=require("../privacy/contextConsent.cjs");
     consentStore=createContextConsentStore({db,projectId,clock,accountFenceEnabled:true});
   }
+  const requireOwnerActive=createProviderOwnerCheck({db,projectId,accountFenceEnabled});
   return createMemoryReplyExecutor({
     budget: createHostedBudget(db, projectId, {accountFenceEnabled}),
     recovery: createAiTurnRecovery({ db, projectId, clock, accountFenceEnabled }),
     memory: createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceEnabled }),
     adapter: createXaiProviderAdapter({
-      readSecret, transport, timeoutMs: 20000, evidenceV2Enabled
+      readSecret, transport, timeoutMs: 20000, evidenceV2Enabled, requireOwnerActive
     }),
     readSettings: uid => readOwnerSettings(db, uid, {projectId,accountFenceEnabled}),
-    clock, appId, evidenceV2Enabled
+    clock, appId, evidenceV2Enabled, requireOwnerActive
   });
 }
 
