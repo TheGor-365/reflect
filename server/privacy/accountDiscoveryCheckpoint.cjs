@@ -57,6 +57,26 @@ function createAccountDiscoveryCheckpoint(options={}){
    return Object.freeze({...next});
   });
  }
- return Object.freeze({load,advance});
+ // Read one immutable page at a time, with no caller-controlled document path.
+ // This is inspection only: reading a page is not processing or deletion.
+ async function readPage(ticket,revision){
+  if(!Number.isSafeInteger(revision)||revision<1||revision>MAX_PAGES)throw Error("invalid-discovery-revision");
+  const target=ref(ticket);
+  return db.runTransaction(async tx=>{
+   const p=await read(tx,ticket);
+   if(revision>p.revision)throw Error("discovery-page-not-ready");
+   const snap=await tx.get(db.doc(target.path+"/pages/"+String(revision).padStart(5,"0")));
+   const row=snap.data();
+   if(snap.exists!==true||!exact(row,["schemaVersion","uid","stream","revision","sessionIds"])||
+    row.schemaVersion!==1||row.uid!==ticket.uid||row.stream!=="legacy-sessions"||row.revision!==revision||
+    !Array.isArray(row.sessionIds)||row.sessionIds.length>MAX_PAGE||
+    row.sessionIds.some(id=>typeof id!=="string"||!ID.test(id))||
+    new Set(row.sessionIds).size!==row.sessionIds.length||row.sessionIds.length>p.scanned)
+     throw Error("invalid-discovery-page-state");
+   await lease.requireCurrent(tx,ticket);
+   return Object.freeze({revision,sessionIds:Object.freeze([...row.sessionIds])});
+  });
+ }
+ return Object.freeze({load,advance,readPage});
 }
 module.exports={createAccountDiscoveryCheckpoint,ROOT,MAX_PAGES,MAX_PAGE};
