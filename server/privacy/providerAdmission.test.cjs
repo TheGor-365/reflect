@@ -72,3 +72,21 @@ test("pre-dispatch failure releases ticket but ambiguous provider failure retain
  await f.revoke();assert.equal(f.state.get(ROOT+"/"+uid).active.length,1);
  await assert.rejects(f.drain(),/provider-drain-pending/);
 });
+
+test("A3.8 inspection requires revoked owner and never mutates or expires tickets",async()=>{
+ const f=fixture(),ticket=await f.api.admit(uid);
+ await assert.rejects(f.api.inspectRevoked(uid),/account-not-revoked/);
+ await f.revoke();f.advance();const before=structuredClone(f.state);
+ const result=await f.api.inspectRevoked(uid);
+ assert.deepEqual(result,{status:"attention",pendingCount:1,tickets:[{id:ticket.id,admittedAtMs:1000}]});
+ assert.deepEqual(f.state,before);assert.ok(Object.isFrozen(result.tickets[0]));
+ await assert.rejects(f.drain(),/provider-drain-pending/);
+ await f.api.release(ticket);
+ assert.deepEqual(await f.api.inspectRevoked(uid),{status:"drained",pendingCount:0,tickets:[]});
+});
+test("A3.8 inspection denies invalid scope and corrupt state",async()=>{
+ const f=fixture();await f.revoke();
+ await assert.rejects(f.api.inspectRevoked("../foreign"),/invalid-admission-scope/);
+ f.state.set(ROOT+"/"+uid,{schemaVersion:1,active:null});
+ await assert.rejects(f.api.inspectRevoked(uid),/invalid-admission-state/);
+});
