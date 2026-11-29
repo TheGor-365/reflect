@@ -1,5 +1,6 @@
 "use strict";
 // Isolated worker: no timer, public endpoint or live runtime registration.
+const {createAccountRevocationFence}=require("./accountRevocationFence.cjs");
 const {randomUUID} = require("node:crypto");
 const { JOB_ROOT, jobId, createProvenanceRetention } = require("./provenanceRetention.cjs");
 const {eligible,afterFailure,afterSuccess} = require("./provenanceRetentionRetry.cjs");
@@ -9,9 +10,11 @@ const valid = x => typeof x === "string" && ID.test(x);
 const {validateSweepClaim,requireSweep}=require("./provenanceRetentionSweepFence.cjs");
 const LIMIT = 10;
 const ATTEMPT_MS = 300000;
-function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.now}) {
+function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.now,accountFenceEnabled=false}) {
   // Validate dependencies before any queue reads.
-  createProvenanceRetention({db,projectId,deleteField,clock});
+  createProvenanceRetention({db,projectId,deleteField,clock,accountFenceEnabled});
+  const fence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
+  async function active(tx,uid){if(!fence)return true;try{await fence.requireActive(tx,uid);return true;}catch(e){if(e.message==="account-revoked")return false;throw e;}}
   if(typeof clock!=="function") throw Error("invalid-retention-clock");
   function now(){
     const t=clock();
@@ -53,6 +56,7 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
           const snap=await tx.get(ref);
           if(!snap.exists) return {skip:"stale"};
           const row=target(snap.data(),snapshot.id);
+          if(!await active(tx,row.uid))return {skip:"stale"};
           const t=now();
           if(row.status!=="pending") return {skip:"stale"};
           if(!eligible(row,t)) return {skip:"backoff"};
@@ -64,7 +68,7 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
         });
         if(claimed.skip){health[claimed.skip]++;pending++;continue;}
         const {uid,sessionId}=claimed;
-        const retention = createProvenanceRetention({db,projectId,deleteField,clock,workerAttempt:owner,sweepClaim:sweep});
+        const retention = createProvenanceRetention({db,projectId,deleteField,clock,workerAttempt:owner,sweepClaim:sweep,accountFenceEnabled});
         let ok=false, finished=false;
         try {
           const turns=await retention.scrubDeletedSession({sessionId},{uid});
@@ -79,6 +83,7 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
           const row=target(job.data(),snapshot.id), a=attempt(row), t=now();
           if(row.status!=="pending"||row.uid!==uid||row.sessionId!==sessionId||
              !a||a.owner!==owner||a.untilMs<=t) return "stale";
+          if(!await active(tx,uid))return "stale";
           if(ok&&finished){
             const marker=await tx.get(db.doc(`_reflectAiPrivate/reflect-8fdc8/attemptOwners/${uid}/sessions/${sessionId}`));
             const state=marker.exists?marker.data():null;
