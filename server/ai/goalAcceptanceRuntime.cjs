@@ -1,4 +1,5 @@
 "use strict";
+const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.cjs");
 // Isolated runtime dependencies. No environment flag or route registration.
 // One fixed-window counter per owner; no goal text or provider usage.
 const PROJECT = "reflect-ai-staging";
@@ -8,10 +9,11 @@ const HOUR_MS = 3600000;
 const UID = /^[A-Za-z0-9_-]{1,128}$/;
 const fail = code => { throw Object.assign(Error(code), { code }); };
 
-function createGoalAcceptanceRuntime({ db, projectId, locallyEnabled = false, clock = Date.now }) {
+function createGoalAcceptanceRuntime({ db, projectId, locallyEnabled = false, clock = Date.now, accountFenceEnabled=false }) {
   if (projectId !== PROJECT || !db || typeof db.doc !== "function" ||
       typeof db.runTransaction !== "function" || typeof locallyEnabled !== "boolean" ||
       typeof clock !== "function") fail("unsafe-environment");
+  const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
   const flag = db.doc(ROOT + "/runtimeFlags/goalAcceptance");
   async function checkEnabled() {
     if (!locallyEnabled) return false;
@@ -26,6 +28,7 @@ function createGoalAcceptanceRuntime({ db, projectId, locallyEnabled = false, cl
     const hour = Math.floor(now / HOUR_MS);
     const ref = db.doc(ROOT + "/goalAcceptanceQuotas/" + uid);
     return db.runTransaction(async tx => {
+      if(accountFence) await accountFence.requireActive(tx,uid);
       const [enabled, snapshot] = await Promise.all([tx.get(flag), tx.get(ref)]);
       if (!enabled.exists || enabled.data()?.enabled !== true) fail("unavailable");
       const prior = snapshot.exists ? snapshot.data() : null;
