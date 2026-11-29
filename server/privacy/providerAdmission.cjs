@@ -53,6 +53,18 @@ function createProviderAdmission({db,projectId,locallyEnabled=false,clock=Date.n
   if(read(await tx.get(target)).length!==0)throw Error("provider-drain-pending");
   return true;
  }
- return Object.freeze({admit,release,requireDrained});
+ // Trusted operational inspection only. An old ticket is not evidence of
+ // completion. No public route, no mutation, no automatic release.
+ async function inspectRevoked(uid){
+  const target=ref(uid);
+  return db.runTransaction(async tx=>{
+   const marker=await tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/accountRevocations/"+uid));
+   if(marker?.exists!==true)throw Error("account-not-revoked");
+   const active=read(await tx.get(target));
+   return Object.freeze({status:active.length?"attention":"drained",pendingCount:active.length,
+    tickets:Object.freeze(active.map(x=>Object.freeze({id:x.id,admittedAtMs:x.admittedAtMs})))});
+  });
+ }
+ return Object.freeze({admit,release,requireDrained,inspectRevoked});
 }
 module.exports={createProviderAdmission,ROOT,LIMIT};
