@@ -116,19 +116,26 @@ async function readLimitedJson(response) {
 
 function createXaiProviderAdapter({
   transport, readSecret, timeoutMs = DEFAULT_TIMEOUT_MS,
-  evidenceV2Enabled = false
+  evidenceV2Enabled = false, requireOwnerActive = null
 } = {}) {
   // Fail closed. No global fetch, no env fallback, no test fixture in prod.
   if (typeof transport !== "function" ||
       typeof readSecret !== "function" ||
       !Number.isSafeInteger(timeoutMs) ||
       timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS ||
-      typeof evidenceV2Enabled !== "boolean") {
+      typeof evidenceV2Enabled !== "boolean" ||
+      (requireOwnerActive !== null && typeof requireOwnerActive !== "function")) {
     fail("unsafe-environment");
   }
 
   async function invoke(message, interactionConfig = null, consentedContext = null,
-    turnEvidence = null) {
+    turnEvidence = null, ownerUid = undefined) {
+    if(requireOwnerActive !== null && (typeof ownerUid!=="string" || !/^[A-Za-z0-9_-]{1,128}$/.test(ownerUid))) fail("permission-denied");
+    if(requireOwnerActive === null && ownerUid !== undefined) fail("unsafe-environment");
+    const checkOwner=async()=>{
+      try{if(await requireOwnerActive(ownerUid)!==true)fail("permission-denied");}
+      catch(error){if(error instanceof PolicyError && error.code==="permission-denied")throw error;fail("unavailable");}
+    };
     // M3: only a server-authorized excerpt bundle may become provider input.
     // The legacy one-message path MUST NOT silently drop a supplied context:
     // that would conceal a consent/transport mismatch from the owner.
@@ -156,6 +163,7 @@ function createXaiProviderAdapter({
         )
         : buildRequest(checked.body.input[1].content, interactionConfig, consentedContext))
       : checked;
+    if(requireOwnerActive) await checkOwner();
     let secret;
     try {
       secret = await readSecret();
@@ -168,6 +176,8 @@ function createXaiProviderAdapter({
       fail("unavailable");
     }
 
+    // Recheck after asynchronous secret resolution, outside transport error mapping.
+    if(requireOwnerActive){try{await checkOwner();}catch(error){secret=undefined;throw error;}}
     let response;
     try {
       response = await transport(ENDPOINT, {
@@ -190,6 +200,9 @@ function createXaiProviderAdapter({
       secret = undefined;
     }
 
+    if(requireOwnerActive){
+      try{await checkOwner();}catch(error){try{await response?.body?.cancel?.();}catch{}throw error;}
+    }
     if (!response || !Number.isInteger(response.status) ||
         typeof response.ok !== "boolean" ||
         response.redirected !== false) {
@@ -244,6 +257,7 @@ function createXaiProviderAdapter({
     // published token-rate projection is informational, never a charge.
     // A missing receipt remains null, never $0 or an estimated debit.
     const charge = readProviderCharge(payload.usage);
+    if(requireOwnerActive) await checkOwner();
     return Object.freeze({
       model: MODEL,
       ...charge,
