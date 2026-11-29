@@ -33,3 +33,35 @@ This is a source inventory, not live database discovery or authorization to dele
 - Hashed accounting is not automatically anonymous. Historical owner/request mappings may be unrecoverable; design minimization and retention policy before claiming deletion coverage.
 - Provider/backup retention and actual deployed configuration unknown. A3 ambiguous admission reconciliation liveness remains release blocker.
 - A4 remains open until source census, classification and rules cross-check. No worker, destructive action, deployment or provider request authorized.
+
+## A4 client/rules census — 2026-11-29
+Owner local source census at exact 73a3bb38 passed, clean worktree, no cloud calls. Exact source files then inspected via GitHub at same SHA.
+
+| Additional surface | Source | Proposed treatment |
+|---|---|---|
+| U/moods/{id} | App.jsx, useFirestore, ownerDataExport | Delete |
+| U/diaryNotes/{id} | App.jsx, noteVersions, ownerDataExport | Delete including embedded entries[].versions (not a separate collection) |
+| U/profiles/userProfile | App.jsx, ownerDataExport, ownerDataRecovery | Delete |
+| U/memoryTopics/{topicId} | memoryLedgerOperations, topicMemoryCheckpoint | Delete |
+| U/memoryEvents/{eventId} | memoryLedgerOperations, topicMemoryCheckpoint | Delete including source references |
+| U/memoryProjections/{topicId} | topicMemoryCheckpoint | Delete |
+| U/memoryControl/erasure | memoryLedgerOperations | Coordinate erasure fence; do not remove while old writers remain enabled |
+| U document and arbitrary non-session descendants | AD3 candidate rules | Explicitly inventory before deletion; rules currently permit unknown collection names |
+| _reflectStage04B/reflect-8fdc8/userBudgets/{sha256("reflect-user\\0"+uid)} | firestoreQuota | Legacy owner accounting, derivable exact ID, retention review |
+| _reflectStage04B/reflect-8fdc8/idempotency/{sha256("reflect-ledger\\0"+uid+"\\0"+requestId)} | firestoreQuota | Legacy hashed accounting, enumeration unresolved |
+| _reflectStage04B/reflect-8fdc8/globalBudgets/{day} | firestoreQuota | Shared preserve |
+| _reflectStage04B/reflect-8fdc8/runtimeFlags/ai | firestoreQuota | Shared preserve |
+
+### Browser and external copies
+- protectedDraft.js: encrypted localStorage key reflect:encrypted-draft:v1:<encoded uid>:<encoded surface>. UID/surface are visible metadata; encrypted content is not anonymous. Account deletion needs exact-owner prefix cleanup without touching other owners; other devices cannot be remotely guaranteed erased.
+- App.jsx theme, accountSession.js reflect-explicitly-signed-out, authEmailLocale.js locale: device preferences/markers, not transcript content.
+- useFirestore.js unsubscribes on scope change and gates returned state by UID. Firebase config uses getFirestore(app), getAuth(app); no explicit persistent Firestore cache in inspected config. Auth SDK persists sessions by default. Verify sign-out, pending writes, in-memory state and browser SDK persistence under deletion.
+- ownerDataExport exports profile and seven named top-level collections; it is not full account export (private data, nested collections, aiSettings and memoryControl not covered by that list). Downloaded exports cannot be revoked remotely. ownerDataRecovery can restore owner records; rules must deny restoration after revocation.
+- Analytics initialization exists in config; actual event payload/retention, Auth deletion, provider copies and backups remain unverified.
+
+### Rules discrepancy / release blocker
+- server/hosted/firebase.json references server/hosted/firestore.rules: owner recursive allow has NO account revocation check. Do not deploy this ruleset with account deletion.
+- tests/staging/firestore.ad3.account.candidate.rules: owner check includes absence of accountRevocations/{uid}; private root denied; session writes gated by provenance marker, direct delete denied, descendants read-only. Other collection names and descendants still broadly writable while active; deletion allowlist alone cannot prove completeness. Need closed schema rules or a bounded owner-scoped unknown-path discovery strategy, with orphan tests.
+- firebase.staging.json is hosting-only; does not prove deployed rules.
+- tests/staging/firebase.r139.json references firestore.r139.runtime.rules, not found in tracked census; verify whether generated before use.
+- Next gate: inspect exact remaining writer/source paths and existing legacy descendants discovery implementation; reconcile rule scope and missing-parent strategy, then A5 isolated emulator. No live access. A4 remains partial, no destructive worker authorization.
