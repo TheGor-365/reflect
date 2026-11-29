@@ -633,3 +633,6 @@ Source inspection at exact branch: `Sessions.jsx` catch distinguishes `error.out
 
 ## Owner gate AD.3c.4c.3a — VERIFIED 2026-11-29
 Exact detached source HEAD `045d1f2be37dc2b6bb4d8ff90f8a6b2edc8d58ae`. Owner terminal: 258 tests passed, 0 failed/skipped/cancelled/todo; syntax checks passed; isolated archive preparation and fence dependency comparison passed; HOSTED_PACKAGE_MODULE_LOAD_PASS, AD3C4C3A_RUNTIME_CORRECTION_PASS, REVIEW_WORKTREE_CLEAN, NO_PUSH_NO_DEPLOY_NO_PROVIDER_CALLS. A1 complete. A2 next; full frontend CI failure remains open. No live activation authorized.
+
+## A2.1 shared runtime trust candidate — COMMITTED 2026-11-29
+Source HEAD `52c850c9dae5aa1543508bb3cfed021775409b17` (parent implementation `3b1516b7603f8b6e5ba1a45e5e803420f17343b8`). Added server/railway/accountRuntimeTrust.cjs and its test. Explicit default-off factory reuses trusted privacy Auth + consumed App Check + durable replay, checks exact staging metadata and shared Auth/AppCheck app identity, creates fenced AI entitlement and separate privacy authorization. Three synthetic tests authored, NOT yet run. No live runtime registration, provider or cloud calls. A2 remains incomplete; next owner gate exact HEAD, then wire handlers and dispatcher. A3 settings/egress and frontend CI blocker remain open.
