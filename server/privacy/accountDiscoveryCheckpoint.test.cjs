@@ -8,17 +8,18 @@ const {createAccountDiscoveryCheckpoint,ROOT:PROGRESS}=require("./accountDiscove
 const projectId="reflect-ai-staging",uid="fixture-owner";
 const marker=MARKERS+"/"+uid,job=JOBS+"/"+uid,lease=ROOT+"/"+uid;
 function fixture(){
- let now=10000,tail=Promise.resolve();
+ let now=10000,tail=Promise.resolve(),abort=false;
  const state=new Map([[FLAG,{enabled:true}],[marker,{schemaVersion:1,uid,revokedAtMs:1000}],[job,{schemaVersion:1,uid,createdAtMs:1000,status:"drained",drainedAtMs:2000}]]);
  const db={projectId,doc:path=>({path}),runTransaction(fn){
   const task=tail.then(async()=>{const pending=new Map();let wrote=false;
-   const result=await fn({get:async ref=>{assert.equal(wrote,false);return {exists:state.has(ref.path),data:()=>state.get(ref.path)};},set(ref,value){wrote=true;pending.set(ref.path,value);}});
+   const result=await fn({get:async ref=>{assert.equal(wrote,false);return {exists:state.has(ref.path),data:()=>state.get(ref.path)};},set(ref,value){wrote=true;pending.set(ref.path,value);},create(ref,value){assert.equal(state.has(ref.path),false);wrote=true;pending.set(ref.path,value);}});
+   if(abort&&[...pending.keys()].some(p=>p.includes("/pages/")))throw Error("synthetic-rollback");
    for(const [path,value] of pending)state.set(path,value);return result;
   });tail=task.catch(()=>{});return task;
  }};
  const opts={db,projectId,locallyEnabled:true,clock:()=>now,leaseMs:1000};
  const api=createAccountCleanupLease(opts);
- return {state,db,opts,api,time:n=>{now=n;},check:ticket=>db.runTransaction(tx=>api.requireCurrent(tx,ticket))};
+ return {state,db,opts,api,abort:()=>{abort=true;},time:n=>{now=n;},check:ticket=>db.runTransaction(tx=>api.requireCurrent(tx,ticket))};
 }
 
 const page=(expectedRevision,pageToken,nextPageToken,targets=[])=>({expectedRevision,pageToken,nextPageToken,targets});
@@ -65,4 +66,28 @@ test("AD5.4a malformed saved checkpoint and disabled cleanup fail closed",async(
  f.state.set(key,original);f.state.delete(FLAG);
  await assert.rejects(api.advance(ticket,page(1,"next",null)),/cleanup-unavailable/);
  assert.deepEqual(f.state.get(key),original);
+});
+
+test("AD5.4b durable page and cursor commit together, including empty page",async()=>{
+ const f=fixture(),api=createAccountDiscoveryCheckpoint(f.opts),ticket=await f.api.acquire(uid);
+ const root=PROGRESS+"/"+uid;
+ await api.advance(ticket,page(0,null,"next",[{uid,sessionId:"s1"}]));
+ assert.deepEqual(f.state.get(root+"/pages/00001"),{schemaVersion:1,uid,stream:"legacy-sessions",revision:1,sessionIds:["s1"]});
+ await api.advance(ticket,page(1,"next",null));
+ assert.deepEqual(f.state.get(root+"/pages/00002").sessionIds,[]);
+ assert.equal(f.state.get(root).revision,2);
+});
+test("AD5.4b rollback leaves both page and checkpoint absent",async()=>{
+ const f=fixture(),api=createAccountDiscoveryCheckpoint(f.opts),ticket=await f.api.acquire(uid);
+ f.abort();await assert.rejects(api.advance(ticket,page(0,null,"next",[{uid,sessionId:"s1"}])),/synthetic-rollback/);
+ assert.equal(f.state.has(PROGRESS+"/"+uid),false);
+ assert.equal(f.state.has(PROGRESS+"/"+uid+"/pages/00001"),false);
+});
+test("AD5.4b conflicting page and legacy checkpoint fail closed",async()=>{
+ const f=fixture(),api=createAccountDiscoveryCheckpoint(f.opts),ticket=await f.api.acquire(uid),root=PROGRESS+"/"+uid;
+ f.state.set(root+"/pages/00001",{unexpected:true});
+ await assert.rejects(api.advance(ticket,page(0,null,null)),/invalid-discovery-page-state/);
+ assert.equal(f.state.has(root),false);
+ f.state.set(root,{schemaVersion:1,uid,stream:"legacy-sessions",revision:1,pageToken:"next",scanned:1,status:"pending"});
+ await assert.rejects(api.load(ticket),/invalid-discovery-checkpoint/);
 });
