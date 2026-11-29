@@ -3,7 +3,8 @@ Date: 2026-11-29. Status: proposed execution baseline, not release approval.
 Repository TheGor-365/reflect. Source branch fix/reflect-goal-suggestion-eligibility-r139-2026-11-24. Issue #139; draft PR #140 (historical state; recheck current metadata). Documentation branch docs/reflect-live-roadmap-2026-11-21.
 Authoritative history: docs/roadmap/REFLECT_P0_MEANINGFUL_E2E_SCENARIO_2026-11-24.md. This compact execution plan supersedes scattered NEXT instructions for ordering only, not historical evidence or safety gates.
 
-## 0. Resume exact checkpoint (first action)
+## 0. Resume exact checkpoint
+**Current next gate:** A2.1 at `52c850c9dae5aa1543508bb3cfed021775409b17`; A1 below is historical and already verified. Run new accountRuntimeTrust.test.cjs plus related auth/replay/entitlement/accountFenceComposition tests in clean detached review worktree before further edits.
 - [x] Remote source checked identical to 045d1f2be37dc2b6bb4d8ff90f8a6b2edc8d58ae on 2026-11-29.
 - [x] Last owner verified local detached HEAD 5530e48bcb52bb773dc14c5c4e87600434b92be4: 198 cumulative + 32 memory/context = 230/230 targeted tests, clean. Read-only tracked runtime inventory subsequently completed there.
 - [x] AD.3c.4c.3a local gate at 045d1f2be37dc2b6bb4d8ff90f8a6b2edc8d58ae: goal quota fence d4face4, composition 6ec31f0, callable guard df1cafd, package dependency 52a317d, two new tests 045d1f2. Owner verified 258/258 plus isolated package smoke.
@@ -101,3 +102,6 @@ Respond Russian. You are technical lead + implementer, user local operator. Read
 
 ## Owner gate AD.3c.4c.3a — VERIFIED 2026-11-29
 Exact detached source HEAD `045d1f2be37dc2b6bb4d8ff90f8a6b2edc8d58ae`. Owner terminal: 258 tests passed, 0 failed/skipped/cancelled/todo; syntax checks passed; isolated archive preparation and fence dependency comparison passed; HOSTED_PACKAGE_MODULE_LOAD_PASS, AD3C4C3A_RUNTIME_CORRECTION_PASS, REVIEW_WORKTREE_CLEAN, NO_PUSH_NO_DEPLOY_NO_PROVIDER_CALLS. A1 complete. A2 next; full frontend CI failure remains open. No live activation authorized.
+
+## A2.1 shared runtime trust candidate — COMMITTED 2026-11-29
+Source HEAD `52c850c9dae5aa1543508bb3cfed021775409b17` (parent implementation `3b1516b7603f8b6e5ba1a45e5e803420f17343b8`). Added server/railway/accountRuntimeTrust.cjs and its test. Explicit default-off factory reuses trusted privacy Auth + consumed App Check + durable replay, checks exact staging metadata and shared Auth/AppCheck app identity, creates fenced AI entitlement and separate privacy authorization. Three synthetic tests authored, NOT yet run. No live runtime registration, provider or cloud calls. A2 remains incomplete; next owner gate exact HEAD, then wire handlers and dispatcher. A3 settings/egress and frontend CI blocker remain open.
