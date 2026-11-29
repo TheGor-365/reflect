@@ -487,3 +487,27 @@ test("A3.3c fast response stops polling after completion",async()=>{
  await adapter.invoke("Synthetic",null,null,null,"owner-fixture");
  const settled=checks;await new Promise(resolve=>setTimeout(resolve,150));assert.equal(checks,settled);
 });
+
+test("A3.6 transport ignoring abort cannot hold caller or return late reply",async()=>{
+ let resolveLate,calls=0,cancelled=0;
+ const adapter=createXaiProviderAdapter({timeoutMs:30,requireOwnerActive:async()=>true,readSecret:()=>FAKE_KEY,transport:()=>{calls++;return new Promise(resolve=>{resolveLate=resolve;});}});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("unavailable"));
+ assert.equal(calls,1);
+ resolveLate({body:{cancel(){cancelled++;}}});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(cancelled,1);
+});
+test("A3.6 stalled initial owner check or secret cannot dispatch",async()=>{
+ for(const stage of ["owner","secret"]){
+  let calls=0;
+  const adapter=createXaiProviderAdapter({timeoutMs:20,requireOwnerActive:()=>stage==="owner"?new Promise(()=>{}):true,readSecret:()=>stage==="secret"?new Promise(()=>{}):FAKE_KEY,transport:()=>{calls++;return success();}});
+  await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("unavailable"));
+  assert.equal(calls,0);
+ }
+});
+test("A3.6 stalled response reader and cancel cannot hold caller",async()=>{
+ let cancelled=0;
+ const adapter=createXaiProviderAdapter({timeoutMs:30,readSecret:()=>FAKE_KEY,transport:async()=>({status:200,ok:true,redirected:false,headers:{get:k=>k==="content-type"?"application/json":null},body:{getReader:()=>({read:()=>new Promise(()=>{}),cancel(){cancelled++;return new Promise(()=>{});},releaseLock(){}})}})});
+ await assert.rejects(adapter.invoke("Synthetic"),denied("unavailable"));
+ assert.equal(cancelled,1);
+});
