@@ -10,7 +10,7 @@ function fixture(){
  const snapshot=path=>({exists:records.has(path),data:()=>records.get(path)});
  const db={projectId,doc:path=>({path,async get(){reads.push(path);return snapshot(path);}}),batch(){throw Error("unexpected batch");},
  collection(path){return {doc(id){return {path:path+"/"+id,collection(name){return db.collection(path+"/"+id+"/"+name);}};}};},
- async runTransaction(fn){const pending=new Map(records),changed=[];const result=await fn({async get(ref){reads.push(ref.path);return snapshot(ref.path);},create(ref,data){assert.equal(pending.has(ref.path),false);changed.push(ref.path);pending.set(ref.path,data);},update(ref,data){assert.equal(pending.has(ref.path),true);changed.push(ref.path);pending.set(ref.path,{...pending.get(ref.path),...data});}});for(const path of changed){records.set(path,pending.get(path));writes.push(path);}return result;}};
+ async runTransaction(fn){const pending=new Map(records),changed=[];const result=await fn({async get(ref){reads.push(ref.path);return snapshot(ref.path);},set(ref,data,options){changed.push(ref.path);pending.set(ref.path,options?.merge?{...pending.get(ref.path),...data}:data);},delete(ref){changed.push(ref.path);pending.delete(ref.path);},create(ref,data){assert.equal(pending.has(ref.path),false);changed.push(ref.path);pending.set(ref.path,data);},update(ref,data){assert.equal(pending.has(ref.path),true);changed.push(ref.path);pending.set(ref.path,{...pending.get(ref.path),...data});}});for(const path of changed){if(pending.has(path))records.set(path,pending.get(path));else records.delete(path);writes.push(path);}return result;}};
  const auth={app,async verifyIdToken(token,revoked){assert.equal(revoked,true);return {uid};},async getUser(){return {uid,disabled:false,emailVerified:true,email:"fixture@example.invalid"};}};
  const appCheck={app,async verifyToken(token,opts){assert.equal(opts.consume,true);return {appId,alreadyConsumed:false,token:{exp:now/1000+60}};}};
  const opts={locallyEnabled:true,projectId,appId,origin,db,auth,appCheck,clock:()=>now,deleteField:()=>null,provenance:{activeKeyId:"fixture",keys:[{keyId:"fixture",key:Buffer.alloc(32,7)}]}};
@@ -95,4 +95,58 @@ test("active owner consent, bounded preview and revoke through shared dispatcher
  assert.equal(records.get(root+"contextConsentQuotas/"+uid).issuedCount,1);
  assert.equal(records.get(root+"contextPreviewQuotas/"+uid).count,2);
  assert.ok(writes.every(path=>path.startsWith(root)));
+});
+
+test("active owner memory preview and receipt status stay scoped and provider off",async()=>{
+ const {opts,uid,records,reads,now}=fixture();
+ const {SCOPE,CONSENT_VERSION}=require("../privacy/contextConsent.cjs");
+ const root="_reflectAiPrivate/reflect-8fdc8/",sourceId="session-fixture",grantId="grant-fixture-0001",requestId="request-fixture-0001",sourceTurnId="user-"+requestId;
+ const session="artifacts/reflect-8fdc8/users/"+uid+"/sessions/"+sourceId;
+ records.set(root+"entitlements/"+uid,{enabled:true,role:"staging_tester",model:"grok-4.3",expiresAt:{toMillis:()=>now+60000}});
+ records.set(session,{ownerUid:uid,chatHistory:[{id:sourceTurnId,role:"user",content:"Synthetic question"},{id:"assistant-"+requestId,role:"assistant",content:"Synthetic answer"}]});
+ const dispatch=createAccountRuntimeCandidate(opts);
+ let i=0;const post=(path,body)=>request(dispatch,path,{method:"POST",body,token:"memory-fixture-app-check-token-"+(++i)});
+ assert.equal((await post("/v1/privacy/context-consent",{action:"grant",grantId,sourceId,scope:SCOPE,consentVersion:CONSENT_VERSION})).status,200);
+ const memory=await post("/v1/ai/session-memory-preview",{grantId,sourceId,scope:SCOPE,requestId:"request-fixture-0002",message:"Next question"});
+ assert.equal(memory.status,200);assert.match(memory.body.approvalDigest,/^[a-f0-9]{64}$/);
+ assert.equal(memory.body.providerDispatchAllowed,false);assert.deepEqual(memory.body.turns.map(t=>t.sourceTurnId),[sourceTurnId,"assistant-"+requestId]);
+ const receipt=await post("/v1/ai/attempt-status",{sessionId:sourceId,sourceTurnId});
+ assert.equal(receipt.status,200);assert.equal(receipt.body.status,"reply_exists");assert.equal(receipt.body.canRetry,false);
+ assert.doesNotMatch(JSON.stringify(receipt.body),/Synthetic question|Synthetic answer|owner-fixture/);
+ assert.equal((await post("/v1/ai/session-memory-reply",{})).status,503);
+ records.set(root+"accountRevocations/"+uid,{});
+ reads.length=0;
+ assert.equal((await post("/v1/ai/session-memory-preview",{grantId,sourceId,scope:SCOPE,requestId:"request-fixture-0002",message:"Next question"})).status,403);
+ assert.ok(!reads.includes(session));
+});
+test("active owner signed goal acceptance is idempotent through dispatcher",async()=>{
+ const {opts,uid,records,now}=fixture();
+ const {createProvenanceKeyring}=require("../ai/recommendationProvenanceKeyring.cjs");
+ const root="_reflectAiPrivate/reflect-8fdc8/",owner="artifacts/reflect-8fdc8/users/"+uid,sessionId="s1",requestId="request-fixture-0001",sourceTurnId="user-"+requestId,assistantTurnId="assistant-"+requestId;
+ const source={id:sourceTurnId,role:"user",content:"Synthetic source"};
+ const answer={id:assistantTurnId,role:"assistant",sourceTurnId,content:"Synthetic reply",interaction:{version:"reflect.interaction.v1",stage:"synthesize",clarifyingQuestion:"",unknowns:[],insights:[],recommendationCandidates:[{title:"First step",rationale:"Synthetic reason",sourceRefs:["current-message"]}]}};
+ const privateSession=root+"attemptOwners/"+uid+"/sessions/"+sessionId;
+ records.set(root+"entitlements/"+uid,{enabled:true,role:"staging_tester",model:"grok-4.3",expiresAt:{toMillis:()=>now+60000}});
+ records.set(root+"runtimeFlags/goalAcceptance",{enabled:true});
+ records.set(owner+"/sessions/"+sessionId,{chatHistory:[source,answer]});
+ records.set(privateSession+"/turns/"+sourceTurnId,{uid,sessionId,sourceTurnId,assistantTurnId,requestId,status:"persisted_reply",provenance:createProvenanceKeyring(opts.provenance).sign({projectId,uid,sessionId,sourceTurnId,assistantTurnId,sourceText:source.content,assistantText:answer.content,interaction:answer.interaction})});
+ const dispatch=createAccountRuntimeCandidate(opts);
+ const body={sessionId,sourceTurnId,assistantTurnId,candidateIndex:0,confirmed:true,goalTitle:"Owner goal",goalPurpose:"",goalStep:"Owner step",goalCriteria:"Owner criteria"};
+ const post=i=>request(dispatch,"/v1/ai/goal-acceptance",{method:"POST",body,token:"goal-fixture-app-check-token-"+i});
+ const first=await post(1);assert.equal(first.status,200);assert.equal(first.body.alreadyAccepted,false);
+ const repeat=await post(2);assert.equal(repeat.status,200);assert.deepEqual(repeat.body,{...first.body,alreadyAccepted:true});
+ assert.equal([...records.keys()].filter(p=>p.startsWith(owner+"/goals/")).length,1);
+ assert.equal([...records.keys()].filter(p=>p.startsWith(privateSession+"/acceptances/")).length,1);
+});
+test("active owner session deletion independent of paid entitlement queues cleanup",async()=>{
+ const {opts,uid,records}=fixture();
+ const {DELETION_FLAG,JOB_ROOT,jobId}=require("../privacy/provenanceRetention.cjs");
+ const sourceId="session-fixture",session="artifacts/reflect-8fdc8/users/"+uid+"/sessions/"+sourceId;
+ const foreign="artifacts/reflect-8fdc8/users/foreign-fixture/sessions/"+sourceId;
+ records.set(DELETION_FLAG,{enabled:true});records.set(session,{title:"synthetic"});records.set(foreign,{title:"foreign"});
+ const dispatch=createAccountRuntimeCandidate(opts);
+ const res=await request(dispatch,"/v1/privacy/session-deletion",{method:"POST",body:{confirmed:true,sessionId:sourceId}});
+ assert.equal(res.status,200);assert.deepEqual(res.body,{status:"revoked"});
+ assert.equal(records.has(session),false);assert.equal(records.has(foreign),true);
+ assert.equal(records.get(JOB_ROOT+"/"+jobId(uid,sourceId)).status,"pending");
 });
