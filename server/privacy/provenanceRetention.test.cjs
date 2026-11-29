@@ -543,3 +543,44 @@ test("trusted privacy adapters require revoked-token check, consumed App Check a
   await assert.rejects(a.verifyAppCheck("synthetic-limited-use-token-003"),/invalid-privacy-app-check/);
   assert.equal(records.size,1);
 });
+
+test("AD5.4c.3 fenced legacy scrub and claim leave revoked owner untouched",async()=>{
+ const {db,docs,service}=fixture();
+ db.projectId="reflect-ai-staging";
+ const opts={db,projectId:db.projectId,deleteField:()=>DELETE,accountFenceEnabled:true};
+ const fenced=createProvenanceRetention(opts),worker=createProvenanceRetentionWorker(opts);
+ docs.set(live,{chatHistory:[]});await service.revokeAndDeleteSession({sessionId:"s1",confirmed:true},{uid:"alice"});
+ docs.set(root+"/acceptances/a",{status:"accepted"});
+ docs.set("_reflectAiPrivate/reflect-8fdc8/accountRevocations/alice",{});
+ const before=structuredClone(docs);
+ await assert.rejects(fenced.scrubDeletedSession({sessionId:"s1"},{uid:"alice"}),/account-revoked/);
+ await assert.rejects(fenced.scrubDeletedSessionAcceptances({sessionId:"s1"},{uid:"alice"}),/account-revoked/);
+ const result=await worker.runBatch({diagnostics:true});assert.equal(result.health.stale,1);
+ assert.deepEqual(docs,before);
+});
+test("AD5.4c.3 revocation between legacy claim and scrub prevents settlement writes",async()=>{
+ const {db,docs,service}=fixture();
+ db.projectId="reflect-ai-staging";
+ docs.set(live,{chatHistory:[]});await service.revokeAndDeleteSession({sessionId:"s1",confirmed:true},{uid:"alice"});
+ const run=db.runTransaction.bind(db),path=JOB_ROOT+"/"+jobId("alice","s1");
+ let claimed;
+ db.runTransaction=async fn=>{
+  const result=await run(fn);
+  if(!claimed&&docs.get(path)?.attempt){claimed=structuredClone(docs.get(path));docs.set("_reflectAiPrivate/reflect-8fdc8/accountRevocations/alice",{});}
+  return result;
+ };
+ const worker=createProvenanceRetentionWorker({db,projectId:db.projectId,deleteField:()=>DELETE,accountFenceEnabled:true});
+ const result=await worker.runBatch({diagnostics:true});
+ assert.ok(claimed);assert.equal(result.health.stale,1);assert.deepEqual(docs.get(path),claimed);
+ assert.ok(docs.get(root+"/turns/u000").provenance);
+ assert.deepEqual(docs.get(root),{provenanceRevoked:true});
+});
+test("AD5.4c.3 fenced legacy worker still processes active owner",async()=>{
+ const {db,docs,service}=fixture();
+ db.projectId="reflect-ai-staging";
+ docs.set(live,{chatHistory:[]});await service.revokeAndDeleteSession({sessionId:"s1",confirmed:true},{uid:"alice"});
+ docs.set("_reflectAiPrivate/reflect-8fdc8/accountRevocations/bob",{});
+ const worker=createProvenanceRetentionWorker({db,projectId:db.projectId,deleteField:()=>DELETE,accountFenceEnabled:true});
+ assert.equal((await worker.runBatch()).completed,1);
+ assert.equal(docs.get(JOB_ROOT+"/"+jobId("alice","s1")).status,"complete");
+});
