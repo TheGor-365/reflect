@@ -64,6 +64,13 @@ function createAccountDiscoveryCheckpoint(options={}){
   const target=ref(ticket);
   return db.runTransaction(async tx=>{
    const p=await read(tx,ticket);
+   const row=await readStoredPage(tx,ticket,p,revision);
+   await lease.requireCurrent(tx,ticket);
+   return row;
+  });
+ }
+ async function readStoredPage(tx,ticket,p,revision){
+   const target=ref(ticket);
    if(revision>p.revision)throw Error("discovery-page-not-ready");
    const snap=await tx.get(db.doc(target.path+"/pages/"+String(revision).padStart(5,"0")));
    const row=snap.data();
@@ -73,10 +80,40 @@ function createAccountDiscoveryCheckpoint(options={}){
     row.sessionIds.some(id=>typeof id!=="string"||!ID.test(id))||
     new Set(row.sessionIds).size!==row.sessionIds.length||row.sessionIds.length>p.scanned)
      throw Error("invalid-discovery-page-state");
-   await lease.requireCurrent(tx,ticket);
    return Object.freeze({revision,sessionIds:Object.freeze([...row.sessionIds])});
+ }
+ // Materialize unique work targets, NOT deletion completion receipts.
+ // No caller-selected page or target path; one page per transaction.
+ async function enqueueNext(ticket){
+  const base=ref(ticket).path,frontier=db.doc(base+"/control/enqueue");
+  return db.runTransaction(async tx=>{
+   const p=await read(tx,ticket),snap=await tx.get(frontier);
+   const init={schemaVersion:1,uid:ticket.uid,stream:"legacy-sessions",revision:0,seen:0,unique:0};
+   const f=snap.exists===false?init:snap.data();
+   if(typeof snap.exists!=="boolean"||!exact(f,Object.keys(init))||f.schemaVersion!==1||f.uid!==ticket.uid||f.stream!==init.stream||
+    !Number.isSafeInteger(f.revision)||f.revision<0||f.revision>p.revision||
+    !Number.isSafeInteger(f.seen)||f.seen<0||f.seen>f.revision*MAX_PAGE||f.seen>p.scanned||
+    !Number.isSafeInteger(f.unique)||f.unique<0||f.unique>f.seen)throw Error("invalid-enqueue-frontier");
+   if(f.revision===p.revision){
+    if(f.seen!==p.scanned)throw Error("invalid-enqueue-frontier");
+    await lease.requireCurrent(tx,ticket);
+    return Object.freeze({status:p.status==="exhausted"?"stream-enqueued":"waiting-page",revision:f.revision,unique:f.unique});
+   }
+   const row=await readStoredPage(tx,ticket,p,f.revision+1),fresh=[];
+   for(const sessionId of row.sessionIds){
+    const target=db.doc(base+"/targets/"+sessionId),existing=await tx.get(target);
+    const value={schemaVersion:1,uid:ticket.uid,stream:init.stream,sessionId};
+    if(existing.exists===false)fresh.push({target,value});
+    else if(existing.exists!==true||!exact(existing.data(),Object.keys(value))||Object.keys(value).some(k=>existing.data()[k]!==value[k]))throw Error("invalid-enqueue-target");
+   }
+   const next={...f,revision:row.revision,seen:f.seen+row.sessionIds.length,unique:f.unique+fresh.length};
+   if(next.seen>p.scanned||(next.revision===p.revision&&next.seen!==p.scanned))throw Error("invalid-enqueue-frontier");
+   await lease.requireCurrent(tx,ticket);
+   for(const {target,value} of fresh)tx.create(target,value);
+   tx.set(frontier,next);
+   return Object.freeze({status:"page-enqueued",revision:next.revision,unique:next.unique});
   });
  }
- return Object.freeze({load,advance,readPage});
+ return Object.freeze({load,advance,readPage,enqueueNext});
 }
 module.exports={createAccountDiscoveryCheckpoint,ROOT,MAX_PAGES,MAX_PAGE};
