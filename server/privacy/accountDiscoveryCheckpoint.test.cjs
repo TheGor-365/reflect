@@ -13,7 +13,7 @@ function fixture(){
  const db={projectId,doc:path=>({path}),runTransaction(fn){
   const task=tail.then(async()=>{const pending=new Map();let wrote=false;
    const result=await fn({get:async ref=>{assert.equal(wrote,false);return {exists:state.has(ref.path),data:()=>state.get(ref.path)};},set(ref,value){wrote=true;pending.set(ref.path,value);},create(ref,value){assert.equal(state.has(ref.path),false);wrote=true;pending.set(ref.path,value);}});
-   if(abort&&[...pending.keys()].some(p=>p.includes("/pages/")))throw Error("synthetic-rollback");
+   if(abort&&[...pending.keys()].some(p=>(p.includes("/pages/")||p.includes("/targets/")||p.endsWith("/control/enqueue"))))throw Error("synthetic-rollback");
    for(const [path,value] of pending)state.set(path,value);return result;
   });tail=task.catch(()=>{});return task;
  }};
@@ -124,4 +124,42 @@ test("AD5.4c read requires current lease even after discovery exhausted",async()
  await assert.rejects(api.readPage(first,1),/cleanup-lease-lost/);
  assert.deepEqual(await api.readPage(second,1),{revision:1,sessionIds:["s1"]});
  f.state.delete(FLAG);await assert.rejects(api.readPage(second,1),/cleanup-unavailable/);
+});
+
+test("AD5.4c.2 sequential enqueue deduplicates across pages and resumes",async()=>{
+ const f=fixture(),api=createAccountDiscoveryCheckpoint(f.opts),first=await f.api.acquire(uid),root=PROGRESS+"/"+uid;
+ assert.equal((await api.enqueueNext(first)).status,"waiting-page");
+ await api.advance(first,page(0,null,"next",[{uid,sessionId:"s1"}]));
+ assert.deepEqual(await api.enqueueNext(first),{status:"page-enqueued",revision:1,unique:1});
+ await api.advance(first,page(1,"next",null,[{uid,sessionId:"s1"},{uid,sessionId:"s2"}]));
+ f.time(11000);const second=await f.api.acquire(uid);
+ await assert.rejects(api.enqueueNext(first),/cleanup-lease-lost/);
+ assert.deepEqual(await api.enqueueNext(second),{status:"page-enqueued",revision:2,unique:2});
+ assert.deepEqual(await api.enqueueNext(second),{status:"stream-enqueued",revision:2,unique:2});
+ assert.deepEqual(f.state.get(root+"/targets/s1"),{schemaVersion:1,uid,stream:"legacy-sessions",sessionId:"s1"});
+ assert.equal(f.state.get(root+"/control/enqueue").seen,3);
+});
+test("AD5.4c.2 rollback leaves target and frontier absent",async()=>{
+ const f=fixture(),api=createAccountDiscoveryCheckpoint(f.opts),ticket=await f.api.acquire(uid),root=PROGRESS+"/"+uid;
+ await api.advance(ticket,page(0,null,null,[{uid,sessionId:"s1"}]));
+ f.abort();await assert.rejects(api.enqueueNext(ticket),/synthetic-rollback/);
+ assert.equal(f.state.has(root+"/targets/s1"),false);
+ assert.equal(f.state.has(root+"/control/enqueue"),false);
+});
+test("AD5.4c.2 concurrent enqueue converges and empty page advances",async()=>{
+ const f=fixture(),api=createAccountDiscoveryCheckpoint(f.opts),ticket=await f.api.acquire(uid);
+ await api.advance(ticket,page(0,null,null));
+ const results=await Promise.all([api.enqueueNext(ticket),api.enqueueNext(ticket)]);
+ assert.deepEqual(results,[{status:"page-enqueued",revision:1,unique:0},{status:"stream-enqueued",revision:1,unique:0}]);
+});
+test("AD5.4c.2 malformed target or frontier blocks mutation",async()=>{
+ const f=fixture(),api=createAccountDiscoveryCheckpoint(f.opts),ticket=await f.api.acquire(uid),root=PROGRESS+"/"+uid;
+ await api.advance(ticket,page(0,null,null,[{uid,sessionId:"s1"}]));
+ f.state.set(root+"/targets/s1",{uid:"foreign"});
+ await assert.rejects(api.enqueueNext(ticket),/invalid-enqueue-target/);
+ assert.equal(f.state.has(root+"/control/enqueue"),false);
+ f.state.delete(root+"/targets/s1");
+ f.state.set(root+"/control/enqueue",{schemaVersion:1,uid,stream:"legacy-sessions",revision:1,seen:0,unique:0});
+ await assert.rejects(api.enqueueNext(ticket),/invalid-enqueue-frontier/);
+ assert.equal(f.state.has(root+"/targets/s1"),false);
 });
