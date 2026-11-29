@@ -22,9 +22,13 @@ test("hosted fence requires recovery and blocks claim before provider or budget"
  await assert.rejects(handle({auth:{uid},app:{appId:APP_ID,alreadyConsumed:false},data:{requestId,message:"synthetic",consent:{granted:true,version:"2026-11-07",scope:"one-message"},sessionId:"session-fixture",sourceTurnId:"user-"+requestId}}),/account-revoked/);
  assert.deepEqual(reads,[marker]);
 });
-test("memory reply rejects partial fence composition",()=>{
- const {options}=fixture();
- assert.throws(()=>createMemoryReplyHandler({...options,consentStore:{check:async()=>true}}),{code:"unsafe-environment"});
+test("memory reply uses trusted fenced consent instead of injected permissive store",async()=>{
+ const {options,reads}=fixture();
+ let calls=0;
+ const handle=createMemoryReplyHandler({...options,consentStore:{check:async()=>{calls++;return true;}}});
+ const requestId="request-fixture-0001";
+ await assert.rejects(handle({auth:{uid},app:{appId:APP_ID,alreadyConsumed:false},data:{requestId,message:"synthetic",consent:{granted:true,version:"2026-11-07",scope:"one-message"},sessionId:"session-fixture",sourceTurnId:"user-"+requestId,grantId:"grant-fixture-0001",approvedDigest:"a".repeat(64),externalHistoryApproved:true}}),{code:"permission-denied"});
+ assert.equal(calls,0);assert.deepEqual(reads,[marker]);
 });
 test("session deletion composition returns redacted 403 before quota writes",async()=>{
  const {db,reads}=fixture();
