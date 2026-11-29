@@ -28,7 +28,7 @@ test("account fence blocks revoked owner and preserves active owner session boun
  try{
    assert.equal(db.projectId,"demo-reflect-r139");
    const alice=await client("ad3-alice"),bob=await client("ad3-bob");
-   const paths=["","/sessions/s1","/goals/g1","/moods/m1","/diaryNotes/n1","/profiles/userProfile","/goals/g1/nested/n1"];
+   const paths=["","/sessions/s1","/goals/g1","/moods/m1","/diaryNotes/n1","/profiles/userProfile","/goals/g1/nested/n1","/aiSettings/preferences","/memoryTopics/t1","/memoryEvents/e1","/memoryProjections/t1","/memoryControl/erasure","/historicalUnknown/missingParent/nested/child"];
    for(const suffix of paths){
      const path=track(root(alice.uid)+suffix);
      await fs.setDoc(fs.doc(alice.store,path),{synthetic:true});
@@ -37,6 +37,8 @@ test("account fence blocks revoked owner and preserves active owner session boun
    }
    const nested=track(root(alice.uid)+"/sessions/s1/nested/n1");
    await db.doc(nested).set({synthetic:true});
+   // Missing parent must not exempt an existing descendant from the fence.
+   assert.equal((await db.doc(root(alice.uid)+"/historicalUnknown/missingParent").get()).exists,false);
    const marker=track(ROOT+"/"+alice.uid);
    await assert.rejects(fs.setDoc(fs.doc(alice.store,marker),{}),denied);
    await assert.rejects(fs.getDocFromServer(fs.doc(alice.store,marker)),denied);
@@ -52,6 +54,13 @@ test("account fence blocks revoked owner and preserves active owner session boun
    }
    await assert.rejects(fs.getDocsFromServer(fs.collection(alice.store,root(alice.uid)+"/goals")),denied);
    await assert.rejects(fs.setDoc(fs.doc(alice.store,root(alice.uid)+"/sessions/new"),{}),denied);
+   await assert.rejects(fs.setDoc(fs.doc(alice.store,root(alice.uid)+"/historicalUnknown/new"),{}),denied);
+   await assert.rejects(fs.setDoc(fs.doc(alice.store,root(alice.uid)+"/historicalUnknown/missingParent/nested/new"),{}),denied);
+   // A transaction begun after the marker cannot restore an owner document.
+   await assert.rejects(fs.runTransaction(alice.store,async tx=>{
+     const ref=fs.doc(alice.store,root(alice.uid)+"/goals/g1");
+     await tx.get(ref);tx.set(ref,{restored:true});
+   }),denied);
    await assert.rejects(fs.deleteDoc(fs.doc(alice.store,marker)),denied);
    const active=track(root(bob.uid)+"/sessions/s1");
    const activeGoal=track(root(bob.uid)+"/goals/g1");
