@@ -16,9 +16,10 @@ function fixture(){
  return {opts,uid,records,reads,writes,now};
 }
 async function request(dispatch,url,{method="OPTIONS",body={},token="synthetic-app-check-token-0001",requestOrigin=origin}={}){
- const req=Readable.from([JSON.stringify(body)]);
- Object.assign(req,{url,method,headers:{origin:requestOrigin,"content-type":"application/json",authorization:"Bearer "+"a".repeat(40),"x-firebase-appcheck":token}});
- const res={writeHead(status){this.status=status;},end(raw){this.body=JSON.parse(raw);}};
+ const payload=Buffer.from(JSON.stringify(body),"utf8");
+ const req=Readable.from([payload]);
+ Object.assign(req,{url,method,headers:{origin:requestOrigin,"content-type":"application/json","content-length":String(payload.length),authorization:"Bearer "+"a".repeat(40),"x-firebase-appcheck":token}});
+ const res={writeHead(status){this.status=status;},end(raw){this.body=raw==null||raw.length===0?null:JSON.parse(raw);}};
  await dispatch(req,res);return res;
 }
 test("candidate default off and strict staging metadata",()=>{
