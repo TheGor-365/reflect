@@ -82,3 +82,42 @@ test("account fence blocks revoked owner and preserves active owner session boun
    }
  }
 });
+
+test("A5.2 client transaction crossing marker commit cannot restore data; earlier commit remains", {timeout:30000},async()=>{
+ const app=admin.initializeApp({projectId:"demo-reflect-r139"},"ad3-race-admin");
+ const db=getFirestore(app),client=web.initializeApp({projectId:"demo-reflect-r139",apiKey:"synthetic-only"},"ad3-race-client");
+ const a=auth.getAuth(client),store=fs.getFirestore(client);
+ auth.connectAuthEmulator(a,"http://127.0.0.1:19399",{disableWarnings:true});
+ fs.connectFirestoreEmulator(store,"127.0.0.1",19381);
+ let uid,marker,goal,release;
+ try{
+  assert.equal(db.projectId,"demo-reflect-r139");
+  uid=(await auth.signInAnonymously(a)).user.uid;
+  marker=db.doc(ROOT+"/"+uid);
+  goal=db.doc("artifacts/reflect-8fdc8/users/"+uid+"/goals/race");
+  const ref=fs.doc(store,goal.path);
+  await fs.setDoc(ref,{value:0});
+  // Writer wins first: acknowledged transaction before revocation.
+  await fs.runTransaction(store,async tx=>{await tx.get(ref);tx.update(ref,{value:1});});
+  assert.equal((await goal.get()).data().value,1);
+  // Marker wins while an old client transaction is still in progress.
+  let readReady;
+  const ready=new Promise(resolve=>{readReady=resolve;});
+  const resume=new Promise(resolve=>{release=resolve;});
+  const pending=fs.runTransaction(store,async tx=>{
+   await tx.get(ref);readReady();await resume;tx.update(ref,{value:2});
+  });
+  const outcome=pending.then(()=>({ok:true}),error=>({ok:false,code:error.code}));
+  await Promise.race([ready,outcome.then(()=>{throw Error("transaction ended before barrier");})]);
+  await db.runTransaction(async tx=>{assert.equal((await tx.get(marker)).exists,false);tx.create(marker,{schemaVersion:1});});
+  release();
+  assert.deepEqual(await outcome,{ok:false,code:"permission-denied"});
+  assert.equal((await goal.get()).data().value,1);
+  await assert.rejects(fs.setDoc(ref,{value:3}),{code:"permission-denied"});
+  console.log("A5_2_CLIENT_COMMIT_ORDERS_PASS");
+ }finally{
+  release?.();
+  try{if(goal)await goal.delete();if(marker)await marker.delete();if(uid)await getAuth(app).deleteUser(uid);}
+  finally{await fs.terminate(store);await web.deleteApp(client);await db.terminate();await admin.deleteApp(app);}
+ }
+});
