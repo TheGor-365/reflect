@@ -4,7 +4,7 @@ Repository TheGor-365/reflect. Source branch fix/reflect-goal-suggestion-eligibi
 Authoritative history: docs/roadmap/REFLECT_P0_MEANINGFUL_E2E_SCENARIO_2026-11-24.md. This compact execution plan supersedes scattered NEXT instructions for ordering only, not historical evidence or safety gates.
 
 ## 0. Resume exact checkpoint
-**Current next gate:** A5.2 client commit orders at `8a71c5860a51379c6466353a1bce6b01005ae7bf`; A5.1 real SDK rules verified 1/1. Run two demo rules tests, then Admin SDK contention and HTTP composition.
+**Current next gate:** A5.3 Admin SDK at `788b1e41744154d527825466c1e6819d07a5f46f`; A5.2 verified 2/2. Run four demo SDK tests; overlapping fenced writer and HTTP composition remain pending.
 - [x] Remote source checked identical to 045d1f2be37dc2b6bb4d8ff90f8a6b2edc8d58ae on 2026-11-29.
 - [x] Last owner verified local detached HEAD 5530e48bcb52bb773dc14c5c4e87600434b92be4: 198 cumulative + 32 memory/context = 230/230 targeted tests, clean. Read-only tracked runtime inventory subsequently completed there.
 - [x] AD.3c.4c.3a local gate at 045d1f2be37dc2b6bb4d8ff90f8a6b2edc8d58ae: goal quota fence d4face4, composition 6ec31f0, callable guard df1cafd, package dependency 52a317d, two new tests 045d1f2. Owner verified 258/258 plus isolated package smoke.
@@ -168,3 +168,6 @@ Owner exact 73a3bb38: A4_ORPHAN_DISCOVERY_CENSUS_PASS, clean, no cloud calls. Ex
 
 ## A5.1 VERIFIED / A5.2 client commit orders COMMITTED — 2026-11-29
 Owner exact `4b2830d588281b0ac63c1396e3e72d1cf3987a0f`: real isolated demo SDK rules test 1/1 PASS, Admin SDK 13.4.0, Web SDK 10.14.1, CLI 15.34.2, Java 21.0.12.1, Node 25.2.1 (Node 22 CI parity still pending), expected permission-denied diagnostics, emulator exit 0 and shutdown; A5_1_REAL_SDK_RULES_PASS, REVIEW_WORKTREE_CLEAN, NO_PUSH_NO_DEPLOY_NO_PROVIDER_CALLS. New test-only commit `8a71c5860a51379c6466353a1bce6b01005ae7bf` adds client writer-first acknowledged transaction and marker-first commit during paused Web SDK transaction, verifies denied late write and unchanged data. Authored not executed. Next gate two demo rules tests; Admin SDK fenced writer contention and HTTP composition remain separate pending gates. Last server regression 294/294 at 73a3bb38; no production changes or provider calls.
+
+## A5.2 VERIFIED / A5.3 Admin SDK contention COMMITTED — 2026-11-29
+Owner exact `8a71c5860a51379c6466353a1bce6b01005ae7bf`: two demo SDK tests passed, zero failures/skips, A5_2_CLIENT_COMMIT_ORDERS_PASS, A5_2_REAL_SDK_CONTENTION_PASS, REVIEW_WORKTREE_CLEAN, NO_PUSH_NO_DEPLOY_NO_PROVIDER_CALLS. New test-only commit `788b1e41744154d527825466c1e6819d07a5f46f` adds real Admin SDK fence checks in both sequential commit orders and concurrent admission versus revocation with drain/settlement assertions. Test-only facade maps logical staging metadata to verified demo client; production guards unchanged. Authored not executed. Next isolated demo gate four tests (two client, two Admin); HTTP composition and explicit overlapping fenced writer contention still pending. Last server regression 294/294. No live data, deploy or provider calls.
