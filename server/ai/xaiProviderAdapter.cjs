@@ -116,7 +116,7 @@ async function readLimitedJson(response) {
 
 function createXaiProviderAdapter({
   transport, readSecret, timeoutMs = DEFAULT_TIMEOUT_MS,
-  evidenceV2Enabled = false, requireOwnerActive = null
+  evidenceV2Enabled = false, requireOwnerActive = null, ownerPollMs = 1000
 } = {}) {
   // Fail closed. No global fetch, no env fallback, no test fixture in prod.
   if (typeof transport !== "function" ||
@@ -124,7 +124,8 @@ function createXaiProviderAdapter({
       !Number.isSafeInteger(timeoutMs) ||
       timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS ||
       typeof evidenceV2Enabled !== "boolean" ||
-      (requireOwnerActive !== null && typeof requireOwnerActive !== "function")) {
+      (requireOwnerActive !== null && typeof requireOwnerActive !== "function") ||
+      !Number.isSafeInteger(ownerPollMs) || ownerPollMs < 10 || ownerPollMs > 5000) {
     fail("unsafe-environment");
   }
 
@@ -178,6 +179,19 @@ function createXaiProviderAdapter({
 
     // Recheck after asynchronous secret resolution, outside transport error mapping.
     if(requireOwnerActive){try{await checkOwner();}catch(error){secret=undefined;throw error;}}
+    // Poll only while a fenced transport is in flight. No overlapping reads.
+    // Abort is local cancellation, not proof of upstream completion.
+    const controller=new AbortController();
+    const signal=AbortSignal.any([controller.signal,AbortSignal.timeout(timeoutMs)]);
+    let stopped=false,timer=null,denial=null;
+    const poll=async()=>{
+      if(stopped||signal.aborted)return;
+      try{await checkOwner();}
+      catch(error){if(!stopped){denial=error;controller.abort();}return;}
+      if(!stopped&&!signal.aborted){timer=setTimeout(poll,ownerPollMs);timer.unref?.();}
+    };
+    if(requireOwnerActive){timer=setTimeout(poll,ownerPollMs);timer.unref?.();}
+    try {
     let response;
     try {
       response = await transport(ENDPOINT, {
@@ -191,15 +205,17 @@ function createXaiProviderAdapter({
           reasoning: { effort: "none" }
         }),
         redirect: "error",
-        signal: AbortSignal.timeout(timeoutMs)
+        signal
       });
     } catch {
+      if(denial)throw denial;
       fail("unavailable");
     } finally {
       // Best-effort: reduce lifetime of the credential variable.
       secret = undefined;
     }
 
+    if(denial||signal.aborted){try{await response?.body?.cancel?.();}catch{}if(denial)throw denial;fail("unavailable");}
     if(requireOwnerActive){
       try{await checkOwner();}catch(error){try{await response?.body?.cancel?.();}catch{}throw error;}
     }
@@ -218,6 +234,8 @@ function createXaiProviderAdapter({
     try {
       payload = await readLimitedJson(response);
     } catch (error) {
+      if(denial)throw denial;
+      if(signal.aborted)fail("unavailable");
       classifyInvalidProvider(error instanceof PolicyError
         ? error : new PolicyError("invalid-provider-response"), "transport-shape");
     }
@@ -257,7 +275,11 @@ function createXaiProviderAdapter({
     // published token-rate projection is informational, never a charge.
     // A missing receipt remains null, never $0 or an estimated debit.
     const charge = readProviderCharge(payload.usage);
+    if(denial)throw denial;
+    if(signal.aborted)fail("unavailable");
     if(requireOwnerActive) await checkOwner();
+    if(denial)throw denial;
+    if(signal.aborted)fail("unavailable");
     return Object.freeze({
       model: MODEL,
       ...charge,
@@ -268,6 +290,10 @@ function createXaiProviderAdapter({
         parsed.usage.inputTokens, parsed.usage.outputTokens
       )
     });
+    } finally {
+      stopped=true;
+      if(timer!==null)clearTimeout(timer);
+    }
   }
 
   return Object.freeze({ invoke });
