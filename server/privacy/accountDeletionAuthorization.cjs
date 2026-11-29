@@ -11,7 +11,7 @@ function createAccountDeletionAuthorization({projectId,locallyEnabled=false,veri
  if(!locallyEnabled)return null;
  if((authorizeGuest!==null&&typeof authorizeGuest!=="function")||projectId!=="reflect-ai-staging"||[verifyAuth,verifyAppCheck,authorizeAccount,clock].some(fn=>typeof fn!=="function"))
    throw Error("unsafe-account-deletion-auth");
- async function authorize({body,idToken,appCheckToken}={}){
+ async function authorize({body,idToken,appCheckToken}={},withFreshness=false){
    if(!body||Object.getPrototypeOf(body)!==Object.prototype||
       Object.keys(body).join(",")!=="confirmed"||body.confirmed!==true)
      throw Error("invalid-account-deletion-request");
@@ -55,6 +55,9 @@ function createAccountDeletionAuthorization({projectId,locallyEnabled=false,veri
      }catch{throw Error("account-deletion-permission-denied");}
         if(!freshGuest())throw Error("account-deletion-reauthentication-required");
    }else if(!fresh())throw Error("account-deletion-reauthentication-required");
+   if(withFreshness===true)return Object.freeze({uid,requireFresh(){
+     if(!(provider==="anonymous"?freshGuest():fresh()))throw Error("account-deletion-reauthentication-required");
+   }});
    return Object.freeze({uid});
  }
  return Object.freeze({authorize});
