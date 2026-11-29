@@ -14,7 +14,25 @@ const { modePolicy } = require("./interactionModes.cjs");
 const { createAiTurnRecovery, validateAttemptPayload } =
   require("./aiTurnRecovery.cjs");
 
-async function readOwnerSettings(db, uid) {
+async function readOwnerSettings(db, uid, {projectId, accountFenceEnabled=false}={}) {
+  // The protected path must never convert revocation or storage failure
+  // into legacy default preferences.
+  if(typeof accountFenceEnabled!=="boolean")throw new PolicyError("unsafe-environment");
+  if(accountFenceEnabled){
+    const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.cjs");
+    const fence=createAccountRevocationFence({db,projectId,locallyEnabled:true});
+    if(typeof db.runTransaction!=="function")throw new PolicyError("unsafe-environment");
+    try{
+      return await db.runTransaction(async tx=>{
+        await fence.requireActive(tx,uid);
+        const snap=await tx.get(db.doc("artifacts/reflect-8fdc8/users/"+uid+"/aiSettings/preferences"));
+        if(snap?.exists!==true&&snap?.exists!==false)throw Error("invalid-snapshot");
+        return snap.exists?(snap.data()||{}):{};
+      });
+    }catch(error){
+      throw new PolicyError(error?.message==="account-revoked"?"permission-denied":"unavailable");
+    }
+  }
   try {
     // Historical staging namespace, deliberately never reads another UID.
     const snap = await db.collection("artifacts").doc("reflect-8fdc8")
@@ -108,7 +126,7 @@ function createHostedHandler({
     }
     try {
       const settings = interactionEnabled
-        ? settingsForCommittedTurn(await readOwnerSettings(db, input.uid), attempt)
+        ? settingsForCommittedTurn(await readOwnerSettings(db, input.uid, {projectId,accountFenceEnabled}), attempt)
         : null;
       // If the private receipt cannot be marked "potentially billable",
       // fail BEFORE contacting xAI. No silent automatic provider retry.
