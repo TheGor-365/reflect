@@ -196,11 +196,15 @@ function createMemoryReplyHandler({
       !db || !consentStore || typeof consentStore.check !== "function" ||
       typeof readSecret !== "function" ||
       typeof transport !== "function") fail("unsafe-environment");
-  if(accountFenceEnabled !== false) fail("unsafe-environment"); // Requires trusted fenced consent composition before opt-in.
+  if(typeof accountFenceEnabled!=="boolean") fail("unsafe-environment");
+  if(accountFenceEnabled){
+    const {createContextConsentStore}=require("../privacy/contextConsent.cjs");
+    consentStore=createContextConsentStore({db,projectId,clock,accountFenceEnabled:true});
+  }
   return createMemoryReplyExecutor({
     budget: createHostedBudget(db, projectId, {accountFenceEnabled}),
     recovery: createAiTurnRecovery({ db, projectId, clock, accountFenceEnabled }),
-    memory: createSessionMemoryAdapter({ db, consentStore, projectId }),
+    memory: createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceEnabled }),
     adapter: createXaiProviderAdapter({
       readSecret, transport, timeoutMs: 20000, evidenceV2Enabled
     }),
