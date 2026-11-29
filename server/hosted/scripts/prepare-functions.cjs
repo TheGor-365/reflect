@@ -28,12 +28,15 @@ for (const item of fs.readdirSync(target)) {
   if (!ALLOWED.includes(item)) throw Error("Unexpected packaged module");
 }
 // Preserve relative ../privacy imports from packaged lib modules.
-const privacySource=path.resolve(source,"../privacy/accountRevocationFence.cjs");
+const PRIVACY_ALLOWED=["accountRevocationFence.cjs","providerAdmission.cjs"];
 const privacyTarget=path.resolve(target,"../privacy");
-const info=fs.lstatSync(privacySource);
-if(!info.isFile()||info.isSymbolicLink()) throw Error("Invalid privacy source module");
 fs.mkdirSync(privacyTarget,{recursive:true,mode:0o755});
 if(!fs.lstatSync(privacyTarget).isDirectory()||fs.lstatSync(privacyTarget).isSymbolicLink()) throw Error("Invalid privacy target");
-fs.copyFileSync(privacySource,path.join(privacyTarget,"accountRevocationFence.cjs"));
-if(fs.readdirSync(privacyTarget).some(item=>item!=="accountRevocationFence.cjs")) throw Error("Unexpected packaged privacy module");
+for(const filename of PRIVACY_ALLOWED){
+  const input=path.resolve(source,"../privacy",filename);
+  const info=fs.lstatSync(input);
+  if(!info.isFile()||info.isSymbolicLink())throw Error("Invalid privacy source module");
+  fs.copyFileSync(input,path.join(privacyTarget,filename));
+}
+if(fs.readdirSync(privacyTarget).some(item=>!PRIVACY_ALLOWED.includes(item))) throw Error("Unexpected packaged privacy module");
 process.stdout.write("Reflect hosted AI library prepared (source-only, no secrets).\n");
