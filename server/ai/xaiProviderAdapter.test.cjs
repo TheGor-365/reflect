@@ -423,3 +423,37 @@ test("M5b V2: one signed owner-stated quotation, strict schema and no automatic 
   assert.equal(result.model,MODEL);
   assert.equal(JSON.stringify(result).includes(FAKE_KEY),false);
 });
+
+test("A3 provider fence rejects revoked owner before credential resolution",async()=>{
+ let keys=0,calls=0;
+ const adapter=createXaiProviderAdapter({requireOwnerActive:async()=>false,readSecret:()=>{keys++;return FAKE_KEY;},transport:async()=>{calls++;return success();}});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("permission-denied"));
+ assert.equal(keys,0);assert.equal(calls,0);
+});
+test("A3 revocation during credential resolution blocks transport",async()=>{
+ let active=true,calls=0;
+ const adapter=createXaiProviderAdapter({requireOwnerActive:async()=>active,readSecret:async()=>{active=false;return FAKE_KEY;},transport:async()=>{calls++;return success();}});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("permission-denied"));
+ assert.equal(calls,0);
+});
+test("A3 revocation during transport discards response before reading body",async()=>{
+ let active=true,cancelled=0,reads=0;
+ const adapter=createXaiProviderAdapter({requireOwnerActive:async()=>active,readSecret:()=>FAKE_KEY,transport:async()=>{active=false;return {status:200,ok:true,redirected:false,body:{async cancel(){cancelled++;},getReader(){reads++;throw Error("unexpected");}}};}});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("permission-denied"));
+ assert.equal(cancelled,1);assert.equal(reads,0);
+});
+test("A3 revocation after response parsing discards parsed reply",async()=>{
+ let checks=0;
+ const adapter=createXaiProviderAdapter({requireOwnerActive:async()=>++checks<4,readSecret:()=>FAKE_KEY,transport:async()=>success()});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("permission-denied"));
+ assert.equal(checks,4);
+});
+test("A3 active owner passes all boundaries and storage outage fails closed",async()=>{
+ const seen=[];let calls=0;
+ const adapter=createXaiProviderAdapter({requireOwnerActive:async uid=>{seen.push(uid);return true;},readSecret:()=>FAKE_KEY,transport:async()=>{calls++;return success();}});
+ assert.equal((await adapter.invoke("Synthetic",null,null,null,"owner-fixture")).model,MODEL);
+ assert.deepEqual(seen,Array(4).fill("owner-fixture"));assert.equal(calls,1);
+ const unavailable=createXaiProviderAdapter({requireOwnerActive:async()=>{throw Error("PRIVATE_FIXTURE");},readSecret:()=>{throw Error("unexpected");},transport:async()=>{calls++;return success();}});
+ await assert.rejects(unavailable.invoke("Synthetic",null,null,null,"owner-fixture"),denied("unavailable"));
+ assert.equal(calls,1);
+});
