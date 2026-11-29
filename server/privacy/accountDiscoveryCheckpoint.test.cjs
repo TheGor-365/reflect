@@ -91,3 +91,37 @@ test("AD5.4b conflicting page and legacy checkpoint fail closed",async()=>{
  f.state.set(root,{schemaVersion:1,uid,stream:"legacy-sessions",revision:1,pageToken:"next",scanned:1,status:"pending"});
  await assert.rejects(api.load(ticket),/invalid-discovery-checkpoint/);
 });
+
+test("AD5.4c reads bounded immutable pages without advancing or deleting",async()=>{
+ const f=fixture(),api=createAccountDiscoveryCheckpoint(f.opts),ticket=await f.api.acquire(uid);
+ await api.advance(ticket,page(0,null,"next",[{uid,sessionId:"s1"}]));
+ await api.advance(ticket,page(1,"next",null));
+ const before=structuredClone(f.state);
+ const result=await api.readPage(ticket,1);
+ assert.deepEqual(result,{revision:1,sessionIds:["s1"]});
+ assert.ok(Object.isFrozen(result.sessionIds));
+ assert.deepEqual(await api.readPage(ticket,2),{revision:2,sessionIds:[]});
+ assert.deepEqual(f.state,before);
+});
+test("AD5.4c rejects unavailable revisions and invalid indices",async()=>{
+ const f=fixture(),api=createAccountDiscoveryCheckpoint(f.opts),ticket=await f.api.acquire(uid);
+ await assert.rejects(api.readPage(ticket,1),/discovery-page-not-ready/);
+ for(const revision of [0,-1,1.5,10001,"1","../1"])await assert.rejects(api.readPage(ticket,revision),/invalid-discovery-revision/);
+});
+test("AD5.4c missing or malformed durable page fails closed",async()=>{
+ const f=fixture(),api=createAccountDiscoveryCheckpoint(f.opts),ticket=await f.api.acquire(uid);
+ await api.advance(ticket,page(0,null,null,[{uid,sessionId:"s1"}]));
+ const key=PROGRESS+"/"+uid+"/pages/00001",original=f.state.get(key);
+ for(const patch of [{uid:"foreign"},{revision:2},{sessionIds:["a/b"]},{sessionIds:["s1","s1"]},{sessionIds:["s1","s2"]},{extra:true}]){
+  f.state.set(key,{...original,...patch});await assert.rejects(api.readPage(ticket,1),/invalid-discovery-page-state/);
+ }
+ f.state.delete(key);await assert.rejects(api.readPage(ticket,1),/invalid-discovery-page-state/);
+});
+test("AD5.4c read requires current lease even after discovery exhausted",async()=>{
+ const f=fixture(),api=createAccountDiscoveryCheckpoint(f.opts),first=await f.api.acquire(uid);
+ await api.advance(first,page(0,null,null,[{uid,sessionId:"s1"}]));
+ f.time(11000);const second=await f.api.acquire(uid);
+ await assert.rejects(api.readPage(first,1),/cleanup-lease-lost/);
+ assert.deepEqual(await api.readPage(second,1),{revision:1,sessionIds:["s1"]});
+ f.state.delete(FLAG);await assert.rejects(api.readPage(second,1),/cleanup-unavailable/);
+});
