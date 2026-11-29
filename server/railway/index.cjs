@@ -85,17 +85,28 @@ function createRequestListener({
   ready, allowProvider, authorizeAccount, verifyAuth, verifyAppCheck,
   checkRuntime, checkProvider, handleReply,
   attemptRecoveryEnabled = false, handleAttemptStatus,
-  contextReplyEnabled = false, handleContextReply = null
+  contextReplyEnabled = false, handleContextReply = null,
+  requireDeliveryActive = null
 }) {
   if (typeof ready !== "function" || typeof allowProvider !== "function" ||
       typeof authorizeAccount !== "function" || typeof checkRuntime !== "function" ||
       typeof checkProvider !== "function" ||
       typeof verifyAuth !== "function" ||
-      typeof verifyAppCheck !== "function" || typeof handleReply !== "function") {
+      typeof verifyAppCheck !== "function" || typeof handleReply !== "function" ||
+      (requireDeliveryActive !== null && typeof requireDeliveryActive !== "function")) {
     throw Error("Stage04H requires explicit injected server dependencies");
   }
   if (contextReplyEnabled && typeof handleContextReply !== "function") {
     throw Error("M3d reply needs an explicit trusted server handler");
+  }
+  async function deliver(res,output,origin,uid){
+    if(requireDeliveryActive){
+      try{if(await requireDeliveryActive(uid)!==true)throw new PolicyError("permission-denied");}
+      catch(error){throw new PolicyError(error instanceof PolicyError && error.code==="permission-denied"?"permission-denied":"unavailable");}
+    }
+    // No asynchronous gap between the last observed authorization and write.
+    // This is not atomic with a remote revocation commit or socket delivery.
+    return respond(res,200,output,origin);
   }
   return async (req, res) => {
     const origin = req.headers.origin;
@@ -188,7 +199,7 @@ function createRequestListener({
           throw new PolicyError("unavailable");
         }
         const result = await handleAttemptStatus(data, auth.uid);
-        return respond(res, 200, result, origin);
+        return await deliver(res,result,origin,auth.uid);
       }
       // A second independent, default-OFF egress gate protects real
       // credentials even if a private Firestore runtime flag were mis-set.
@@ -202,7 +213,7 @@ function createRequestListener({
         app: { appId: app.appId, alreadyConsumed: app.alreadyConsumed },
         data
       });
-      return respond(res, 200, output, origin);
+      return await deliver(res,output,origin,auth.uid);
     } catch (error) {
       // The provider adapter attaches only a numeric upstream HTTP status
       // as non-enumerable internal metadata. The exact user-facing category
