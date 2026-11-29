@@ -82,6 +82,27 @@ function createProviderOwnerCheck({db,projectId,accountFenceEnabled=false}){
     catch(error){fail(error?.message==="account-revoked"?"permission-denied":"unavailable");}
   };
 }
+// Keep the durable ticket until local execution settles. Ambiguous provider
+// failures retain the ticket for reconciliation; never infer remote completion.
+function createAdmittedExecution({db,projectId,accountFenceEnabled=false,clock=Date.now}){
+  if(!accountFenceEnabled)return null;
+  const {createProviderAdmission}=require("../privacy/providerAdmission.cjs");
+  const admission=createProviderAdmission({db,projectId,locallyEnabled:true,clock});
+  return async(uid,work)=>{
+    let ticket;
+    try{ticket=await admission.admit(uid);}
+    catch(error){fail(error?.message==="account-revoked"?"permission-denied":"unavailable");}
+    let dispatched=false,completed=false;
+    const lifecycle={markDispatched(){dispatched=true;},markCompleted(){completed=true;}};
+    try{return await work(lifecycle);}
+    finally{
+      if(!dispatched||completed){
+        try{if(await admission.release(ticket)!==true)fail("unavailable");}
+        catch{fail("unavailable");}
+      }
+    }
+  };
+}
 function createHostedHandler({
   db, projectId, appId, readSecret, transport, clock = Date.now,
   interactionEnabled = false, attemptRecoveryEnabled = false,
@@ -104,7 +125,8 @@ function createHostedHandler({
   const adapter = createXaiProviderAdapter({
     readSecret, transport, timeoutMs: 20000, evidenceV2Enabled, requireOwnerActive
   });
-  return async function handle(request) {
+  const admitted=createAdmittedExecution({db,projectId,accountFenceEnabled,clock});
+  async function execute(request,lifecycle) {
     if (!request?.auth?.uid ||
         request.app?.appId !== appId ||
         request.app?.alreadyConsumed === true) {
@@ -144,10 +166,12 @@ function createHostedHandler({
       // If the private receipt cannot be marked "potentially billable",
       // fail BEFORE contacting xAI. No silent automatic provider retry.
       if (recovery) await recovery.providerStarted(attempt);
+      lifecycle?.markDispatched();
       const value = await adapter.invoke(input.message, settings, null,
         evidenceV2Enabled ? {
           sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
         } : null, accountFenceEnabled ? input.uid : undefined);
+      lifecycle?.markCompleted();
       if (recovery) {
         // Atomic server-owned answer + receipt BEFORE HTTP 200.
         await recovery.persistReply(attempt, value);
@@ -192,8 +216,13 @@ function createHostedHandler({
       if (error instanceof PolicyError) throw error;
       fail("unavailable");
     }
+  }
+  return async function handle(request){
+    if(!admitted)return execute(request);
+    if(!request?.auth?.uid||request.app?.appId!==appId||request.app?.alreadyConsumed!==false)fail("unauthenticated");
+    return admitted(request.auth.uid,lifecycle=>execute(request,lifecycle));
   };
 }
 module.exports = {
-  createHostedHandler, readOwnerSettings, settingsForCommittedTurn, createProviderOwnerCheck, CONSENT_VERSION
+  createHostedHandler, readOwnerSettings, settingsForCommittedTurn, createProviderOwnerCheck, createAdmittedExecution, CONSENT_VERSION
 };
