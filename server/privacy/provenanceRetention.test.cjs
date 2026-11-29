@@ -584,3 +584,25 @@ test("AD5.4c.3 fenced legacy worker still processes active owner",async()=>{
  assert.equal((await worker.runBatch()).completed,1);
  assert.equal(docs.get(JOB_ROOT+"/"+jobId("alice","s1")).status,"complete");
 });
+
+test("AD5.4c.3c scheduler constructs fenced worker and skips revoked owner",async()=>{
+ const {createProvenanceRetentionScheduler}=require("./provenanceRetentionScheduler.cjs");
+ const {db,docs,service}=fixture();
+ db.projectId="reflect-ai-staging";
+ const opts={db,projectId:db.projectId,deleteField:()=>DELETE,accountFenceEnabled:true};
+ docs.set(live,{chatHistory:[]});await service.revokeAndDeleteSession({sessionId:"s1",confirmed:true},{uid:"alice"});
+ docs.set("_reflectAiPrivate/reflect-8fdc8/accountRevocations/alice",{});
+ const path=JOB_ROOT+"/"+jobId("alice","s1"),before=structuredClone(docs.get(path));
+ const result=await createProvenanceRetentionScheduler(opts).runOnce();
+ assert.equal(result.status,"processed");assert.equal(result.health.stale,1);
+ assert.deepEqual(docs.get(path),before);assert.ok(docs.get(root+"/turns/u000").provenance);
+});
+test("AD5.4c.3c fenced scheduler rejects injected worker and unsafe metadata",()=>{
+ const {createProvenanceRetentionScheduler}=require("./provenanceRetentionScheduler.cjs");
+ const {db}=fixture();db.projectId="reflect-ai-staging";
+ const opts={db,projectId:db.projectId,deleteField:()=>DELETE,accountFenceEnabled:true};
+ assert.throws(()=>createProvenanceRetentionScheduler({...opts,worker:{runBatch(){}}}),/unsafe-scheduler-environment/);
+ assert.throws(()=>createProvenanceRetentionScheduler({...opts,accountFenceEnabled:"true"}),/unsafe-scheduler-environment/);
+ db.projectId="foreign";
+ assert.throws(()=>createProvenanceRetentionScheduler(opts),/unsafe-scheduler-environment/);
+});
