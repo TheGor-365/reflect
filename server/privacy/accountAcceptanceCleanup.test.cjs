@@ -44,3 +44,34 @@ test("AD5.4c.4 expired lease and transaction rollback preserve data",async()=>{
  const next=await f.lease.acquire(uid);f.abort();await assert.rejects(f.api.runBatch(next,sid),/synthetic-rollback/);
  assert.ok(f.rows.has(path+"/a"));
 });
+
+const receipt=ROOT+"/"+uid+"/acceptanceReceipts/"+sid;
+test("AD5.4c.5 receipt survives takeover, empty replay and late documents",async()=>{
+ const f=fixture(),first=await f.lease.acquire(uid);
+ for(let i=0;i<27;i++)f.rows.set(path+"/a"+String(i).padStart(2,"0"),{synthetic:true});
+ await f.api.runBatch(first,sid);
+ assert.deepEqual(f.rows.get(receipt),{schemaVersion:1,uid,sessionId:sid,batches:1,deleted:25,status:"pending"});
+ f.time(11000);const second=await f.lease.acquire(uid),api=createAccountAcceptanceCleanup(f.opts);
+ await assert.rejects(api.runBatch(first,sid),/cleanup-lease-lost/);
+ await api.runBatch(second,sid);await api.runBatch(second,sid);
+ const saved={schemaVersion:1,uid,sessionId:sid,batches:2,deleted:27,status:"direct-collection-empty"};
+ assert.deepEqual(f.rows.get(receipt),saved);
+ await api.runBatch(second,sid);assert.deepEqual(f.rows.get(receipt),saved);
+ f.rows.set(path+"/late",{synthetic:true});await api.runBatch(second,sid);
+ assert.deepEqual(f.rows.get(receipt),{...saved,batches:3,deleted:28,status:"pending"});
+});
+test("AD5.4c.5 rollback preserves prior receipt and documents",async()=>{
+ const f=fixture(),ticket=await f.lease.acquire(uid);
+ f.rows.set(path+"/a",{synthetic:true});await f.api.runBatch(ticket,sid);
+ const before=structuredClone(f.rows.get(receipt));f.rows.set(path+"/b",{synthetic:true});
+ f.abort();await assert.rejects(f.api.runBatch(ticket,sid),/synthetic-rollback/);
+ assert.deepEqual(f.rows.get(receipt),before);assert.ok(f.rows.has(path+"/b"));
+});
+test("AD5.4c.5 corrupt receipt denies mutation",async()=>{
+ const f=fixture(),ticket=await f.lease.acquire(uid);f.rows.set(path+"/a",{synthetic:true});
+ const valid={schemaVersion:1,uid,sessionId:sid,batches:1,deleted:1,status:"pending"};
+ for(const patch of [{uid:"bob"},{deleted:26},{batches:-1},{status:"complete"},{extra:true}]){
+  f.rows.set(receipt,{...valid,...patch});await assert.rejects(f.api.runBatch(ticket,sid),/invalid-acceptance-receipt/);
+  assert.ok(f.rows.has(path+"/a"));
+ }
+});
