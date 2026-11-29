@@ -7,9 +7,10 @@ const projectId="reflect-ai-staging",appId="1:599679789981:web:d4d8743dbff0fe40a
 function fixture(){
  const app={options:{projectId}},uid="owner-fixture",now=1700000000000;
  const records=new Map(),reads=[],writes=[];
- const db={projectId,doc:path=>({path}),batch(){throw Error("unexpected batch");},
+ const snapshot=path=>({exists:records.has(path),data:()=>records.get(path)});
+ const db={projectId,doc:path=>({path,async get(){reads.push(path);return snapshot(path);}}),batch(){throw Error("unexpected batch");},
  collection(path){return {doc(id){return {path:path+"/"+id,collection(name){return db.collection(path+"/"+id+"/"+name);}};}};},
- async runTransaction(fn){return fn({async get(ref){reads.push(ref.path);return {exists:records.has(ref.path),data:()=>records.get(ref.path)};},create(ref,data){writes.push(ref.path);records.set(ref.path,data);}});}};
+ async runTransaction(fn){const pending=new Map(records),changed=[];const result=await fn({async get(ref){reads.push(ref.path);return snapshot(ref.path);},create(ref,data){assert.equal(pending.has(ref.path),false);changed.push(ref.path);pending.set(ref.path,data);},update(ref,data){assert.equal(pending.has(ref.path),true);changed.push(ref.path);pending.set(ref.path,{...pending.get(ref.path),...data});}});for(const path of changed){records.set(path,pending.get(path));writes.push(path);}return result;}};
  const auth={app,async verifyIdToken(token,revoked){assert.equal(revoked,true);return {uid};},async getUser(){return {uid,disabled:false,emailVerified:true,email:"fixture@example.invalid"};}};
  const appCheck={app,async verifyToken(token,opts){assert.equal(opts.consume,true);return {appId,alreadyConsumed:false,token:{exp:now/1000+60}};}};
  const opts={locallyEnabled:true,projectId,appId,origin,db,auth,appCheck,clock:()=>now,deleteField:()=>null,provenance:{activeKeyId:"fixture",keys:[{keyId:"fixture",key:Buffer.alloc(32,7)}]}};
@@ -58,4 +59,40 @@ test("revoked account blocked from goal, receipt and session deletion routes",as
   assert.equal(result.status,403,path);assert.deepEqual(result.body,{error:"permission-denied"});
  }
  assert.ok(reads.includes(marker));assert.ok(reads.every(path=>path===marker||path.includes("appCheckReplayTokens")));assert.ok(writes.every(path=>path.includes("appCheckReplayTokens")));
+});
+
+test("active owner consent, bounded preview and revoke through shared dispatcher",async()=>{
+ const {opts,uid,records,reads,writes,now}=fixture();
+ const {SCOPE,CONSENT_VERSION,TTL_MS}=require("../privacy/contextConsent.cjs");
+ const root="_reflectAiPrivate/reflect-8fdc8/";
+ const sourceId="session-fixture",grantId="grant-fixture-0001";
+ const session="artifacts/reflect-8fdc8/users/"+uid+"/sessions/"+sourceId;
+ const foreign="artifacts/reflect-8fdc8/users/foreign-fixture/sessions/"+sourceId;
+ records.set(root+"entitlements/"+uid,{enabled:true,role:"staging_tester",model:"grok-4.3",expiresAt:{toMillis:()=>now+60000}});
+ records.set(root+"accountRevocations/foreign-fixture",{});
+ records.set(session,{ownerUid:uid,chatHistory:[{role:"user",content:"Synthetic question"},{role:"assistant",content:"Synthetic reply"}],privateProfile:"PRIVATE_PROFILE_FIXTURE"});
+ records.set(foreign,{ownerUid:"foreign-fixture",chatHistory:[{role:"user",content:"FOREIGN_FIXTURE"}]});
+ const dispatch=createAccountRuntimeCandidate(opts);
+ let i=0;
+ const post=(path,body)=>request(dispatch,path,{method:"POST",body,token:"active-fixture-app-check-token-"+(++i)});
+ const grant=await post("/v1/privacy/context-consent",{action:"grant",grantId,sourceId,scope:SCOPE,consentVersion:CONSENT_VERSION});
+ assert.equal(grant.status,200);assert.deepEqual(grant.body,{status:"active",expiresAtMs:now+TTL_MS});
+ const preview=await post("/v1/privacy/context-preview",{grantId,sourceId,scope:SCOPE});
+ assert.equal(preview.status,200);assert.equal(preview.body.providerDispatchAllowed,false);
+ assert.equal(preview.body.disclosureRequired,true);assert.match(preview.body.previewHash,/^[a-f0-9]{64}$/);
+ assert.deepEqual(preview.body.turns.map(t=>t.content),["Synthetic question","Synthetic reply"]);
+ assert.ok(preview.body.turns.every(t=>t.untrustedSource===true));
+ assert.doesNotMatch(JSON.stringify(preview.body),/PRIVATE_PROFILE_FIXTURE|FOREIGN_FIXTURE|owner-fixture/);
+ // Revoking consent must not require a current paid entitlement.
+ records.delete(root+"entitlements/"+uid);
+ const revoked=await post("/v1/privacy/context-consent",{action:"revoke",grantId});
+ assert.equal(revoked.status,200);assert.deepEqual(revoked.body,{status:"revoked"});
+ records.set(root+"entitlements/"+uid,{enabled:true,role:"staging_tester",model:"grok-4.3",expiresAt:{toMillis:()=>now+60000}});
+ reads.length=0;
+ const denied=await post("/v1/privacy/context-preview",{grantId,sourceId,scope:SCOPE});
+ assert.equal(denied.status,403);assert.deepEqual(denied.body,{error:"permission-denied"});
+ assert.ok(!reads.includes(session)&&!reads.includes(foreign));
+ assert.equal(records.get(root+"contextConsentQuotas/"+uid).issuedCount,1);
+ assert.equal(records.get(root+"contextPreviewQuotas/"+uid).count,2);
+ assert.ok(writes.every(path=>path.startsWith(root)));
 });
