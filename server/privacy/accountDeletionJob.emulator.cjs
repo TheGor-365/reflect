@@ -56,3 +56,56 @@ test("AD4 real SDK atomic intake, rollback, concurrent retry and drain",{timeout
   console.log("AD4_REAL_SDK_ATOMIC_INTAKE_PASS");
  }finally{try{const batch=db.batch();for(const ref of new Map(refs.map(r=>[r.path,r])).values())batch.delete(ref);await batch.commit();}finally{await db.terminate();await deleteApp(actual);}}
 });
+
+test("AD4.6 loopback HTTP and real SDK recover accepted intake without repeating mutation",{timeout:90000},async()=>{
+ const http=require("node:http");
+ const {createAccountDeletionHttp,PATH,STATUS_PATH}=require("./accountDeletionHttp.cjs");
+ const {ORIGIN}=require("./provenanceRetentionDeletionHttp.cjs");
+ const actual=initializeApp({projectId:"demo-reflect-r139"},"ad46-"+randomUUID()),db=getFirestore(actual);
+ assert.equal(db.projectId,"demo-reflect-r139");
+ const projectId="reflect-ai-staging",app={options:{projectId}},uid="fixture-"+randomUUID(),foreign="fixture-"+randomUUID(),now=Date.now();
+ const marker=db.doc(MARKERS+"/"+uid),job=db.doc(JOBS+"/"+uid),flag=db.doc(FLAG);
+ const foreignGoal=db.doc("artifacts/reflect-8fdc8/users/"+foreign+"/goals/g1");
+ const refs=[marker,job,flag,foreignGoal];
+ const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),batch:()=>db.batch(),runTransaction:(...args)=>db.runTransaction(...args)};
+ let revoked=false;
+ const auth={app,verifyIdToken:async(token,check)=>{assert.equal(check,true);if(revoked)throw Error("auth/id-token-revoked");const owner=token==="a".repeat(30)?uid:token==="b".repeat(30)?foreign:null;if(!owner)throw Error("invalid");return {uid:owner,auth_time:Math.floor(now/1000),firebase:{sign_in_provider:"password"}};},getUser:async owner=>({uid:owner,disabled:false})};
+ const appCheck={app,verifyToken:async(_,opts)=>{assert.equal(opts.consume,true);return {appId:APP_ID,alreadyConsumed:false,token:{exp:Math.floor(now/1000)+60}};}};
+ const handler=createAccountDeletionHttp({db:facade,projectId,auth,appCheck,locallyEnabled:true,clock:()=>now});
+ const server=http.createServer((req,res)=>{handler(req,res).catch(()=>{res.destroy();});});
+ server.requestTimeout=10000;server.headersTimeout=10000;
+ function token(){const value="fixture-"+randomUUID();refs.push(db.doc("_reflectAiPrivate/reflect-8fdc8/appCheckReplayTokens/"+createHash("sha256").update(value).digest("hex")));return value;}
+ async function post(path,body,{appToken=token(),idToken="a".repeat(30),origin=ORIGIN}={}){
+  const response=await fetch("http://127.0.0.1:"+server.address().port+path,{method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),headers:{origin,authorization:"Bearer "+idToken,"x-firebase-appcheck":appToken,"content-type":"application/json"},body:JSON.stringify(body)});
+  return {status:response.status,body:await response.json(),cache:response.headers.get("cache-control")};
+ }
+ try{
+  await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+  await flag.set({enabled:true});await foreignGoal.set({synthetic:true});
+  assert.deepEqual((await post(STATUS_PATH,{})).body,{status:"not-requested"});
+  assert.equal((await post(PATH,{confirmed:true,uid:foreign})).status,400);
+  assert.equal((await post(PATH,{confirmed:true},{origin:"https://foreign.invalid"})).status,403);
+  const firstToken=token();
+  const first=await post(PATH,{confirmed:true},{appToken:firstToken});
+  assert.deepEqual(first,{status:202,body:{status:"accepted"},cache:"no-store, private"});
+  const before=(await job.get()).data();
+  assert.equal((await marker.get()).exists,true);
+  assert.equal((await post(STATUS_PATH,{},{appToken:firstToken})).status,401);
+  assert.deepEqual((await post(STATUS_PATH,{})).body,{status:"accepted"});
+  assert.equal((await post(PATH,{confirmed:true})).status,202);
+  assert.deepEqual((await job.get()).data(),before);
+  assert.deepEqual((await post(STATUS_PATH,{},{idToken:"b".repeat(30)})).body,{status:"not-requested"});
+  await flag.set({enabled:false});
+  assert.equal((await post(PATH,{confirmed:true})).status,503);
+  assert.deepEqual((await post(STATUS_PATH,{})).body,{status:"accepted"});
+  revoked=true;
+  assert.equal((await post(STATUS_PATH,{})).status,401);
+  assert.deepEqual((await foreignGoal.get()).data(),{synthetic:true});
+  assert.equal((await db.doc(JOBS+"/"+foreign).get()).exists,false);
+  console.log("AD4_6_LOOPBACK_HTTP_SDK_PASS");
+ }finally{
+  try{if(server.listening){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+   const batch=db.batch();for(const ref of new Map(refs.map(r=>[r.path,r])).values())batch.delete(ref);await batch.commit();}
+  finally{await db.terminate();await deleteApp(actual);}
+ }
+});
