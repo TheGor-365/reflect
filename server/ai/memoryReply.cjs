@@ -199,7 +199,7 @@ function createMemoryReplyExecutor({
 
 function createMemoryReplyHandler({
   db, projectId, appId, readSecret, transport, consentStore,
-  clock = Date.now, evidenceV2Enabled = false, accountFenceEnabled = false
+  clock = Date.now, evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null
 }) {
   if (projectId !== PROJECT_ID || appId !== APP_ID ||
       typeof evidenceV2Enabled !== "boolean" ||
@@ -214,7 +214,7 @@ function createMemoryReplyHandler({
   const requireOwnerActive=createProviderOwnerCheck({db,projectId,accountFenceEnabled});
   return createMemoryReplyExecutor({
     budget: createHostedBudget(db, projectId, {accountFenceEnabled}),
-    recovery: createAiTurnRecovery({ db, projectId, clock, accountFenceEnabled }),
+    recovery: createAiTurnRecovery({ db, projectId, clock, accountFenceEnabled, provenance }),
     memory: createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceEnabled }),
     adapter: createXaiProviderAdapter({
       readSecret, transport, timeoutMs: 20000, evidenceV2Enabled, requireOwnerActive
