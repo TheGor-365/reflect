@@ -14,12 +14,12 @@ function fixture(){
  const options={db,projectId,appId:APP_ID,readSecret:()=>{throw Error("unexpected secret");},transport:()=>{throw Error("unexpected transport");},accountFenceEnabled:true};
  return {db,reads,options};
 }
-test("hosted fence requires recovery and blocks claim before provider or budget",async()=>{
+test("hosted fence requires recovery and denies admission before claim, provider or budget",async()=>{
  const {options,reads}=fixture();
  assert.throws(()=>createHostedHandler(options),{code:"unsafe-environment"});
  const handle=createHostedHandler({...options,attemptRecoveryEnabled:true});
  const requestId="request-fixture-0001";
- await assert.rejects(handle({auth:{uid},app:{appId:APP_ID,alreadyConsumed:false},data:{requestId,message:"synthetic",consent:{granted:true,version:"2026-11-07",scope:"one-message"},sessionId:"session-fixture",sourceTurnId:"user-"+requestId}}),/account-revoked/);
+ await assert.rejects(handle({auth:{uid},app:{appId:APP_ID,alreadyConsumed:false},data:{requestId,message:"synthetic",consent:{granted:true,version:"2026-11-07",scope:"one-message"},sessionId:"session-fixture",sourceTurnId:"user-"+requestId}}),{name:"PolicyError",code:"permission-denied",message:"AI request rejected by server policy."});
  assert.deepEqual(reads,[marker]);
 });
 test("memory reply uses trusted fenced consent instead of injected permissive store",async()=>{
