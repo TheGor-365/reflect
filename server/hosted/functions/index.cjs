@@ -24,7 +24,8 @@ function verifyStaging() {
   const projectId = process.env.GCLOUD_PROJECT || process.env.GCP_PROJECT || "";
   const approved = process.env.REFLECT_AI_APPROVED_PROJECT || "";
   const appId = process.env.REFLECT_AI_APP_CHECK_APP_ID || "";
-  if (process.env.FUNCTIONS_EMULATOR === "true" ||
+  if (process.env.REFLECT_ACCOUNT_FENCE_ENABLED === "yes" ||
+      process.env.FUNCTIONS_EMULATOR === "true" ||
       !STAGING_ID.test(projectId) ||
       approved !== projectId ||
       process.env.REFLECT_AI_ENABLED !== "yes" ||
