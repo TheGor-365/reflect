@@ -49,3 +49,43 @@ test("A5.3 concurrent admission and revocation converge without late tickets", {
   console.log("A5_3_ADMIN_CONTENTION_PASS");
  }finally{await registry.delete();await marker.delete();}
 });
+
+test("A5.6 overlapping Admin writer and revocation serialize without resurrection",{timeout:90000},async()=>{
+ const uid="fixture-"+randomUUID(),marker=db.doc(ROOT+"/"+uid);
+ const goal=db.doc("artifacts/reflect-8fdc8/users/"+uid+"/goals/overlap");
+ let ready,release;
+ const entered=new Promise(resolve=>{ready=resolve;});
+ const resume=new Promise(resolve=>{release=resolve;});
+ let writer,revoker;
+ try{
+  writer=db.runTransaction(async tx=>{
+   await fence.requireActive(tx,uid);
+   ready();
+   await resume;
+   tx.set(goal,{synthetic:true});
+  }).then(()=>({ok:true}),error=>({ok:false,error}));
+  await Promise.race([entered,writer.then(()=>{throw Error("writer ended before barrier");})]);
+  // Start competing commit while writer transaction is open. Never wait
+  // for marker commit while holding a pessimistic transaction read lock.
+  revoker=db.runTransaction(async tx=>{
+   assert.equal((await tx.get(marker)).exists,false);
+   tx.create(marker,{schemaVersion:1});
+  }).then(()=>({ok:true}),error=>({ok:false,error}));
+  release();
+  const [w,r]=await Promise.all([writer,revoker]);
+  assert.equal(r.ok,true,r.error?.message);
+  if(w.ok)assert.equal((await goal.get()).exists,true);
+  else {assert.match(w.error.message,/account-revoked/);assert.equal((await goal.get()).exists,false);}
+  assert.equal((await marker.get()).exists,true);
+  await goal.delete();
+  await assert.rejects(db.runTransaction(async tx=>{
+   await fence.requireActive(tx,uid);tx.set(goal,{synthetic:true});
+  }),/account-revoked/);
+  assert.equal((await goal.get()).exists,false);
+  console.log("A5_6_ADMIN_OVERLAP_PASS");
+ }finally{
+  release();
+  await Promise.allSettled([writer,revoker].filter(Boolean));
+  await goal.delete();await marker.delete();
+ }
+});
