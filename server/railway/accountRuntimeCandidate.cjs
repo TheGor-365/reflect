@@ -3,7 +3,7 @@
 // The caller supplies trusted SDK clients, not arbitrary route handlers.
 const {createAccountRuntimeTrust}=require("./accountRuntimeTrust.cjs");
 const {createRequestListener,createRuntimeDispatcher}=require("./index.cjs");
-const {createHostedHandler}=require("../ai/hostedHandler.cjs");
+const {createHostedHandler,createProviderOwnerCheck}=require("../ai/hostedHandler.cjs");
 const {createAiTurnRecovery,validateStatusBody}=require("../ai/aiTurnRecovery.cjs");
 const {createContextConsentStore}=require("../privacy/contextConsent.cjs");
 const {createConsentHttpListener}=require("../privacy/contextConsentHttp.cjs");
@@ -38,7 +38,7 @@ function createAccountRuntimeCandidate({locallyEnabled=false,projectId,appId,ori
  const memoryPreviewRoute=createSessionMemoryPreviewHttpListener({...aiTrust,rateLimit:uid=>quota.consume(uid),preview:args=>memory.preview(args)});
  const goalRoute=createGoalAcceptanceComposition({...shared,...aiTrust,locallyEnabled:true,provenance});
  const deletionRoute=createSessionDeletionComposition({...shared,locallyEnabled:true,deleteField,verifyAuth,verifyAppCheck,authorizeAccount:trust.authorizePrivacyAccount});
- const aiRoute=createRequestListener({...aiTrust,ready:()=>true,allowProvider:()=>false,checkRuntime:async()=>false,checkProvider:async()=>"provider-disabled",handleReply,handleContextReply,contextReplyEnabled:true,attemptRecoveryEnabled:true,handleAttemptStatus:(data,uid)=>recovery.status({...validateStatusBody(data),uid})});
+ const aiRoute=createRequestListener({...aiTrust,requireDeliveryActive:createProviderOwnerCheck(shared),ready:()=>true,allowProvider:()=>false,checkRuntime:async()=>false,checkProvider:async()=>"provider-disabled",handleReply,handleContextReply,contextReplyEnabled:true,attemptRecoveryEnabled:true,handleAttemptStatus:(data,uid)=>recovery.status({...validateStatusBody(data),uid})});
  return createRuntimeDispatcher({aiRoute,consentRoute,previewRoute,memoryPreviewRoute,goalRoute,deletionRoute});
 }
 module.exports={createAccountRuntimeCandidate};
