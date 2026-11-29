@@ -89,3 +89,50 @@ test("A5.6 overlapping Admin writer and revocation serialize without resurrectio
   await goal.delete();await marker.delete();
  }
 });
+
+test("AD5.4c.3b real SDK legacy scrub overlaps account revocation without resurrection",{timeout:90000},async()=>{
+ const {createProvenanceRetention,JOB_ROOT,jobId}=require("./provenanceRetention.cjs");
+ const {createProvenanceRetentionWorker}=require("./provenanceRetentionWorker.cjs");
+ const {FieldValue}=require("firebase-admin/firestore");
+ const uid="fixture-"+randomUUID(),sid="s1",marker=db.doc(ROOT+"/"+uid);
+ const guard=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/"+sid);
+ const turn=guard.collection("turns").doc("t1"),event=guard.collection("acceptances").doc("a1");
+ const job=db.doc(JOB_ROOT+"/"+jobId(uid,sid));
+ const refs=[marker,guard,turn,event,job];
+ let ready,release,writer,revoker;
+ const entered=new Promise(resolve=>{ready=resolve;}),resume=new Promise(resolve=>{release=resolve;});
+ let pause=true;
+ const storage={...facade,collection:p=>db.collection(p),runTransaction:fn=>db.runTransaction(tx=>fn({
+  get:async ref=>{const snap=await tx.get(ref);if(pause&&ref.path===marker.path){pause=false;ready();await resume;}return snap;},
+  set:(...args)=>tx.set(...args),update:(...args)=>tx.update(...args),delete:(...args)=>tx.delete(...args)
+ }))};
+ const opts={db:storage,projectId:facade.projectId,deleteField:()=>FieldValue.delete(),accountFenceEnabled:true};
+ const service=createProvenanceRetention(opts);
+ try{
+  await guard.set({provenanceRevoked:true});
+  await turn.set({provenance:{mac:"synthetic"},billedPossible:true});
+  await event.set({synthetic:true});
+  await job.set({schemaVersion:1,uid,sessionId:sid,status:"pending"});
+  writer=service.scrubDeletedSession({sessionId:sid},{uid}).then(value=>({ok:true,value}),error=>({ok:false,error}));
+  await Promise.race([entered,writer.then(()=>{throw Error("legacy scrub ended before barrier");})]);
+  revoker=db.runTransaction(async tx=>{await tx.get(marker);tx.create(marker,{schemaVersion:1});});
+  release();
+  const [w]=await Promise.all([writer,revoker]);
+  assert.equal((await marker.get()).exists,true);
+  if(w.ok){assert.equal(w.value.done,true);assert.equal((await turn.get()).data().provenance,undefined);}
+  else {assert.match(w.error.message,/account-revoked/);assert.ok((await turn.get()).data().provenance);}
+  assert.equal((await turn.get()).data().billedPossible,true);
+  const before=(await job.get()).data();
+  await assert.rejects(service.scrubDeletedSessionAcceptances({sessionId:sid},{uid}),/account-revoked/);
+  // Isolate the queue query to this synthetic job, retaining real SDK transactions.
+  const worker=createProvenanceRetentionWorker({...opts,db:{...storage,collection:p=>p===JOB_ROOT?db.collection(p).where("uid","==",uid):db.collection(p)}});
+  const result=await worker.runBatch({diagnostics:true});assert.equal(result.health.stale,1);
+  assert.deepEqual((await job.get()).data(),before);
+  assert.equal((await event.get()).exists,true);
+  await guard.delete();
+  await assert.rejects(service.scrubDeletedSession({sessionId:sid},{uid}),/account-revoked/);
+  await assert.rejects(service.scrubDeletedSessionAcceptances({sessionId:sid},{uid}),/account-revoked/);
+  assert.equal((await guard.get()).exists,false);
+  console.log("AD5_4C3B_LEGACY_SDK_CONTENTION_PASS");
+ }finally{release();await Promise.allSettled([writer,revoker].filter(Boolean));const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();}
+});
