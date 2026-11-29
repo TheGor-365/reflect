@@ -106,7 +106,7 @@ function createAdmittedExecution({db,projectId,accountFenceEnabled=false,clock=D
 function createHostedHandler({
   db, projectId, appId, readSecret, transport, clock = Date.now,
   interactionEnabled = false, attemptRecoveryEnabled = false,
-  evidenceV2Enabled = false, accountFenceEnabled = false
+  evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null
 }) {
   if (!appId || typeof appId !== "string" ||
       !/^1:[0-9]+:web:[A-Za-z0-9]+$/.test(appId) ||
@@ -117,10 +117,11 @@ function createHostedHandler({
       (evidenceV2Enabled && (!interactionEnabled || !attemptRecoveryEnabled))) {
     fail("unsafe-environment");
   }
+  if(provenance !== null && (!attemptRecoveryEnabled || !interactionEnabled)) fail("unsafe-environment");
   if(accountFenceEnabled && !attemptRecoveryEnabled) fail("unsafe-environment");
   const budget = createHostedBudget(db, projectId, {accountFenceEnabled});
   const recovery = attemptRecoveryEnabled
-    ? createAiTurnRecovery({ db, projectId, clock, accountFenceEnabled }) : null;
+    ? createAiTurnRecovery({ db, projectId, clock, accountFenceEnabled, provenance }) : null;
   const requireOwnerActive=createProviderOwnerCheck({db,projectId,accountFenceEnabled});
   const adapter = createXaiProviderAdapter({
     readSecret, transport, timeoutMs: 20000, evidenceV2Enabled, requireOwnerActive
