@@ -25,12 +25,12 @@ function createAccountRuntimeCandidate({locallyEnabled=false,projectId,appId,ori
  const {verifyAuth,verifyAppCheck,authorizeAccount}=trust;
  const aiTrust={verifyAuth,verifyAppCheck,authorizeAccount};
  const denyProvider=()=>{throw Error("candidate-provider-disabled");};
- const aiOptions={...shared,appId,readSecret:denyProvider,transport:denyProvider};
+ const aiOptions={...shared,appId,provenance,readSecret:denyProvider,transport:denyProvider};
  const consentStore=createContextConsentStore(shared);
  const quota=createPreviewQuota(shared);
  const memory=createSessionMemoryAdapter({...shared,consentStore});
  const bounded=createSessionContextPreview({...shared,consentStore});
- const recovery=createAiTurnRecovery(shared);
+ const recovery=createAiTurnRecovery({...shared,provenance});
  const handleReply=createHostedHandler({...aiOptions,interactionEnabled:true,attemptRecoveryEnabled:true});
  const handleContextReply=createMemoryReplyHandler({...aiOptions,consentStore});
  const consentRoute=createConsentHttpListener({...aiTrust,execute:(command,principal)=>consentStore.execute(command,principal),list:principal=>consentStore.list(principal)});
