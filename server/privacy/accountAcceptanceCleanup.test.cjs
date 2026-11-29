@@ -11,9 +11,9 @@ const target=ROOT+"/"+uid+"/targets/"+sid;
 function fixture(){
  let now=10000,abort=false,tail=Promise.resolve();
  const rows=new Map([[FLAG,{enabled:true}],[CLEANUP,{enabled:true}],[MARKERS+"/"+uid,{schemaVersion:1,uid,revokedAtMs:1000}],[JOBS+"/"+uid,{schemaVersion:1,uid,createdAtMs:1000,status:"drained",drainedAtMs:2000}],[target,{schemaVersion:1,uid,stream:"legacy-sessions",sessionId:sid}]]);
- const db={projectId,doc:path=>({path}),collection:path=>({path,orderBy(){return this;},limit(n){this.n=n;return this;}}),
+ const db={projectId,doc:path=>({path}),collection:path=>({path,orderBy(){return this;},startAfter(id){this.after=id;return this;},limit(n){this.n=n;return this;}}),
  runTransaction(fn){const task=tail.then(async()=>{
- const writes=[];const result=await fn({get:async ref=>{assert.equal(writes.length,0);if(ref.n)return {docs:[...rows.keys()].filter(k=>k.startsWith(ref.path+"/")&&!k.slice(ref.path.length+1).includes("/")).sort().slice(0,ref.n).map(k=>({id:k.split("/").pop(),ref:{path:k}}))};return {exists:rows.has(ref.path),data:()=>rows.get(ref.path)};},set:(r,v)=>writes.push(()=>rows.set(r.path,v)),delete:r=>writes.push(()=>rows.delete(r.path))});
+ const writes=[];const result=await fn({get:async ref=>{assert.equal(writes.length,0);if(ref.n)return {docs:[...rows.keys()].filter(k=>k.startsWith(ref.path+"/")&&!k.slice(ref.path.length+1).includes("/")).sort().filter(k=>!ref.after||k.split("/").pop()>ref.after).slice(0,ref.n).map(k=>({id:k.split("/").pop(),ref:{path:k}}))};return {exists:rows.has(ref.path),data:()=>rows.get(ref.path)};},set:(r,v)=>writes.push(()=>rows.set(r.path,v)),delete:r=>writes.push(()=>rows.delete(r.path))});
  if(abort)throw Error("synthetic-rollback");writes.forEach(w=>w());return result;});tail=task.catch(()=>{});return task;}};
  const opts={db,projectId,locallyEnabled:true,clock:()=>now,leaseMs:1000};
  return {rows,opts,lease:createAccountCleanupLease(opts),api:createAccountAcceptanceCleanup(opts),time:n=>{now=n;},abort:()=>{abort=true;}};
@@ -74,4 +74,40 @@ test("AD5.4c.5 corrupt receipt denies mutation",async()=>{
   f.rows.set(receipt,{...valid,...patch});await assert.rejects(f.api.runBatch(ticket,sid),/invalid-acceptance-receipt/);
   assert.ok(f.rows.has(path+"/a"));
  }
+});
+
+const base=ROOT+"/"+uid,control=base+"/control/acceptancePass";
+function seal(f,ids){
+ f.rows.set(base,{schemaVersion:2,uid,stream:"legacy-sessions",revision:1,pageToken:null,scanned:ids.length,status:"exhausted"});
+ f.rows.set(base+"/control/enqueue",{schemaVersion:1,uid,stream:"legacy-sessions",revision:1,seen:ids.length,unique:ids.length});
+ for(const id of ids)f.rows.set(base+"/targets/"+id,{schemaVersion:1,uid,stream:"legacy-sessions",sessionId:id});
+}
+test("AD5.4c.6 sealed queue advances only after empty observation and resumes",async()=>{
+ const f=fixture(),first=await f.lease.acquire(uid);seal(f,["s1","s2"]);
+ f.rows.set(path+"/a",{synthetic:true});
+ assert.deepEqual(await f.api.runNext(first),{deleted:1,status:"batch-deleted",visited:0});
+ assert.equal(f.rows.has(control),false);
+ assert.deepEqual(await f.api.runNext(first),{deleted:0,status:"direct-collection-empty",visited:1});
+ f.time(11000);const second=await f.lease.acquire(uid);
+ await assert.rejects(f.api.runNext(first),/cleanup-lease-lost/);
+ assert.deepEqual(await createAccountAcceptanceCleanup(f.opts).runNext(second),{deleted:0,status:"direct-collection-empty",visited:2});
+ assert.deepEqual(await f.api.runNext(second),{status:"pass-observed-empty",visited:2,deleted:0});
+});
+test("AD5.4c.6 unsealed queue and count mismatch fail closed",async()=>{
+ const f=fixture(),ticket=await f.lease.acquire(uid);
+ await assert.rejects(f.api.runNext(ticket),/acceptance-queue-not-sealed/);
+ seal(f,["s1","s2"]);f.rows.delete(base+"/targets/s2");
+ await f.api.runNext(ticket);
+ await assert.rejects(f.api.runNext(ticket),/acceptance-target-count-mismatch/);
+});
+test("AD5.4c.6 rollback preserves empty receipt and frontier",async()=>{
+ const f=fixture(),ticket=await f.lease.acquire(uid);seal(f,["s1"]);
+ f.abort();await assert.rejects(f.api.runNext(ticket),/synthetic-rollback/);
+ assert.equal(f.rows.has(control),false);assert.equal(f.rows.has(receipt),false);
+});
+test("AD5.4c.6 concurrent calls advance distinct targets without skipping",async()=>{
+ const f=fixture(),ticket=await f.lease.acquire(uid);seal(f,["s1","s2"]);
+ const results=await Promise.all([f.api.runNext(ticket),f.api.runNext(ticket)]);
+ assert.deepEqual(results.map(r=>r.visited),[1,2]);
+ assert.equal(f.rows.get(control).after,"s2");
 });
