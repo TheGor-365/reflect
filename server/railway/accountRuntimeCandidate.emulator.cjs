@@ -52,8 +52,9 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   const denied=await post(preview,{grantId,sourceId,scope:SCOPE});
   assert.equal(denied.status,403);assert.deepEqual(denied.body,{error:"permission-denied"});
   const listDenied=await post(consent,{action:"list"});
-  // Store currently throws a plain fence error: HTTP must not disclose data.
-  assert.ok([403,500].includes(listDenied.status));assert.equal(listDenied.body.grants,undefined);
+  assert.equal(listDenied.status,403);assert.deepEqual(listDenied.body,{error:"permission-denied"});
+  const revokeDenied=await post(consent,{action:"revoke",grantId});
+  assert.equal(revokeDenied.status,403);assert.deepEqual(revokeDenied.body,{error:"permission-denied"});
   assert.equal((await post("/v1/ai/reply",{})).status,503);
   assert.equal((await other.get()).data().chatHistory[0].content,"FOREIGN_FIXTURE");
   console.log("A5_4_REAL_SDK_HTTP_COMPOSITION_PASS");
