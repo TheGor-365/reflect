@@ -1,7 +1,7 @@
 "use strict";
 const test=require("node:test"),assert=require("node:assert/strict");
 const {Readable}=require("node:stream");
-const {createAccountDeletionHttp,PATH}=require("./accountDeletionHttp.cjs");
+const {createAccountDeletionHttp,PATH,STATUS_PATH}=require("./accountDeletionHttp.cjs");
 const {createAccountDeletionJob,FLAG}=require("./accountDeletionJob.cjs");
 const {ROOT:MARKERS}=require("./accountRevocationFence.cjs");
 const {ROOT:JOBS}=require("./accountDrainCoordinator.cjs");
@@ -64,4 +64,27 @@ test("AD4.4 disabled flag and rollback redact internal failure",async()=>{
   const f=fixture(),handler=createAccountDeletionHttp(f.opts);if(mode==="disabled")f.state.set(FLAG,{enabled:false});else f.abort();
   const result=await send(handler);assert.equal(result.status,503);assert.deepEqual(result.body,{error:"unavailable"});assert.equal(f.state.has(marker),false);assert.equal(f.state.has(job),false);
  }
+});
+
+test("AD4.5 status is read-only for owner, including disabled intake flag",async()=>{
+ const f=fixture(),handler=createAccountDeletionHttp(f.opts);
+ const status=()=>send(handler,{url:STATUS_PATH,body:{}});
+ assert.deepEqual((await status()).body,{status:"not-requested"});
+ assert.equal(f.state.has(marker),false);assert.equal(f.state.has(job),false);
+ assert.equal((await send(handler)).status,202);
+ const before=structuredClone(f.state.get(job));
+ f.state.set(FLAG,{enabled:false});
+ const result=await status();assert.equal(result.status,200);assert.deepEqual(result.body,{status:"accepted"});
+ assert.deepEqual(f.state.get(job),before);
+});
+test("AD4.5 status rejects caller UID, replay, revoked auth and partial state",async()=>{
+ const f=fixture(),handler=createAccountDeletionHttp(f.opts),token="synthetic-status-fixed-0001";
+ assert.equal((await send(handler,{url:STATUS_PATH,body:{uid:"bob"}})).status,400);
+ assert.equal((await send(handler,{url:STATUS_PATH,body:{},token})).status,200);
+ assert.equal((await send(handler,{url:STATUS_PATH,body:{},token})).status,401);
+ f.state.set(marker,{schemaVersion:1,uid,revokedAtMs:now});
+ assert.equal((await send(handler,{url:STATUS_PATH,body:{}})).status,503);
+ f.opts.auth.verifyIdToken=async()=>{throw Error("auth/id-token-revoked");};
+ assert.equal((await send(handler,{url:STATUS_PATH,body:{}})).status,401);
+ assert.equal(f.state.has(job),false);
 });
