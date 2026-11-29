@@ -57,6 +57,7 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
     const privateRoot = `_reflectAiPrivate/reflect-8fdc8/attemptOwners/${uid}/sessions/${sessionId}`;
     const guard = db.doc(privateRoot);
     return db.runTransaction(async tx => {
+      if(accountFence) await accountFence.requireActive(tx,uid);
       const checkAttempt = await requireAttempt(tx, uid, sessionId);
       const [live, marker] = await Promise.all([tx.get(session), tx.get(guard)]);
       const state = marker.exists ? marker.data() : null;
@@ -99,6 +100,7 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
     const root = `_reflectAiPrivate/reflect-8fdc8/attemptOwners/${uid}/sessions/${sessionId}`;
     const guard = db.doc(root);
     return db.runTransaction(async tx => {
+      if(accountFence) await accountFence.requireActive(tx,uid);
       const checkAttempt = await requireAttempt(tx, uid, sessionId);
       const marker = await tx.get(guard);
       const state = marker.exists ? marker.data() : null;
