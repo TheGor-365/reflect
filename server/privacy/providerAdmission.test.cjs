@@ -1,0 +1,49 @@
+"use strict";
+const test=require("node:test");
+const assert=require("node:assert/strict");
+const {createProviderAdmission,ROOT,LIMIT}=require("./providerAdmission.cjs");
+const projectId="reflect-ai-staging",uid="owner-fixture",marker="_reflectAiPrivate/reflect-8fdc8/accountRevocations/"+uid;
+function fixture(){
+ const state=new Map();let tail=Promise.resolve(),now=1000;
+ const db={projectId,doc:path=>({path}),runTransaction(work){
+  const execute=async()=>{const pending=new Map();const result=await work({get:async ref=>({exists:state.has(ref.path),data:()=>state.get(ref.path)}),set:(ref,value)=>pending.set(ref.path,value)});for(const [path,value] of pending)state.set(path,value);return result;};
+  const next=tail.then(execute);tail=next.catch(()=>{});return next;
+ }};
+ const options={db,projectId,locallyEnabled:true,clock:()=>now};
+ const revoke=()=>db.runTransaction(async tx=>tx.set(db.doc(marker),{}));
+ const api=createProviderAdmission(options);
+ return {state,db,api,options,revoke,advance:()=>{now+=86400000;},drain:()=>db.runTransaction(tx=>api.requireDrained(tx,uid))};
+}
+test("admission defaults off and foreign metadata rejected",()=>{
+ assert.equal(createProviderAdmission(),null);const f=fixture();assert.throws(()=>createProviderAdmission({...f.options,projectId:"foreign"}));
+});
+test("replicas share bounded admission and cannot admit after revocation",async()=>{
+ const f=fixture(),other=createProviderAdmission(f.options);
+ const tickets=await Promise.all(Array.from({length:LIMIT},(_,i)=>(i%2?other:f.api).admit(uid)));
+ assert.equal(new Set(tickets.map(t=>t.id)).size,LIMIT);
+ await assert.rejects(other.admit(uid),/admission-capacity/);
+ await f.revoke();await assert.rejects(f.api.admit(uid),/account-revoked/);
+ await assert.rejects(f.drain(),/provider-drain-pending/);
+ for(const t of tickets)assert.equal(await other.release(t),true);
+ assert.equal(await f.drain(),true);
+});
+test("revocation and admission serialize with no late admission",async()=>{
+ const f=fixture();const admitted=f.api.admit(uid);const revoked=f.revoke();const late=f.api.admit(uid);
+ const outcomes=await Promise.allSettled([admitted,revoked,late]);
+ assert.equal(outcomes[0].status,"fulfilled");assert.equal(outcomes[2].status,"rejected");
+ await assert.rejects(f.drain(),/provider-drain-pending/);
+});
+test("crashed ticket never expires into false drain",async()=>{
+ const f=fixture();await f.api.admit(uid);await f.revoke();f.advance();
+ await assert.rejects(f.drain(),/provider-drain-pending/);
+});
+test("release is exact and idempotent; drain requires account marker",async()=>{
+ const f=fixture(),ticket=await f.api.admit(uid);
+ assert.equal(await f.api.release({...ticket,id:"foreign-ticket"}),false);
+ assert.equal(await f.api.release(ticket),true);assert.equal(await f.api.release(ticket),false);
+ await assert.rejects(f.drain(),/account-not-revoked/);await f.revoke();assert.equal(await f.drain(),true);
+});
+test("malformed admission state fails closed for drain and settlement",async()=>{
+ const f=fixture();const ticket=await f.api.admit(uid);f.state.set(ROOT+"/"+uid,{schemaVersion:1,active:null});
+ await assert.rejects(f.api.release(ticket),/invalid-admission-state/);await f.revoke();await assert.rejects(f.drain(),/invalid-admission-state/);
+});
