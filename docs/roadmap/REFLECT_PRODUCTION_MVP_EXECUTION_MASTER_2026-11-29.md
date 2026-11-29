@@ -4,7 +4,7 @@ Repository TheGor-365/reflect. Source branch fix/reflect-goal-suggestion-eligibi
 Authoritative history: docs/roadmap/REFLECT_P0_MEANINGFUL_E2E_SCENARIO_2026-11-24.md. This compact execution plan supersedes scattered NEXT instructions for ordering only, not historical evidence or safety gates.
 
 ## 0. Resume exact checkpoint
-**Current next gate:** A4 client/rules source census at `73a3bb38cc7d2db89be93c0f3d67728a6c52a22f`; A3.8 verified 294/294 plus package smoke; server inventory partial in A4 inventory document. Reconciliation liveness remains release blocker.
+**Current next gate:** A4 remaining writer and orphan discovery audit at `73a3bb38cc7d2db89be93c0f3d67728a6c52a22f`; source census verified; client/rules inventory expanded in cd201b68. A3 reconciliation and rules scope remain release blockers.
 - [x] Remote source checked identical to 045d1f2be37dc2b6bb4d8ff90f8a6b2edc8d58ae on 2026-11-29.
 - [x] Last owner verified local detached HEAD 5530e48bcb52bb773dc14c5c4e87600434b92be4: 198 cumulative + 32 memory/context = 230/230 targeted tests, clean. Read-only tracked runtime inventory subsequently completed there.
 - [x] AD.3c.4c.3a local gate at 045d1f2be37dc2b6bb4d8ff90f8a6b2edc8d58ae: goal quota fence d4face4, composition 6ec31f0, callable guard df1cafd, package dependency 52a317d, two new tests 045d1f2. Owner verified 258/258 plus isolated package smoke.
@@ -159,3 +159,6 @@ Owner exact `563f4118d2b48fb0326fee3b3176d81e229cf217`: 13/13 candidate, 292/292
 
 ## A3.8 VERIFIED / A4 server inventory partial — 2026-11-29
 Owner exact `73a3bb38cc7d2db89be93c0f3d67728a6c52a22f`: 16/16 targeted, 294/294 regression, zero fail/skip, isolated hosted package PASS; A3_8_RECONCILIATION_INVENTORY_PASS, REVIEW_WORKTREE_CLEAN, NO_PUSH_NO_DEPLOY_NO_PROVIDER_CALLS. A4 partial source inventory committed `ee3d99751b91b13c87f80069c5ed4faac08074db` at `docs/roadmap/REFLECT_ACCOUNT_DATA_INVENTORY_A4_2026-11-29.md`. Exact server paths and proposed dispositions recorded; root rules/config fetch returned 404, connector search yielded no results. Next gate local read-only tracked-file/path census at exact 73a3bb38, including client persistence and actual rules paths; then reconcile inventory. No new source changes. A3 reconciliation liveness, hash-derived accounting discovery, provider/backup retention and frontend CI remain release blockers; A4 not closed. No deployment or live data access.
+
+## A4 client/rules census verified — 2026-11-29
+Owner exact 73a3bb38 local A4_SOURCE_CENSUS_PASS, REVIEW_WORKTREE_CLEAN, NO_PUSH_NO_DEPLOY_NO_PROVIDER_CALLS. Inventory expanded at cd201b68aa49973ccf01ee4cd6c8c3aa6911c3f9: client collections, embedded note versions, encrypted drafts, export/recovery, legacy Stage04B accounting and rules discrepancy. Hosted rules lack revocation fence; AD3 candidate allows arbitrary non-session descendants. Both are release blockers until scope/discovery and deployment verified. A4 partial; next inspect remaining writer paths and legacy orphan discovery, then A5 emulator. No source or cloud mutations.
