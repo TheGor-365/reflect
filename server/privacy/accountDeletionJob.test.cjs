@@ -48,3 +48,38 @@ test("AD4 rejects forged owner and replay, preserves existing job",async()=>{
  assert.equal(f.state.has(JOBS+"/bob"),false);
  f.state.set(job,{...f.state.get(job),uid:"bob"});await assert.rejects(f.api.request(f.input()),/invalid-account-deletion-state/);
 });
+
+test("AD4.3 expired authorization during transaction read never creates pair",async()=>{
+ const f=fixture();let time=now;
+ const original=f.opts.db.runTransaction;
+ f.opts.db.runTransaction=fn=>original(tx=>fn({...tx,get:async ref=>{
+  const result=await tx.get(ref);if(ref.path===job)time=now+301000;return result;
+ }}));
+ const api=createAccountDeletionJob({...f.opts,clock:()=>time});
+ await assert.rejects(api.request(f.input()),/account-deletion-reauthentication-required/);
+ assert.equal(f.state.has(marker),false);assert.equal(f.state.has(job),false);
+});
+test("AD4.3 transaction callback retry rechecks freshness without token replay",async()=>{
+ const f=fixture();let time=now,checks=0;
+ const original=f.opts.db.runTransaction;
+ f.opts.db.runTransaction=fn=>original(async tx=>{
+  // Simulate an aborted first attempt before writes; retry after expiry.
+  const result=await fn({...tx,create(ref,data){if(ref.path!==marker&&ref.path!==job)tx.create(ref,data);}});
+  if(result?.status==="accepted"){time=now+301000;return fn(tx);}
+  return result;
+ });
+ const verify=f.opts.appCheck.verifyToken;
+ f.opts.appCheck.verifyToken=async(...args)=>{checks++;return verify(...args);};
+ const api=createAccountDeletionJob({...f.opts,clock:()=>time});
+ await assert.rejects(api.request(f.input()),/account-deletion-reauthentication-required/);
+ assert.equal(checks,1);assert.equal(f.state.has(marker),false);assert.equal(f.state.has(job),false);
+});
+test("AD4.3 rejects extra marker or job fields without rewriting either",async()=>{
+ for(const path of [marker,job]){
+  const f=fixture();await f.api.request(f.input());
+  f.state.set(path,{...f.state.get(path),unexpected:true});
+  const prior=structuredClone(f.state.get(path));
+  await assert.rejects(f.api.request(f.input()),/invalid-account-deletion-state/);
+  assert.deepEqual(f.state.get(path),prior);
+ }
+});
