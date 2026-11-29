@@ -4,7 +4,7 @@ Repository TheGor-365/reflect. Source branch fix/reflect-goal-suggestion-eligibi
 Authoritative history: docs/roadmap/REFLECT_P0_MEANINGFUL_E2E_SCENARIO_2026-11-24.md. This compact execution plan supersedes scattered NEXT instructions for ordering only, not historical evidence or safety gates.
 
 ## 0. Resume exact checkpoint
-**Current next gate:** A5.3 Admin SDK at `788b1e41744154d527825466c1e6819d07a5f46f`; A5.2 verified 2/2. Run four demo SDK tests; overlapping fenced writer and HTTP composition remain pending.
+**Current next gate:** A5.4 SDK HTTP composition at `2f728a71789bee700f52c6647572f186ff9dee33`; A5.3 verified 4/4. Run five demo SDK tests; remaining contention and denial contract closure pending.
 - [x] Remote source checked identical to 045d1f2be37dc2b6bb4d8ff90f8a6b2edc8d58ae on 2026-11-29.
 - [x] Last owner verified local detached HEAD 5530e48bcb52bb773dc14c5c4e87600434b92be4: 198 cumulative + 32 memory/context = 230/230 targeted tests, clean. Read-only tracked runtime inventory subsequently completed there.
 - [x] AD.3c.4c.3a local gate at 045d1f2be37dc2b6bb4d8ff90f8a6b2edc8d58ae: goal quota fence d4face4, composition 6ec31f0, callable guard df1cafd, package dependency 52a317d, two new tests 045d1f2. Owner verified 258/258 plus isolated package smoke.
@@ -171,3 +171,6 @@ Owner exact `4b2830d588281b0ac63c1396e3e72d1cf3987a0f`: real isolated demo SDK r
 
 ## A5.2 VERIFIED / A5.3 Admin SDK contention COMMITTED — 2026-11-29
 Owner exact `8a71c5860a51379c6466353a1bce6b01005ae7bf`: two demo SDK tests passed, zero failures/skips, A5_2_CLIENT_COMMIT_ORDERS_PASS, A5_2_REAL_SDK_CONTENTION_PASS, REVIEW_WORKTREE_CLEAN, NO_PUSH_NO_DEPLOY_NO_PROVIDER_CALLS. New test-only commit `788b1e41744154d527825466c1e6819d07a5f46f` adds real Admin SDK fence checks in both sequential commit orders and concurrent admission versus revocation with drain/settlement assertions. Test-only facade maps logical staging metadata to verified demo client; production guards unchanged. Authored not executed. Next isolated demo gate four tests (two client, two Admin); HTTP composition and explicit overlapping fenced writer contention still pending. Last server regression 294/294. No live data, deploy or provider calls.
+
+## A5.3 VERIFIED / A5.4 SDK HTTP composition COMMITTED — 2026-11-29
+Owner exact `788b1e41744154d527825466c1e6819d07a5f46f`: 4/4 demo SDK tests, zero fail/skip, A5_3_REAL_ADMIN_SDK_PASS, clean, no deploy/provider calls. A5.4 test commit `2f728a71789bee700f52c6647572f186ff9dee33` exercises real demo Firestore transactions and candidate HTTP dispatch: consent grant/list query, preview, durable cross-route replay denial, revocation, foreign owner preservation, provider hard-off. Synthetic Auth/App Check verifiers and request/response objects; not real attestation or socket integration. Authored not executed. Consent list currently may return redacted 500 on account fence denial; normalize to 403 in follow-up, do not claim exact denial contract. Next gate five SDK tests; overlapping Admin writer, remaining HTTP coverage and A3/A4 release blockers remain open. Last server regression 294/294. No live changes.
