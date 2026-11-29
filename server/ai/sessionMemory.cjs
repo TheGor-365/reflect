@@ -142,10 +142,10 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
     }
     const path = `artifacts/${NAMESPACE}/users/${target.uid}/sessions/${target.sourceId}`;
     const ref=db.doc(path);
-    const snapshot = await (accountFence ? db.runTransaction(async tx=>{
+    const snapshot = accountFence ? await db.runTransaction(async tx=>{
       await accountFence.requireActive(tx,target.uid);
       return tx.get(ref);
-    }) : ref.get()).catch(()=>fail("permission-denied"));
+    }).catch(()=>fail("permission-denied")) : await ref.get().catch(()=>fail("unavailable"));
     if (!snapshot?.exists) fail("not-found");
     const session = snapshot.data();
     if (!plain(session) ||
