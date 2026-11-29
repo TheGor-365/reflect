@@ -70,6 +70,18 @@ function settingsForCommittedTurn(raw, attempt) {
     interactionMode: selected
   };
 }
+// Trusted server-only callback for adapter checks. Never accepts a request-supplied DB or UID.
+function createProviderOwnerCheck({db,projectId,accountFenceEnabled=false}){
+  if(typeof accountFenceEnabled!=="boolean")fail("unsafe-environment");
+  if(!accountFenceEnabled)return null;
+  const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.cjs");
+  const fence=createAccountRevocationFence({db,projectId,locallyEnabled:true});
+  if(typeof db.runTransaction!=="function")fail("unsafe-environment");
+  return async uid=>{
+    try{await db.runTransaction(tx=>fence.requireActive(tx,uid));return true;}
+    catch(error){fail(error?.message==="account-revoked"?"permission-denied":"unavailable");}
+  };
+}
 function createHostedHandler({
   db, projectId, appId, readSecret, transport, clock = Date.now,
   interactionEnabled = false, attemptRecoveryEnabled = false,
@@ -88,8 +100,9 @@ function createHostedHandler({
   const budget = createHostedBudget(db, projectId, {accountFenceEnabled});
   const recovery = attemptRecoveryEnabled
     ? createAiTurnRecovery({ db, projectId, clock, accountFenceEnabled }) : null;
+  const requireOwnerActive=createProviderOwnerCheck({db,projectId,accountFenceEnabled});
   const adapter = createXaiProviderAdapter({
-    readSecret, transport, timeoutMs: 20000, evidenceV2Enabled
+    readSecret, transport, timeoutMs: 20000, evidenceV2Enabled, requireOwnerActive
   });
   return async function handle(request) {
     if (!request?.auth?.uid ||
@@ -134,7 +147,7 @@ function createHostedHandler({
       const value = await adapter.invoke(input.message, settings, null,
         evidenceV2Enabled ? {
           sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
-        } : null);
+        } : null, accountFenceEnabled ? input.uid : undefined);
       if (recovery) {
         // Atomic server-owned answer + receipt BEFORE HTTP 200.
         await recovery.persistReply(attempt, value);
@@ -150,6 +163,7 @@ function createHostedHandler({
       } catch {
         if (!recovery) throw new PolicyError("unavailable");
       }
+      if(requireOwnerActive) await requireOwnerActive(input.uid);
       return Object.freeze({
         text: value.text,
         ...(interactionEnabled && value.interaction
@@ -181,5 +195,5 @@ function createHostedHandler({
   };
 }
 module.exports = {
-  createHostedHandler, readOwnerSettings, settingsForCommittedTurn, CONSENT_VERSION
+  createHostedHandler, readOwnerSettings, settingsForCommittedTurn, createProviderOwnerCheck, CONSENT_VERSION
 };
