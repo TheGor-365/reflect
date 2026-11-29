@@ -12,7 +12,7 @@ const {createAccountCleanupLease,ROOT:LEASES,FLAG:CLEANUP}=require("./accountCle
 const {ROOT:MARKERS}=require("./accountRevocationFence.cjs");
 const {ROOT:JOBS}=require("./accountDrainCoordinator.cjs");
 const {ROOT}=require("./accountDiscoveryCheckpoint.cjs");
-test("AD5.4c.4b real SDK bounded deletion rollback contention and takeover",{timeout:90000},async()=>{
+test("AD5.4c.4b/5b real SDK bounded deletion and atomic receipts rollback contention and takeover",{timeout:90000},async()=>{
  const app=initializeApp({projectId:"demo-reflect-r139"},"ad54-delete-"+randomUUID()),db=getFirestore(app);
  assert.equal(db.projectId,"demo-reflect-r139");
  const uid="fixture-"+randomUUID(),other="fixture-"+randomUUID(),sid="s1",projectId="reflect-ai-staging";
@@ -23,7 +23,9 @@ test("AD5.4c.4b real SDK bounded deletion rollback contention and takeover",{tim
  const events=Array.from({length:LIMIT+2},(_,i)=>collection.doc("a"+String(i).padStart(2,"0")));
  const nested=events[0].collection("nested").doc("x"),turn=guard.collection("turns").doc("t1");
  const foreign=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+other+"/sessions/"+sid+"/acceptances/a00");
- const refs=[marker,job,leaseRef,flag,cleanup,target,guard,...events,nested,turn,foreign];
+ const receipt=db.doc(ROOT+"/"+uid+"/acceptanceReceipts/"+sid),late=collection.doc("late");
+ const refs=[marker,job,leaseRef,flag,cleanup,target,guard,...events,nested,turn,foreign,receipt,late];
+ const receiptValue=(batches,deleted,status)=>({schemaVersion:1,uid,sessionId:sid,batches,deleted,status});
  let now=10000,rollback=false;
  const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),runTransaction:fn=>db.runTransaction(async tx=>{
   const result=await fn(tx);if(rollback)throw Error("synthetic-delete-rollback");return result;
@@ -44,18 +46,40 @@ test("AD5.4c.4b real SDK bounded deletion rollback contention and takeover",{tim
   await assert.rejects(api.runBatch(first,sid),/synthetic-delete-rollback/);
   rollback=false;
   assert.equal((await collection.get()).size,27);
+  assert.equal((await receipt.get()).exists,false);
   await flag.set({enabled:false});
   await assert.rejects(api.runBatch(first,sid),/acceptance-cleanup-disabled/);
   await flag.set({enabled:true});
   assert.deepEqual(await api.runBatch(first,sid),{deleted:25,status:"batch-deleted"});
   assert.equal((await collection.get()).size,2);
+  assert.deepEqual((await receipt.get()).data(),receiptValue(1,25,"pending"));
   now=11000;const second=await lease.acquire(uid);
   await assert.rejects(api.runBatch(first,sid),/cleanup-lease-lost/);
   assert.equal((await collection.get()).size,2);
+  rollback=true;
+  await assert.rejects(api.runBatch(second,sid),/synthetic-delete-rollback/);
+  rollback=false;
+  assert.equal((await collection.get()).size,2);
+  assert.deepEqual((await receipt.get()).data(),receiptValue(1,25,"pending"));
   const results=await Promise.all([api.runBatch(second,sid),createAccountAcceptanceCleanup(opts).runBatch(second,sid)]);
   assert.deepEqual(results.map(x=>x.deleted).sort((a,b)=>a-b),[0,2]);
   assert.equal((await collection.get()).size,0);
   assert.deepEqual(await api.runBatch(second,sid),{deleted:0,status:"direct-collection-empty"});
+  const saved=await receipt.get();
+  assert.deepEqual(saved.data(),receiptValue(2,27,"direct-collection-empty"));
+  await api.runBatch(second,sid);
+  assert.ok((await receipt.get()).updateTime.isEqual(saved.updateTime));
+  await late.set({synthetic:true});
+  await receipt.set({...saved.data(),uid:other});
+  await assert.rejects(api.runBatch(second,sid),/invalid-acceptance-receipt/);
+  assert.equal((await late.get()).exists,true);
+  await receipt.set(saved.data());
+  await api.runBatch(second,sid);
+  assert.equal((await late.get()).exists,false);
+  assert.deepEqual((await receipt.get()).data(),receiptValue(3,28,"pending"));
+  await api.runBatch(second,sid);
+  assert.deepEqual((await receipt.get()).data(),receiptValue(3,28,"direct-collection-empty"));
+  console.log("AD5_4C5B_REAL_SDK_RECEIPT_PASS");
   for(const ref of [nested,foreign])assert.deepEqual((await ref.get()).data(),{synthetic:true});
   assert.deepEqual((await turn.get()).data(),{billedPossible:true});
   assert.deepEqual((await guard.get()).data(),{provenanceRevoked:true});
