@@ -47,3 +47,28 @@ test("malformed admission state fails closed for drain and settlement",async()=>
  const f=fixture();const ticket=await f.api.admit(uid);f.state.set(ROOT+"/"+uid,{schemaVersion:1,active:null});
  await assert.rejects(f.api.release(ticket),/invalid-admission-state/);await f.revoke();await assert.rejects(f.drain(),/invalid-admission-state/);
 });
+
+test("admitted handler retains ticket through settlement and releases after revocation",async()=>{
+ const f=fixture();
+ const {createAdmittedExecution}=require("../ai/hostedHandler.cjs");
+ const run=createAdmittedExecution({...f.options,accountFenceEnabled:true});
+ await run(uid,async life=>{
+  life.markDispatched();
+  await f.revoke();
+  await assert.rejects(f.drain(),/provider-drain-pending/);
+  life.markCompleted();
+  await assert.rejects(f.drain(),/provider-drain-pending/);
+ });
+ assert.equal(await f.drain(),true);
+ await assert.rejects(run(uid,()=>assert.fail("unexpected work")),{code:"permission-denied"});
+});
+test("pre-dispatch failure releases ticket but ambiguous provider failure retains it",async()=>{
+ const f=fixture();
+ const {createAdmittedExecution}=require("../ai/hostedHandler.cjs");
+ const run=createAdmittedExecution({...f.options,accountFenceEnabled:true});
+ await assert.rejects(run(uid,()=>{throw Error("synthetic preflight");}),/synthetic preflight/);
+ assert.equal(f.state.get(ROOT+"/"+uid).active.length,0);
+ await assert.rejects(run(uid,life=>{life.markDispatched();throw Error("synthetic unknown");}),/synthetic unknown/);
+ await f.revoke();assert.equal(f.state.get(ROOT+"/"+uid).active.length,1);
+ await assert.rejects(f.drain(),/provider-drain-pending/);
+});
