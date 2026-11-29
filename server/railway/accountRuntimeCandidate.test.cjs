@@ -150,3 +150,34 @@ test("active owner session deletion independent of paid entitlement queues clean
  assert.equal(records.has(session),false);assert.equal(records.has(foreign),true);
  assert.equal(records.get(JOB_ROOT+"/"+jobId(uid,sourceId)).status,"pending");
 });
+
+test("A3.5 both real handler factories reject malformed signing configuration before IO",()=>{
+ const {opts,reads,writes}=fixture();
+ const {createHostedHandler}=require("../ai/hostedHandler.cjs");
+ const {createMemoryReplyHandler}=require("../ai/memoryReply.cjs");
+ const shared={...opts,accountFenceEnabled:true,readSecret:()=>assert.fail("secret"),transport:()=>assert.fail("transport"),provenance:{activeKeyId:"absent",keys:[]}};
+ assert.throws(()=>createHostedHandler({...shared,interactionEnabled:true,attemptRecoveryEnabled:true}),{code:"unsafe-environment"});
+ assert.throws(()=>createMemoryReplyHandler({...shared,consentStore:{check:async()=>true}}),{code:"unsafe-environment"});
+ assert.throws(()=>createAccountRuntimeCandidate({...opts,provenance:shared.provenance}),{code:"unsafe-environment"});
+ assert.deepEqual(reads,[]);assert.deepEqual(writes,[]);
+});
+test("A3.5 hosted reply persists receipt signed by same keyring as acceptance",async()=>{
+ const {opts,uid,records}=fixture();
+ const {createHostedHandler,CONSENT_VERSION}=require("../ai/hostedHandler.cjs");
+ const {createProvenanceKeyring}=require("../ai/recommendationProvenanceKeyring.cjs");
+ const root="_reflectAiPrivate/reflect-8fdc8/",sessionId="session-fixture",requestId="request-fixture-0001",sourceTurnId="user-"+requestId,message="Synthetic question";
+ const session="artifacts/reflect-8fdc8/users/"+uid+"/sessions/"+sessionId;
+ records.set(session,{ownerUid:uid,chatHistory:[{id:sourceTurnId,role:"user",content:message}]});
+ records.set(root+"runtimeFlags/ai",{enabled:true});
+ const interaction={version:"reflect.interaction.v1",answer:"Synthetic answer",intent:"understand",stage:"synthesize",clarifyingQuestion:"",insights:[],recommendationCandidates:[],goalCandidates:[],sourceRefs:["current-message"],unknowns:[],safetyFlags:[]};
+ let calls=0;
+ const handle=createHostedHandler({...opts,accountFenceEnabled:true,interactionEnabled:true,attemptRecoveryEnabled:true,readSecret:()=>"xai-"+"A".repeat(40),transport:async()=>{calls++;return new Response(JSON.stringify({model:"grok-4.3",status:"completed",output:[{type:"message",role:"assistant",content:[{type:"output_text",text:JSON.stringify(interaction)}]}],usage:{input_tokens:210,output_tokens:28}}),{status:200,headers:{"content-type":"application/json"}});}});
+ const result=await handle({auth:{uid},app:{appId,alreadyConsumed:false},data:{requestId,message,sessionId,sourceTurnId,consent:{granted:true,version:CONSENT_VERSION,scope:"one-message"}}});
+ const receipt=records.get(root+"attemptOwners/"+uid+"/sessions/"+sessionId+"/turns/"+sourceTurnId);
+ const reply=records.get(session).chatHistory[1];
+ assert.equal(calls,1);assert.equal(result.persistedByServer,true);
+ assert.equal(receipt.provenance.keyId,"fixture");
+ assert.equal(createProvenanceKeyring(opts.provenance).verify({projectId,uid,sessionId,sourceTurnId,assistantTurnId:reply.id,sourceText:message,assistantText:reply.content,interaction:reply.interaction},receipt.provenance),true);
+ assert.equal(records.get(root+"providerAdmissions/"+uid).active.length,0);
+ assert.equal(result.provenance,undefined);
+});
