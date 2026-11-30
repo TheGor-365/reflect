@@ -409,3 +409,88 @@ test("AD5.7b real SDK worker paginates drained jobs and executes bounded managed
   console.log("AD5_7B_REAL_SDK_WORKER_PASS");
  }finally{try{const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();}finally{await db.terminate();await deleteApp(app);}}
 });
+
+test("AD5.8b real SDK scheduler contention, stale execution and durable cursor recovery",{timeout:90000},async()=>{
+ const {createAccountDiscoveryCheckpoint}=require("./accountDiscoveryCheckpoint.cjs");
+ const {createAccountAcceptanceScheduler,SWEEP_PATH,FLAG:SCHEDULER,POLL_DELAY_MS}=require("./accountAcceptanceScheduler.cjs");
+ const app=initializeApp({projectId:"demo-reflect-r139"},"ad58-sweep-"+randomUUID()),db=getFirestore(app);
+ assert.equal(db.projectId,"demo-reflect-r139");
+ const prefix="fixture-"+randomUUID()+"-",uid=prefix+"z",other=prefix+"foreign",projectId="reflect-ai-staging",base=ROOT+"/"+uid;
+ const sweep=db.doc(SWEEP_PATH),flag=db.doc(FLAG),cleanup=db.doc(CLEANUP),schedulerFlag=db.doc(SCHEDULER);
+ const job=db.doc(JOBS+"/"+uid),marker=db.doc(MARKERS+"/"+uid),accountLease=db.doc(LEASES+"/"+uid);
+ const retry=db.doc(base+"/control/acceptanceRetry"),cadence=db.doc(base+"/control/acceptanceCadence"),receipt=db.doc(base+"/acceptanceReceipts/s1");
+ const event=owner=>db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+owner+"/sessions/s1/acceptances/a");
+ const own=event(uid),foreign=event(other),invalid=Array.from({length:5},(_,i)=>db.doc(JOBS+"/"+prefix+"a"+i));
+ const refs=[sweep,flag,cleanup,schedulerFlag,job,marker,accountLease,retry,cadence,receipt,own,foreign,...invalid,db.doc(base),db.doc(base+"/pages/00001"),db.doc(base+"/control/enqueue"),db.doc(base+"/control/acceptancePass"),db.doc(base+"/control/acceptanceCycle"),db.doc(base+"/targets/s1")];
+ let now=10000,hold=false,oldRun=null,seeded=false,release,signal;
+ const entered=new Promise(resolve=>{signal=resolve;}),resume=new Promise(resolve=>{release=resolve;});
+ const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),runTransaction:async fn=>{
+  const result=await db.runTransaction(fn);
+  // Pause outside the SDK transaction, after the managed reservation really commits.
+  if(hold&&result&&Object.hasOwn(result,"sequence")){hold=false;signal();await resume;}
+  return result;
+ }};
+ const opts={db:facade,projectId,locallyEnabled:true,clock:()=>now,leaseMs:30000,sweepLeaseMs:1000};
+ const make=()=>createAccountAcceptanceScheduler(opts);
+ try{
+  assert.equal((await db.collection(JOBS).where("status","==","drained").limit(1).get()).size,0);
+  assert.equal((await sweep.get()).exists,false);
+  const seed=db.batch();
+  seed.set(flag,{enabled:true});seed.set(cleanup,{enabled:true});seed.set(schedulerFlag,{enabled:true});
+  seed.set(marker,{schemaVersion:1,uid,revokedAtMs:1000});seed.set(job,{schemaVersion:1,uid,createdAtMs:1000,status:"drained",drainedAtMs:2000});
+  seed.set(own,{synthetic:true});seed.set(foreign,{synthetic:true});
+  for(const ref of invalid)seed.set(ref,{status:"drained",uid:"foreign",secret:"synthetic-private"});
+  await seed.commit();seeded=true;
+  const setup={...opts,leaseMs:1000},ticket=await createAccountCleanupLease(setup).acquire(uid),discovery=createAccountDiscoveryCheckpoint(setup);
+  await discovery.advance(ticket,{expectedRevision:0,pageToken:null,nextPageToken:null,targets:[{uid,sessionId:"s1"}]});
+  await discovery.enqueueNext(ticket);
+  now=11000;
+  const first=await make().runOnce();
+  assert.equal(first.status,"processed");assert.equal(first.scanned,5);assert.equal(first.health.invalidOrStorageFailure,5);
+  assert.ok(!Object.hasOwn(first,"nextCursor"));assert.ok(!JSON.stringify(first).includes(prefix));assert.ok(!JSON.stringify(first).includes("synthetic-private"));
+  const firstState=await sweep.get();
+  assert.equal(firstState.data().cursor,invalid[4].id);assert.equal(firstState.data().fence,1);
+  assert.deepEqual(await make().runOnce(),{status:"cadence-wait",notBeforeMs:now+POLL_DELAY_MS});
+  assert.ok((await sweep.get()).updateTime.isEqual(firstState.updateTime));
+  now+=POLL_DELAY_MS;hold=true;oldRun=make().runOnce();
+  await Promise.race([entered,oldRun.then(()=>{throw Error("managed reservation was not reached");})]);
+  const reservedAt=now;
+  const before=await retry.get(),oldSweep=await sweep.get(),oldLease=await accountLease.get();
+  assert.equal(before.data().sequence,1);assert.equal(before.data().retry.failures,1);
+  assert.equal(oldSweep.data().fence,2);assert.equal(oldSweep.data().cursor,invalid[4].id);
+  assert.equal((await cadence.get()).data().steps,1);
+  assert.deepEqual(await make().runOnce(),{status:"busy"});
+  now+=1000;
+  assert.ok(oldLease.data().expiresAtMs>now);
+  const takeover=await make().runOnce();
+  assert.equal(takeover.status,"processed");assert.equal(takeover.scanned,1);assert.equal(takeover.health.busy,1);assert.equal(takeover.deleted,0);
+  const replacement=await sweep.get();
+  assert.equal(replacement.data().fence,3);assert.equal(replacement.data().cursor,null);
+  release();
+  assert.deepEqual(await oldRun,{status:"stale"});oldRun=null;
+  assert.ok((await sweep.get()).updateTime.isEqual(replacement.updateTime));
+  assert.ok((await retry.get()).updateTime.isEqual(before.updateTime));
+  assert.equal((await own.get()).exists,true);assert.equal((await receipt.get()).exists,false);
+  // Old account lease was still valid: only the replaced sweep denied execution.
+  assert.ok((await accountLease.get()).updateTime.isEqual(oldLease.updateTime));
+  now=reservedAt+60000;
+  assert.equal((await make().runOnce()).scanned,5);
+  now+=POLL_DELAY_MS;
+  const recovered=await make().runOnce();
+  assert.equal(recovered.status,"processed");assert.equal(recovered.health.batchDeleted,1);assert.equal(recovered.deleted,1);
+  assert.equal((await own.get()).exists,false);assert.equal((await receipt.get()).data().deleted,1);
+  assert.equal((await cadence.get()).data().steps,2);
+  assert.deepEqual((await retry.get()).data().retry,{failures:0,notBeforeMs:0});
+  assert.equal((await sweep.get()).data().fence,5);assert.equal((await sweep.get()).data().cursor,null);
+  assert.deepEqual((await foreign.get()).data(),{synthetic:true});
+  await schedulerFlag.set({enabled:false});
+  const settled=await sweep.get();
+  assert.deepEqual(await make().runOnce(),{status:"disabled"});
+  assert.ok((await sweep.get()).updateTime.isEqual(settled.updateTime));
+  console.log("AD5_8B_REAL_SDK_SWEEP_PASS");
+ }finally{
+  release();
+  try{if(oldRun)await oldRun.catch(()=>{});if(seeded){const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();}}
+  finally{await db.terminate();await deleteApp(app);}
+ }
+});
