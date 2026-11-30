@@ -255,3 +255,84 @@ test("AD5.5d real SDK reconciliation cycle rollback and late documents",{timeout
   console.log("AD5_5D_REAL_SDK_RECONCILIATION_PASS");
  }finally{try{const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();}finally{await db.terminate();await deleteApp(app);}}
 });
+
+test("AD5.6b real SDK cadence reservation rollback, takeover and review cap",{timeout:90000},async()=>{
+ const {createAccountDiscoveryCheckpoint}=require("./accountDiscoveryCheckpoint.cjs");
+ const {MAX_PASSES,PASS_DELAY_MS,MAX_MANAGED_STEPS}=require("./accountAcceptanceCleanup.cjs");
+ const app=initializeApp({projectId:"demo-reflect-r139"},"ad56-cadence-"+randomUUID()),db=getFirestore(app);
+ assert.equal(db.projectId,"demo-reflect-r139");
+ const uid="fixture-"+randomUUID(),other="fixture-"+randomUUID(),projectId="reflect-ai-staging",base=ROOT+"/"+uid;
+ const marker=db.doc(MARKERS+"/"+uid),job=db.doc(JOBS+"/"+uid),flag=db.doc(FLAG),cleanup=db.doc(CLEANUP);
+ const retry=db.doc(base+"/control/acceptanceRetry"),control=db.doc(base+"/control/acceptancePass"),cycle=db.doc(base+"/control/acceptanceCycle"),cadence=db.doc(base+"/control/acceptanceCadence");
+ const receipt=db.doc(base+"/acceptanceReceipts/s1");
+ const event=(owner)=>db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+owner+"/sessions/s1/acceptances/a");
+ const late=event(uid),foreign=event(other);
+ const refs=[marker,job,flag,cleanup,retry,control,cycle,cadence,receipt,late,foreign,db.doc(LEASES+"/"+uid),db.doc(base),db.doc(base+"/control/enqueue"),db.doc(base+"/pages/00001"),db.doc(base+"/targets/s1")];
+ let now=10000,interrupt=false,rollbackClaim=false,rollbackPass=false;
+ const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),runTransaction:async fn=>{
+  const result=await db.runTransaction(async tx=>{
+   const value=await fn(tx);
+   if(rollbackClaim&&value&&Object.hasOwn(value,"sequence"))throw Error("synthetic-cadence-claim-rollback");
+   if(rollbackPass&&value?.status==="pass-observed-empty")throw Error("synthetic-cadence-pass-rollback");
+   return value;
+  });
+  if(interrupt&&result&&Object.hasOwn(result,"sequence"))throw Error("synthetic-cadence-interruption");
+  return result;
+ }};
+ const opts={db:facade,projectId,locallyEnabled:true,clock:()=>now,leaseMs:1000};
+ const lease=createAccountCleanupLease(opts),discovery=createAccountDiscoveryCheckpoint(opts);
+ const make=()=>createAccountAcceptanceCleanup({...opts,managedOnly:true,boundedCadence:true});
+ const value=(steps,passes,notBeforeMs)=>({schemaVersion:1,uid,steps,passes,notBeforeMs});
+ try{
+  const seed=db.batch();
+  seed.set(marker,{schemaVersion:1,uid,revokedAtMs:1000});seed.set(job,{schemaVersion:1,uid,createdAtMs:1000,status:"drained",drainedAtMs:2000});
+  seed.set(flag,{enabled:true});seed.set(cleanup,{enabled:true});seed.set(foreign,{synthetic:true});await seed.commit();
+  let ticket=await lease.acquire(uid);const api=make();
+  await discovery.advance(ticket,{expectedRevision:0,pageToken:null,nextPageToken:null,targets:[{uid,sessionId:"s1"}]});
+  await discovery.enqueueNext(ticket);
+  rollbackClaim=true;
+  await assert.rejects(api.runManaged(ticket),/synthetic-cadence-claim-rollback/);
+  rollbackClaim=false;
+  assert.equal((await cadence.get()).exists,false);assert.equal((await retry.get()).exists,false);
+  interrupt=true;
+  const attempts=await Promise.allSettled([api.runManaged(ticket),make().runManaged(ticket)]);
+  interrupt=false;
+  assert.equal(attempts.filter(x=>x.status==="rejected").length,1);
+  assert.match(attempts.find(x=>x.status==="rejected").reason.message,/synthetic-cadence-interruption/);
+  assert.deepEqual(attempts.find(x=>x.status==="fulfilled").value,{status:"backoff",notBeforeMs:70000});
+  assert.deepEqual((await cadence.get()).data(),value(1,0,0));
+  now=70000;ticket=await lease.acquire(uid);
+  await api.runManaged(ticket);
+  rollbackPass=true;
+  await assert.rejects(api.runManaged(ticket),/synthetic-cadence-pass-rollback/);
+  rollbackPass=false;
+  assert.deepEqual((await cadence.get()).data(),value(3,0,0));
+  assert.equal((await cycle.get()).exists,false);assert.equal((await control.get()).data().visited,1);
+  now=130000;ticket=await lease.acquire(uid);
+  assert.equal((await api.runManaged(ticket)).status,"pass-observed-empty");
+  assert.deepEqual((await cadence.get()).data(),value(4,1,now+PASS_DELAY_MS));
+  const saved=await cadence.get();
+  assert.deepEqual(await make().runManaged(ticket),{status:"cadence-wait",notBeforeMs:now+PASS_DELAY_MS});
+  assert.ok((await cadence.get()).updateTime.isEqual(saved.updateTime));
+  await assert.rejects(createAccountAcceptanceCleanup(opts).runManaged(ticket),/acceptance-bounded-cadence-required/);
+  for(let pass=2;pass<=MAX_PASSES;pass++){
+   now+=PASS_DELAY_MS;ticket=await lease.acquire(uid);
+   await make().runManaged(ticket);await make().runManaged(ticket);
+   assert.equal((await cadence.get()).data().passes,pass);
+  }
+  const capped=await cadence.get();
+  assert.deepEqual(capped.data(),value(8,MAX_PASSES,now+PASS_DELAY_MS));
+  assert.equal((await cycle.get()).data().passes,MAX_PASSES);
+  await late.set({synthetic:true});
+  now+=PASS_DELAY_MS;ticket=await lease.acquire(uid);
+  assert.deepEqual(await make().runManaged(ticket),{status:"review-required"});
+  assert.ok((await cadence.get()).updateTime.isEqual(capped.updateTime));
+  assert.equal((await late.get()).exists,true);
+  // Synthetic near-cap state tests the independent attempt limit without 10000 operations.
+  await cadence.set(value(MAX_MANAGED_STEPS,0,0));
+  assert.deepEqual(await make().runManaged(ticket),{status:"review-required"});
+  assert.equal((await late.get()).exists,true);
+  assert.deepEqual((await foreign.get()).data(),{synthetic:true});
+  console.log("AD5_6B_REAL_SDK_CADENCE_PASS");
+ }finally{try{const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();}finally{await db.terminate();await deleteApp(app);}}
+});
