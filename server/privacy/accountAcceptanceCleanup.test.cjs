@@ -144,3 +144,36 @@ test("AD5.5 malformed retry state denies managed execution",async()=>{
  await assert.rejects(f.api.runManaged(ticket),/invalid-acceptance-retry/);
  assert.equal(f.rows.has(receipt),false);
 });
+
+const cyclePath=base+"/control/acceptanceCycle";
+test("AD5.5c managed reconciliation revisits earlier targets and preserves cumulative counts",async()=>{
+ const f=fixture(),ticket=await f.lease.acquire(uid);seal(f,["s1","s2"]);
+ const api=createAccountAcceptanceCleanup({...f.opts,managedOnly:true});
+ assert.deepEqual(Object.keys(api),["runManaged"]);
+ await api.runManaged(ticket);await api.runManaged(ticket);
+ assert.deepEqual(await api.runManaged(ticket),{status:"pass-observed-empty",visited:2,deleted:0});
+ assert.deepEqual(f.rows.get(cyclePath),{schemaVersion:1,uid,revision:1,passes:1});
+ assert.equal(f.rows.get(control).after,null);assert.equal(f.rows.get(control).visited,0);
+ f.rows.set(path+"/late",{synthetic:true});
+ assert.deepEqual(await api.runManaged(ticket),{status:"batch-deleted",deleted:1,visited:0});
+ assert.equal(f.rows.get(receipt).deleted,1);
+ await api.runManaged(ticket);await api.runManaged(ticket);await api.runManaged(ticket);
+ assert.equal(f.rows.get(cyclePath).passes,2);assert.equal(f.rows.get(receipt).deleted,1);
+});
+test("AD5.5c low-level batch cannot bypass existing managed retry",async()=>{
+ const f=fixture(),ticket=await f.lease.acquire(uid);
+ await assert.rejects(f.api.runManaged(ticket),/acceptance-queue-not-sealed/);
+ f.rows.set(path+"/a",{synthetic:true});
+ await assert.rejects(f.api.runBatch(ticket,sid),/acceptance-managed-attempt-required/);
+ assert.ok(f.rows.has(path+"/a"));
+ assert.throws(()=>createAccountAcceptanceCleanup({...f.opts,managedOnly:"true"}),/unsafe-acceptance-cleanup/);
+});
+test("AD5.5c malformed cycle blocks reset and retains completed frontier",async()=>{
+ const f=fixture(),ticket=await f.lease.acquire(uid);seal(f,["s1"]);
+ await f.api.runManaged(ticket);
+ const before=structuredClone(f.rows.get(control));
+ f.rows.set(cyclePath,{schemaVersion:1,uid:"foreign",revision:1,passes:1});
+ await assert.rejects(f.api.runManaged(ticket),/invalid-acceptance-cycle/);
+ assert.deepEqual(f.rows.get(control),before);
+ assert.equal(f.rows.get(retryPath).retry.failures,1);
+});
