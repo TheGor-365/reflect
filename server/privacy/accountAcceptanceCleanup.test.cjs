@@ -111,3 +111,36 @@ test("AD5.4c.6 concurrent calls advance distinct targets without skipping",async
  assert.deepEqual(results.map(r=>r.visited),[1,2]);
  assert.equal(f.rows.get(control).after,"s2");
 });
+
+const retryPath=base+"/control/acceptanceRetry";
+test("AD5.5 managed failure reserves durable backoff and takeover resumes",async()=>{
+ const f=fixture(),first=await f.lease.acquire(uid);
+ await assert.rejects(f.api.runManaged(first),/acceptance-queue-not-sealed/);
+ assert.deepEqual(f.rows.get(retryPath),{schemaVersion:1,uid,sequence:1,retry:{failures:1,notBeforeMs:70000}});
+ seal(f,["s1"]);f.rows.set(path+"/a",{synthetic:true});
+ f.time(11000);const second=await f.lease.acquire(uid);
+ assert.deepEqual(await f.api.runManaged(second),{status:"backoff",notBeforeMs:70000});
+ await assert.rejects(f.api.runNext(second),/acceptance-managed-attempt-required/);
+ f.time(70000);const third=await f.lease.acquire(uid);
+ assert.deepEqual(await createAccountAcceptanceCleanup(f.opts).runManaged(third),{deleted:1,status:"batch-deleted",visited:0});
+ assert.deepEqual(f.rows.get(retryPath),{schemaVersion:1,uid,sequence:2,retry:{failures:0,notBeforeMs:0}});
+ assert.deepEqual(await f.api.runManaged(third),{deleted:0,status:"direct-collection-empty",visited:1});
+});
+test("AD5.5 five failed managed attempts reach attention without resetting on takeover",async()=>{
+ const f=fixture();let now=10000,ticket;
+ for(let i=0;i<5;i++){
+  f.time(now);ticket=await f.lease.acquire(uid);
+  await assert.rejects(f.api.runManaged(ticket),/acceptance-queue-not-sealed/);
+  if(i<4)now=f.rows.get(retryPath).retry.notBeforeMs;
+ }
+ assert.deepEqual(f.rows.get(retryPath).retry,{failures:5,notBeforeMs:0});
+ f.time(now+1000);ticket=await f.lease.acquire(uid);seal(f,["s1"]);
+ assert.deepEqual(await f.api.runManaged(ticket),{status:"attention"});
+ assert.equal(f.rows.has(control),false);
+});
+test("AD5.5 malformed retry state denies managed execution",async()=>{
+ const f=fixture(),ticket=await f.lease.acquire(uid);seal(f,["s1"]);
+ f.rows.set(retryPath,{schemaVersion:1,uid:"foreign",sequence:1,retry:{failures:0,notBeforeMs:0}});
+ await assert.rejects(f.api.runManaged(ticket),/invalid-acceptance-retry/);
+ assert.equal(f.rows.has(receipt),false);
+});
