@@ -1,0 +1,69 @@
+"use strict";
+// Isolated trusted acceptance worker. No timer, HTTP route, credentials or live registration.
+// Only the private deletion-job queue is scanned; owner data is addressed by validated job ID.
+const {createAccountCleanupLease}=require("./accountCleanupLease.cjs");
+const {createAccountDiscoveryCheckpoint}=require("./accountDiscoveryCheckpoint.cjs");
+const {createAccountAcceptanceCleanup,FLAG,LIMIT:DELETE_LIMIT}=require("./accountAcceptanceCleanup.cjs");
+const {ROOT:JOBS}=require("./accountDrainCoordinator.cjs");
+const {validCursor}=require("./provenanceRetentionCursor.cjs");
+const ID=/^[A-Za-z0-9_-]{1,128}$/;
+const LIMIT=5;
+function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000}={}){
+ const opts={db,projectId,locallyEnabled,clock,leaseMs};
+ const lease=createAccountCleanupLease(opts);
+ if(!lease)return null;
+ const discovery=createAccountDiscoveryCheckpoint(opts);
+ const cleanup=createAccountAcceptanceCleanup({...opts,managedOnly:true,boundedCadence:true});
+ async function runPage({after=null}={}){
+  if(!validCursor(after))throw Error("invalid-acceptance-worker-cursor");
+  let page;
+  try{
+   page=await db.runTransaction(async tx=>{
+    const flag=await tx.get(db.doc(FLAG));
+    if(flag.exists!==true||flag.data()?.enabled!==true)return null;
+    let query=db.collection(JOBS).where("status","==","drained").orderBy("__name__");
+    if(after!==null)query=query.startAfter(after);
+    return tx.get(query.limit(LIMIT));
+   });
+  }catch{throw Error("acceptance-worker-unavailable");}
+  const health={busy:0,waitingDiscovery:0,enqueued:0,batchDeleted:0,targetObserved:0,passObserved:0,backoff:0,cadenceWait:0,attention:0,reviewRequired:0,invalidOrStorageFailure:0};
+  if(page===null)return Object.freeze({status:"disabled",scanned:0,deleted:0,nextCursor:after,health:Object.freeze(health)});
+  if(!Array.isArray(page.docs)||page.docs.length>LIMIT)throw Error("acceptance-worker-invalid-page");
+  let previous=after;
+  for(const snap of page.docs){
+   if(typeof snap.id!=="string"||!validCursor(snap.id)||snap.ref?.path!==JOBS+"/"+snap.id||
+      (previous!==null&&Buffer.compare(Buffer.from(snap.id),Buffer.from(previous))<=0))throw Error("acceptance-worker-invalid-page");
+   previous=snap.id;
+  }
+  let deleted=0;
+  for(const snap of page.docs){
+   try{
+    const uid=snap.id,row=snap.data();
+    if(!ID.test(uid)||!row||Object.keys(row).length!==5||row.schemaVersion!==1||row.uid!==uid||row.status!=="drained"||
+       !Number.isSafeInteger(row.createdAtMs)||row.createdAtMs<0||!Number.isSafeInteger(row.drainedAtMs)||row.drainedAtMs<row.createdAtMs)
+     throw Error("invalid-job");
+    const ticket=await lease.acquire(uid);
+    if(!ticket){health.busy++;continue;}
+    const checkpoint=await discovery.load(ticket);
+    if(checkpoint.status!=="exhausted"){health.waitingDiscovery++;continue;}
+    // Enqueue at most one immutable discovery page; never spend deletion retry on unfinished discovery.
+    const queued=await discovery.enqueueNext(ticket);
+    if(queued.status==="page-enqueued"){health.enqueued++;continue;}
+    if(queued.status!=="stream-enqueued")throw Error("invalid-enqueue-result");
+    const result=await cleanup.runManaged(ticket);
+    const keys={"batch-deleted":"batchDeleted","direct-collection-empty":"targetObserved","pass-observed-empty":"passObserved",backoff:"backoff","cadence-wait":"cadenceWait",attention:"attention","review-required":"reviewRequired"};
+    const key=Object.hasOwn(keys,result.status)?keys[result.status]:null;
+    if(!key)throw Error("invalid-worker-result");
+    if(key==="batchDeleted"){
+     if(!Number.isSafeInteger(result.deleted)||result.deleted<1||result.deleted>DELETE_LIMIT)throw Error("invalid-worker-result");
+     deleted+=result.deleted;
+    }
+    health[key]++;
+   }catch{health.invalidOrStorageFailure++;}
+  }
+  return Object.freeze({status:"scanned",scanned:page.docs.length,deleted,nextCursor:page.docs.length===LIMIT?previous:null,health:Object.freeze(health)});
+ }
+ // nextCursor is private scheduling metadata, not public diagnostics.
+ return Object.freeze({runPage});
+}
+module.exports={createAccountAcceptanceWorker,LIMIT};
