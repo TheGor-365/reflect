@@ -6,12 +6,14 @@ const {createAccountDiscoveryCheckpoint}=require("./accountDiscoveryCheckpoint.c
 const {createAccountAcceptanceCleanup,FLAG,LIMIT:DELETE_LIMIT}=require("./accountAcceptanceCleanup.cjs");
 const {ROOT:JOBS}=require("./accountDrainCoordinator.cjs");
 const {validCursor}=require("./provenanceRetentionCursor.cjs");
+const {validateClaim,requireSweep}=require("./accountAcceptanceSweepFence.cjs");
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
 const LIMIT=5;
-function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000}={}){
- const opts={db,projectId,locallyEnabled,clock,leaseMs};
+function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepClaim=null}={}){
+ const opts={db,projectId,locallyEnabled,clock,leaseMs,sweepClaim};
  const lease=createAccountCleanupLease(opts);
  if(!lease)return null;
+ const sweep=sweepClaim===null?null:validateClaim(sweepClaim);
  const discovery=createAccountDiscoveryCheckpoint(opts);
  const cleanup=createAccountAcceptanceCleanup({...opts,managedOnly:true,boundedCadence:true});
  async function runPage({after=null}={}){
@@ -23,7 +25,9 @@ function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=
     if(flag.exists!==true||flag.data()?.enabled!==true)return null;
     let query=db.collection(JOBS).where("status","==","drained").orderBy("__name__");
     if(after!==null)query=query.startAfter(after);
-    return tx.get(query.limit(LIMIT));
+    const result=await tx.get(query.limit(LIMIT));
+    await requireSweep(tx,db,sweep,clock);
+    return result;
    });
   }catch{throw Error("acceptance-worker-unavailable");}
   const health={busy:0,waitingDiscovery:0,enqueued:0,batchDeleted:0,targetObserved:0,passObserved:0,backoff:0,cadenceWait:0,attention:0,reviewRequired:0,invalidOrStorageFailure:0};
