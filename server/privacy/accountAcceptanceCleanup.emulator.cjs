@@ -143,3 +143,58 @@ test("AD5.4c.6b real SDK discovery enqueue and multi-target frontier",{timeout:9
   console.log("AD5_4C6B_REAL_SDK_FRONTIER_PASS");
  }finally{try{const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();}finally{await db.terminate();await deleteApp(app);}}
 });
+
+test("AD5.5b real SDK managed reservation interruption and atomic recovery",{timeout:90000},async()=>{
+ const {createAccountDiscoveryCheckpoint}=require("./accountDiscoveryCheckpoint.cjs");
+ const app=initializeApp({projectId:"demo-reflect-r139"},"ad55-retry-"+randomUUID()),db=getFirestore(app);
+ assert.equal(db.projectId,"demo-reflect-r139");
+ const uid="fixture-"+randomUUID(),projectId="reflect-ai-staging",base=ROOT+"/"+uid;
+ const marker=db.doc(MARKERS+"/"+uid),job=db.doc(JOBS+"/"+uid),flag=db.doc(FLAG),cleanup=db.doc(CLEANUP);
+ const retry=db.doc(base+"/control/acceptanceRetry"),control=db.doc(base+"/control/acceptancePass"),receipt=db.doc(base+"/acceptanceReceipts/s1");
+ const event=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/s1/acceptances/a");
+ const refs=[marker,job,flag,cleanup,retry,control,receipt,event,db.doc(LEASES+"/"+uid),db.doc(base),db.doc(base+"/control/enqueue"),db.doc(base+"/pages/00001"),db.doc(base+"/targets/s1")];
+ let now=10000,interrupt=false,rollback=false;
+ const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),runTransaction:async fn=>{
+  const result=await db.runTransaction(async tx=>{
+   const value=await fn(tx);
+   if(rollback&&Object.hasOwn(value,"deleted"))throw Error("synthetic-managed-rollback");
+   return value;
+  });
+  if(interrupt&&Object.hasOwn(result,"sequence"))throw Error("synthetic-post-reservation-interruption");
+  return result;
+ }};
+ const opts={db:facade,projectId,locallyEnabled:true,clock:()=>now,leaseMs:1000};
+ const lease=createAccountCleanupLease(opts),discovery=createAccountDiscoveryCheckpoint(opts),api=createAccountAcceptanceCleanup(opts);
+ const state=(sequence,failures,notBeforeMs)=>({schemaVersion:1,uid,sequence,retry:{failures,notBeforeMs}});
+ try{
+  const seed=db.batch();
+  seed.set(marker,{schemaVersion:1,uid,revokedAtMs:1000});seed.set(job,{schemaVersion:1,uid,createdAtMs:1000,status:"drained",drainedAtMs:2000});
+  seed.set(flag,{enabled:true});seed.set(cleanup,{enabled:true});seed.set(event,{synthetic:true});await seed.commit();
+  const first=await lease.acquire(uid);
+  await discovery.advance(first,{expectedRevision:0,pageToken:null,nextPageToken:null,targets:[{uid,sessionId:"s1"}]});
+  await discovery.enqueueNext(first);
+  interrupt=true;
+  const attempts=await Promise.allSettled([api.runManaged(first),api.runManaged(first)]);
+  assert.equal(attempts.filter(x=>x.status==="rejected").length,1);
+  assert.match(attempts.find(x=>x.status==="rejected").reason.message,/synthetic-post-reservation-interruption/);
+  assert.deepEqual(attempts.find(x=>x.status==="fulfilled").value,{status:"backoff",notBeforeMs:70000});
+  interrupt=false;
+  assert.deepEqual((await retry.get()).data(),state(1,1,70000));
+  assert.equal((await event.get()).exists,true);assert.equal((await receipt.get()).exists,false);assert.equal((await control.get()).exists,false);
+  now=11000;const second=await lease.acquire(uid);
+  await assert.rejects(api.runManaged(first),/cleanup-lease-lost/);
+  const resumed=createAccountAcceptanceCleanup(opts);
+  assert.deepEqual(await resumed.runManaged(second),{status:"backoff",notBeforeMs:70000});
+  now=70000;const third=await lease.acquire(uid);
+  rollback=true;await assert.rejects(resumed.runManaged(third),/synthetic-managed-rollback/);rollback=false;
+  assert.deepEqual((await retry.get()).data(),state(2,2,190000));
+  assert.equal((await event.get()).exists,true);assert.equal((await receipt.get()).exists,false);
+  now=190000;const fourth=await lease.acquire(uid);
+  assert.deepEqual(await resumed.runManaged(fourth),{status:"batch-deleted",deleted:1,visited:0});
+  assert.deepEqual((await retry.get()).data(),state(3,0,0));
+  assert.equal((await event.get()).exists,false);assert.equal((await receipt.get()).data().deleted,1);
+  assert.deepEqual(await resumed.runManaged(fourth),{status:"direct-collection-empty",deleted:0,visited:1});
+  assert.deepEqual((await retry.get()).data(),state(4,0,0));assert.equal((await control.get()).data().visited,1);
+  console.log("AD5_5B_REAL_SDK_CRASH_RECOVERY_PASS");
+ }finally{try{const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();}finally{await db.terminate();await deleteApp(app);}}
+});
