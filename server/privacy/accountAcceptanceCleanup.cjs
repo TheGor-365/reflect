@@ -5,12 +5,14 @@ const {createAccountCleanupLease}=require("./accountCleanupLease.cjs");
 const {ROOT}=require("./accountDiscoveryCheckpoint.cjs");
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
 const LIMIT=25;
+const MAX_MANAGED_STEPS=10000,MAX_PASSES=3,PASS_DELAY_MS=60000;
 const {MAX_FAILURES,readRetry,afterFailure,afterSuccess}=require("./provenanceRetentionRetry.cjs");
 const FLAG="_reflectAiPrivate/reflect-8fdc8/runtimeFlags/accountAcceptanceCleanup";
 function createAccountAcceptanceCleanup(options={}){
  const lease=createAccountCleanupLease(options);
  if(!lease)return null;
- const {db,managedOnly=false}=options;
+ const {db,managedOnly=false,boundedCadence=false}=options;
+ if(typeof boundedCadence!=="boolean"||(boundedCadence&&!managedOnly))throw Error("unsafe-acceptance-cleanup");
  if(typeof managedOnly!=="boolean")throw Error("unsafe-acceptance-cleanup");
  if(typeof db.collection!=="function")throw Error("unsafe-acceptance-cleanup");
  async function runBatch(ticket,sessionId){
@@ -62,6 +64,13 @@ function createAccountAcceptanceCleanup(options={}){
   const control=db.doc(base+"/control/acceptancePass");
   const retryRef=db.doc(base+"/control/acceptanceRetry");
   const clock=options.clock||Date.now;
+  const cadenceRef=db.doc(base+"/control/acceptanceCadence");
+  async function readCadence(tx){
+   const snap=await tx.get(cadenceRef);
+   const v=snap.exists===false?{schemaVersion:1,uid,steps:0,passes:0,notBeforeMs:0}:snap.data();
+   if(typeof snap.exists!=="boolean"||!v||Object.keys(v).length!==5||v.schemaVersion!==1||v.uid!==uid||!Number.isSafeInteger(v.steps)||v.steps<0||v.steps>MAX_MANAGED_STEPS||!Number.isSafeInteger(v.passes)||v.passes<0||v.passes>MAX_PASSES||v.passes>v.steps||!Number.isSafeInteger(v.notBeforeMs)||v.notBeforeMs<0)throw Error("invalid-acceptance-cadence");
+   return v;
+  }
   async function readState(tx){
    const snap=await tx.get(retryRef);
    if(snap.exists===false)return {schemaVersion:1,uid,sequence:0,retry:afterSuccess()};
@@ -79,9 +88,17 @@ function createAccountAcceptanceCleanup(options={}){
     await lease.requireCurrent(tx,ticket);
     if(state.retry.failures===MAX_FAILURES)return {status:"attention"};
     if(state.retry.notBeforeMs>now)return {status:"backoff",notBeforeMs:state.retry.notBeforeMs};
+    const cadence=await readCadence(tx);
+    if(!boundedCadence&&cadence.steps!==0)throw Error("acceptance-bounded-cadence-required");
+    if(boundedCadence){
+     if(cadence.steps>=MAX_MANAGED_STEPS||cadence.passes>=MAX_PASSES)return {status:"review-required"};
+     if(cadence.notBeforeMs>now)return {status:"cadence-wait",notBeforeMs:cadence.notBeforeMs};
+    }
     const sequence=state.sequence+1;
     if(!Number.isSafeInteger(sequence))throw Error("acceptance-retry-overflow");
     const next={...state,sequence,retry:afterFailure(state,now).retry};
+    await lease.requireCurrent(tx,ticket);
+    if(boundedCadence)tx.set(cadenceRef,{...cadence,steps:cadence.steps+1});
     tx.set(retryRef,next);return {sequence};
    });
    if(!Object.hasOwn(claim,"sequence"))return Object.freeze(claim);
@@ -92,6 +109,8 @@ function createAccountAcceptanceCleanup(options={}){
    if(flag.exists!==true||flag.data()?.enabled!==true)throw Error("acceptance-cleanup-disabled");
    const state=await readState(tx);
    if(managed?state.sequence!==reserved:state.sequence!==0)throw Error("acceptance-managed-attempt-required");
+   const cadence=await readCadence(tx);
+   if(!boundedCadence&&cadence.steps!==0)throw Error("acceptance-bounded-cadence-required");
    const settle=()=>{if(managed)tx.set(retryRef,{...state,retry:afterSuccess()});};
    const discovery=await tx.get(db.doc(base)),enqueue=await tx.get(db.doc(base+"/control/enqueue"));
    const p=discovery.data(),e=enqueue.data();
@@ -120,6 +139,11 @@ function createAccountAcceptanceCleanup(options={}){
      const old=cycle.exists===false?{schemaVersion:1,uid,revision:p.revision,passes:0}:cycle.data();
      if(typeof cycle.exists!=="boolean"||!old||Object.keys(old).length!==4||old.schemaVersion!==1||old.uid!==uid||old.revision!==p.revision||!Number.isSafeInteger(old.passes)||old.passes<0||old.passes>=Number.MAX_SAFE_INTEGER)throw Error("invalid-acceptance-cycle");
      await lease.requireCurrent(tx,ticket);
+     if(boundedCadence){
+      const now=clock();
+      if(!Number.isSafeInteger(now)||now<0||!Number.isSafeInteger(now+PASS_DELAY_MS)||cadence.passes>=MAX_PASSES)throw Error("invalid-acceptance-cadence");
+      tx.set(cadenceRef,{...cadence,passes:cadence.passes+1,notBeforeMs:now+PASS_DELAY_MS});
+     }
      tx.set(cycleRef,{...old,passes:old.passes+1});
      tx.set(control,init);
     }
@@ -136,4 +160,4 @@ function createAccountAcceptanceCleanup(options={}){
  }
  return Object.freeze(managedOnly?{runManaged}:{runBatch,runNext,runManaged});
 }
-module.exports={createAccountAcceptanceCleanup,FLAG,LIMIT};
+module.exports={createAccountAcceptanceCleanup,FLAG,LIMIT,MAX_MANAGED_STEPS,MAX_PASSES,PASS_DELAY_MS};
