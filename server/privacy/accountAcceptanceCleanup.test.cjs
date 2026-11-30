@@ -230,6 +230,9 @@ test("AD5.7 worker defaults off, validates cursor and does not mutate when disab
 });
 test("AD5.7 worker waits for discovery, enqueues one page and executes only managed cadence",async()=>{
  const f=fixture(),worker=createAccountAcceptanceWorker(f.opts);
+ // This scenario starts before discovery/enqueue: the shared low-level fixture
+ // otherwise supplies a target that was never counted by the enqueue frontier.
+ f.rows.delete(target);
  assert.equal((await worker.runPage()).health.waitingDiscovery,1);
  assert.equal(f.rows.has(retryPath),false);
  f.rows.set(base,{schemaVersion:2,uid,stream:"legacy-sessions",revision:1,pageToken:null,scanned:1,status:"exhausted"});
@@ -237,10 +240,13 @@ test("AD5.7 worker waits for discovery, enqueues one page and executes only mana
  f.rows.set(path+"/a",{synthetic:true});
  f.time(11000);
  assert.equal((await worker.runPage()).health.enqueued,1);
+ assert.deepEqual(f.rows.get(target),{schemaVersion:1,uid,stream:"legacy-sessions",sessionId:sid});
+ assert.deepEqual(f.rows.get(base+"/control/enqueue"),{schemaVersion:1,uid,stream:"legacy-sessions",revision:1,seen:1,unique:1});
  assert.equal(f.rows.has(retryPath),false);assert.ok(f.rows.has(path+"/a"));
  assert.equal((await worker.runPage()).health.busy,1);
  f.time(12000);
  const result=await createAccountAcceptanceWorker(f.opts).runPage();
+ assert.equal(result.health.invalidOrStorageFailure,0);
  assert.equal(result.health.batchDeleted,1);assert.equal(result.deleted,1);
  assert.equal(f.rows.get(cadencePath).steps,1);assert.equal(f.rows.has(path+"/a"),false);
  assert.equal(result.nextCursor,null);
@@ -263,4 +269,22 @@ test("AD5.7 worker never deletes for a drained job with pending provider admissi
  const result=await createAccountAcceptanceWorker(f.opts).runPage();
  assert.equal(result.health.invalidOrStorageFailure,1);assert.equal(result.deleted,0);
  assert.ok(f.rows.has(path+"/a"));assert.equal(f.rows.has(retryPath),false);
+});
+
+test("AD5.7a repair inconsistent preexisting target fails closed without deletion",async()=>{
+ const f=fixture(),worker=createAccountAcceptanceWorker(f.opts);
+ // Preserve the preseeded target, but omit any matching enqueue frontier.
+ f.rows.set(base,{schemaVersion:2,uid,stream:"legacy-sessions",revision:1,pageToken:null,scanned:1,status:"exhausted"});
+ f.rows.set(base+"/pages/00001",{schemaVersion:1,uid,stream:"legacy-sessions",revision:1,sessionIds:["s1"]});
+ f.rows.set(path+"/a",{synthetic:true});
+ assert.equal((await worker.runPage()).health.enqueued,1);
+ assert.deepEqual(f.rows.get(base+"/control/enqueue"),{schemaVersion:1,uid,stream:"legacy-sessions",revision:1,seen:1,unique:0});
+ f.time(11000);
+ const result=await worker.runPage();
+ assert.equal(result.health.invalidOrStorageFailure,1);
+ assert.equal(result.deleted,0);
+ assert.ok(f.rows.has(path+"/a"));
+ assert.equal(f.rows.has(receipt),false);
+ assert.equal(f.rows.has(control),false);
+ assert.equal(f.rows.get(retryPath).retry.failures,1);
 });
