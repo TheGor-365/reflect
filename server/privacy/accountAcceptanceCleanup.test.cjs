@@ -11,9 +11,9 @@ const target=ROOT+"/"+uid+"/targets/"+sid;
 function fixture(){
  let now=10000,abort=false,tail=Promise.resolve();
  const rows=new Map([[FLAG,{enabled:true}],[CLEANUP,{enabled:true}],[MARKERS+"/"+uid,{schemaVersion:1,uid,revokedAtMs:1000}],[JOBS+"/"+uid,{schemaVersion:1,uid,createdAtMs:1000,status:"drained",drainedAtMs:2000}],[target,{schemaVersion:1,uid,stream:"legacy-sessions",sessionId:sid}]]);
- const db={projectId,doc:path=>({path}),collection:path=>({path,orderBy(){return this;},startAfter(id){this.after=id;return this;},limit(n){this.n=n;return this;}}),
+ const db={projectId,doc:path=>({path}),collection:path=>({path,where(key,op,value){assert.equal(op,"==");this.filter=[key,value];return this;},orderBy(){return this;},startAfter(id){this.after=id;return this;},limit(n){this.n=n;return this;}}),
  runTransaction(fn){const task=tail.then(async()=>{
- const writes=[];const result=await fn({get:async ref=>{assert.equal(writes.length,0);if(ref.n)return {docs:[...rows.keys()].filter(k=>k.startsWith(ref.path+"/")&&!k.slice(ref.path.length+1).includes("/")).sort().filter(k=>!ref.after||k.split("/").pop()>ref.after).slice(0,ref.n).map(k=>({id:k.split("/").pop(),ref:{path:k}}))};return {exists:rows.has(ref.path),data:()=>rows.get(ref.path)};},set:(r,v)=>writes.push(()=>rows.set(r.path,v)),delete:r=>writes.push(()=>rows.delete(r.path))});
+ const writes=[];const result=await fn({get:async ref=>{assert.equal(writes.length,0);if(ref.n)return {docs:[...rows.keys()].filter(k=>k.startsWith(ref.path+"/")&&!k.slice(ref.path.length+1).includes("/")).sort().filter(k=>(!ref.after||k.split("/").pop()>ref.after)&&(!ref.filter||rows.get(k)?.[ref.filter[0]]===ref.filter[1])).slice(0,ref.n).map(k=>({id:k.split("/").pop(),ref:{path:k},data:()=>rows.get(k)}))};return {exists:rows.has(ref.path),data:()=>rows.get(ref.path)};},set:(r,v)=>writes.push(()=>rows.set(r.path,v)),create:(r,v)=>{assert.equal(rows.has(r.path),false);writes.push(()=>rows.set(r.path,v));},delete:r=>writes.push(()=>rows.delete(r.path))});
  if(abort)throw Error("synthetic-rollback");writes.forEach(w=>w());return result;});tail=task.catch(()=>{});return task;}};
  const opts={db,projectId,locallyEnabled:true,clock:()=>now,leaseMs:1000};
  return {rows,opts,lease:createAccountCleanupLease(opts),api:createAccountAcceptanceCleanup(opts),time:n=>{now=n;},abort:()=>{abort=true;}};
@@ -215,4 +215,52 @@ test("AD5.6 malformed cadence and unsafe factory options deny execution",async()
  f.rows.set(cadencePath,{schemaVersion:1,uid:"foreign",steps:1,passes:0,notBeforeMs:0});
  await assert.rejects(api.runManaged(ticket),/invalid-acceptance-cadence/);
  assert.equal(f.rows.has(retryPath),false);assert.equal(f.rows.has(receipt),false);
+});
+
+const {createAccountAcceptanceWorker,LIMIT:JOB_LIMIT}=require("./accountAcceptanceWorker.cjs");
+test("AD5.7 worker defaults off, validates cursor and does not mutate when disabled",async()=>{
+ assert.equal(createAccountAcceptanceWorker(),null);
+ const f=fixture(),worker=createAccountAcceptanceWorker(f.opts);
+ assert.deepEqual(Object.keys(worker),["runPage"]);
+ assert.throws(()=>createAccountAcceptanceWorker({...f.opts,projectId:"foreign"}));
+ await assert.rejects(worker.runPage({after:"bad/path"}),/invalid-acceptance-worker-cursor/);
+ f.rows.delete(FLAG);const before=structuredClone(f.rows);
+ const result=await worker.runPage();
+ assert.equal(result.status,"disabled");assert.equal(result.scanned,0);assert.deepEqual(f.rows,before);
+});
+test("AD5.7 worker waits for discovery, enqueues one page and executes only managed cadence",async()=>{
+ const f=fixture(),worker=createAccountAcceptanceWorker(f.opts);
+ assert.equal((await worker.runPage()).health.waitingDiscovery,1);
+ assert.equal(f.rows.has(retryPath),false);
+ f.rows.set(base,{schemaVersion:2,uid,stream:"legacy-sessions",revision:1,pageToken:null,scanned:1,status:"exhausted"});
+ f.rows.set(base+"/pages/00001",{schemaVersion:1,uid,stream:"legacy-sessions",revision:1,sessionIds:["s1"]});
+ f.rows.set(path+"/a",{synthetic:true});
+ f.time(11000);
+ assert.equal((await worker.runPage()).health.enqueued,1);
+ assert.equal(f.rows.has(retryPath),false);assert.ok(f.rows.has(path+"/a"));
+ assert.equal((await worker.runPage()).health.busy,1);
+ f.time(12000);
+ const result=await createAccountAcceptanceWorker(f.opts).runPage();
+ assert.equal(result.health.batchDeleted,1);assert.equal(result.deleted,1);
+ assert.equal(f.rows.get(cadencePath).steps,1);assert.equal(f.rows.has(path+"/a"),false);
+ assert.equal(result.nextCursor,null);
+});
+test("AD5.7 bounded job page advances past malformed identities with aggregate diagnostics",async()=>{
+ const f=fixture();seal(f,["s1"]);f.rows.set(path+"/a",{synthetic:true});
+ for(let i=0;i<JOB_LIMIT;i++)f.rows.set(JOBS+"/a"+i,{status:"drained",uid:"foreign",secret:"raw-private-fixture"});
+ f.rows.set(JOBS+"/a00waiting",{status:"waiting-drain"});
+ const worker=createAccountAcceptanceWorker(f.opts),first=await worker.runPage();
+ assert.equal(first.scanned,JOB_LIMIT);assert.equal(first.health.invalidOrStorageFailure,JOB_LIMIT);
+ assert.equal(first.nextCursor,"a4");assert.ok(f.rows.has(path+"/a"));
+ assert.ok(!JSON.stringify(first).includes("raw-private-fixture"));
+ const second=await worker.runPage({after:first.nextCursor});
+ assert.equal(second.scanned,1);assert.equal(second.deleted,1);assert.equal(second.nextCursor,null);
+});
+test("AD5.7 worker never deletes for a drained job with pending provider admission",async()=>{
+ const f=fixture();seal(f,["s1"]);f.rows.set(path+"/a",{synthetic:true});
+ const {ROOT:ADMISSIONS}=require("./providerAdmission.cjs");
+ f.rows.set(ADMISSIONS+"/"+uid,{schemaVersion:1,active:[{id:"pending",admittedAtMs:1000}]});
+ const result=await createAccountAcceptanceWorker(f.opts).runPage();
+ assert.equal(result.health.invalidOrStorageFailure,1);assert.equal(result.deleted,0);
+ assert.ok(f.rows.has(path+"/a"));assert.equal(f.rows.has(retryPath),false);
 });
