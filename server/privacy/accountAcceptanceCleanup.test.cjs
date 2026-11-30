@@ -177,3 +177,42 @@ test("AD5.5c malformed cycle blocks reset and retains completed frontier",async(
  assert.deepEqual(f.rows.get(control),before);
  assert.equal(f.rows.get(retryPath).retry.failures,1);
 });
+
+const cadencePath=base+"/control/acceptanceCadence";
+test("AD5.6 bounded cadence waits between passes and stops at review threshold",async()=>{
+ const f=fixture();seal(f,["s1"]);let ticket=await f.lease.acquire(uid);
+ const api=createAccountAcceptanceCleanup({...f.opts,managedOnly:true,boundedCadence:true});
+ for(let i=0;i<3;i++){
+  assert.equal((await api.runManaged(ticket)).status,"direct-collection-empty");
+  assert.equal((await api.runManaged(ticket)).status,"pass-observed-empty");
+  const saved=structuredClone(f.rows.get(cadencePath));
+  assert.equal(saved.passes,i+1);assert.equal(saved.steps,(i+1)*2);
+  if(i<2){
+   assert.deepEqual(await api.runManaged(ticket),{status:"cadence-wait",notBeforeMs:saved.notBeforeMs});
+   assert.deepEqual(f.rows.get(cadencePath),saved);
+   f.time(saved.notBeforeMs);ticket=await f.lease.acquire(uid);
+  }
+ }
+ const before=structuredClone(f.rows.get(cadencePath));
+ assert.deepEqual(await api.runManaged(ticket),{status:"review-required"});
+ assert.deepEqual(f.rows.get(cadencePath),before);
+ await assert.rejects(f.api.runManaged(ticket),/acceptance-bounded-cadence-required/);
+});
+test("AD5.6 attempt budget persists after failure and blocks execution at cap",async()=>{
+ const f=fixture(),ticket=await f.lease.acquire(uid);
+ const api=createAccountAcceptanceCleanup({...f.opts,managedOnly:true,boundedCadence:true});
+ f.rows.set(cadencePath,{schemaVersion:1,uid,steps:9999,passes:0,notBeforeMs:0});
+ await assert.rejects(api.runManaged(ticket),/acceptance-queue-not-sealed/);
+ assert.equal(f.rows.get(cadencePath).steps,10000);
+ f.time(70000);const next=await f.lease.acquire(uid);seal(f,["s1"]);
+ assert.deepEqual(await api.runManaged(next),{status:"review-required"});
+ assert.equal(f.rows.has(receipt),false);
+});
+test("AD5.6 malformed cadence and unsafe factory options deny execution",async()=>{
+ const f=fixture(),ticket=await f.lease.acquire(uid);seal(f,["s1"]);
+ assert.throws(()=>createAccountAcceptanceCleanup({...f.opts,boundedCadence:true}),/unsafe-acceptance-cleanup/);
+ const api=createAccountAcceptanceCleanup({...f.opts,managedOnly:true,boundedCadence:true});
+ f.rows.set(cadencePath,{schemaVersion:1,uid:"foreign",steps:1,passes:0,notBeforeMs:0});
+ await assert.rejects(api.runManaged(ticket),/invalid-acceptance-cadence/);
+ assert.equal(f.rows.has(retryPath),false);assert.equal(f.rows.has(receipt),false);
+});
