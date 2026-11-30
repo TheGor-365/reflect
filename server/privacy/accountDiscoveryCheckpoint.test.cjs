@@ -163,3 +163,257 @@ test("AD5.4c.2 malformed target or frontier blocks mutation",async()=>{
  await assert.rejects(api.enqueueNext(ticket),/invalid-enqueue-frontier/);
  assert.equal(f.state.has(root+"/targets/s1"),false);
 });
+
+
+// AD5.11a: composition with the existing durable checkpoint
+// and the demo-only Firestore REST adapter.
+
+const {
+ createAccountDiscoveryDriver
+}=require("./accountDiscoveryDriver.cjs");
+
+const DEMO_PROJECT="demo-reflect-r139";
+
+function driverFixture(f,transport,overrides={}){
+ return createAccountDiscoveryDriver({
+  db:{...f.db,projectId:DEMO_PROJECT},
+  locallyEnabled:true,
+  env:{
+   GCLOUD_PROJECT:DEMO_PROJECT,
+   FIRESTORE_EMULATOR_HOST:"127.0.0.1:19381",
+   REFLECT_R139_EMULATOR:"1"
+  },
+  clock:f.opts.clock,
+  leaseMs:f.opts.leaseMs,
+  transport,
+  ...overrides
+ });
+}
+
+function discoveryResponse(ids=[],token=null,owner=uid){
+ const prefix="projects/"+DEMO_PROJECT+
+  "/databases/(default)/documents/"+
+  "_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+
+  owner+"/sessions/";
+
+ return {
+  ok:true,
+  json:async()=>({
+   documents:ids.map(id=>({name:prefix+id})),
+   ...(token===null?{}:{nextPageToken:token})
+  })
+ };
+}
+
+test("AD5.11a default off and rejects non-demo binding",()=>{
+ const f=fixture();
+
+ assert.equal(createAccountDiscoveryDriver(),null);
+
+ assert.throws(
+  ()=>driverFixture(f,async()=>{},
+   {db:f.db}),
+  /unsafe-discovery-driver/
+ );
+
+ assert.throws(
+  ()=>driverFixture(f,async()=>{},
+   {env:{GCLOUD_PROJECT:"reflect-ai-staging"}}),
+  /unsafe-legacy-page-adapter/
+ );
+});
+
+test("AD5.11a one page per call and resumes opaque cursor",async()=>{
+ const f=fixture();
+ const calls=[];
+ const transport=async raw=>{
+  const url=new URL(raw);
+  calls.push(url.searchParams.get("pageToken"));
+
+  assert.equal(url.hostname,"127.0.0.1");
+  assert.equal(url.port,"19381");
+  assert.equal(url.searchParams.get("pageSize"),"25");
+  assert.equal(url.searchParams.get("showMissing"),"true");
+
+  if(calls.length===1)
+   return discoveryResponse(["s1"],"opaque+/=");
+
+  if(calls.length===2)
+   return discoveryResponse([],"next");
+
+  return discoveryResponse(["s2"]);
+ };
+
+ const first=await f.api.acquire(uid);
+
+ const a=driverFixture(f,transport);
+
+ assert.deepEqual(await a.runOnce(first),{
+  status:"page-advanced",revision:1,scanned:1
+ });
+
+ assert.equal(calls.length,1);
+
+ f.time(11000);
+ const second=await f.api.acquire(uid);
+ const b=driverFixture(f,transport);
+
+ assert.deepEqual(await b.runOnce(second),{
+  status:"page-advanced",revision:2,scanned:1
+ });
+
+ assert.deepEqual(await b.runOnce(second),{
+  status:"stream-exhausted",revision:3,scanned:2
+ });
+
+ assert.deepEqual(calls,[null,"opaque+/=","next"]);
+
+ // Exhausted stream must not fetch or write another page.
+ const before=structuredClone(f.state);
+
+ assert.deepEqual(await b.runOnce(second),{
+  status:"stream-exhausted",revision:3,scanned:2
+ });
+
+ assert.equal(calls.length,3);
+ assert.deepEqual(f.state,before);
+});
+
+test("AD5.11a storage response failure preserves checkpoint",async()=>{
+ const f=fixture();
+ const ticket=await f.api.acquire(uid);
+ const root=PROGRESS+"/"+uid;
+
+ const driver=driverFixture(f,async()=>({ok:false}));
+
+ await assert.rejects(
+  driver.runOnce(ticket),
+  /legacy-page-unavailable/
+ );
+
+ assert.equal(f.state.has(root),false);
+ assert.equal(f.state.has(root+"/pages/00001"),false);
+});
+
+test("AD5.11a rejects foreign owner and oversized page",async()=>{
+ const f=fixture();
+ const ticket=await f.api.acquire(uid);
+ const root=PROGRESS+"/"+uid;
+
+ const responses=[
+  discoveryResponse(["s1"],null,"foreign-owner"),
+  discoveryResponse(Array.from({length:26},
+   (_,i)=>"s"+i))
+ ];
+
+ for(const response of responses){
+  const driver=driverFixture(f,async()=>response);
+
+  await assert.rejects(
+   driver.runOnce(ticket),
+   /legacy-page-unavailable/
+  );
+
+  assert.equal(f.state.has(root),false);
+ }
+});
+
+test("AD5.11a stale lease cannot commit fetched page",async()=>{
+ const f=fixture();
+ const first=await f.api.acquire(uid);
+ const root=PROGRESS+"/"+uid;
+
+ let second;
+
+ const driver=driverFixture(f,async()=>{
+  f.time(11000);
+  second=await f.api.acquire(uid);
+  return discoveryResponse(["s1"]);
+ });
+
+ await assert.rejects(
+  driver.runOnce(first),
+  /cleanup-lease-lost/
+ );
+
+ assert.ok(second);
+ assert.equal(f.state.has(root),false);
+
+ const resumed=driverFixture(f,
+  async()=>discoveryResponse(["s1"]));
+
+ assert.deepEqual(await resumed.runOnce(second),{
+  status:"stream-exhausted",revision:1,scanned:1
+ });
+});
+
+test("AD5.11a repeated continuation token fails closed",async()=>{
+ const f=fixture();
+ const ticket=await f.api.acquire(uid);
+ const root=PROGRESS+"/"+uid;
+
+ const driver=driverFixture(f,
+  async()=>discoveryResponse(["s1"],"same-token"));
+
+ await driver.runOnce(ticket);
+
+ const before=structuredClone(f.state);
+
+ await assert.rejects(
+  driver.runOnce(ticket),
+  /legacy-page-unavailable/
+ );
+
+ assert.deepEqual(f.state,before);
+ assert.equal(f.state.has(root+"/pages/00002"),false);
+});
+
+test("AD5.11a transaction rollback preserves cursor and page",async()=>{
+ const f=fixture();
+ const ticket=await f.api.acquire(uid);
+ const root=PROGRESS+"/"+uid;
+
+ const driver=driverFixture(f,
+  async()=>discoveryResponse(["s1"],"next"));
+
+ f.abort();
+
+ await assert.rejects(
+  driver.runOnce(ticket),
+  /synthetic-rollback/
+ );
+
+ assert.equal(f.state.has(root),false);
+ assert.equal(f.state.has(root+"/pages/00001"),false);
+});
+
+test("AD5.11a page cap blocks additional acquisition",async()=>{
+ const f=fixture();
+ const ticket=await f.api.acquire(uid);
+ const root=PROGRESS+"/"+uid;
+
+ f.state.set(root,{
+  schemaVersion:2,
+  uid,
+  stream:"legacy-sessions",
+  revision:10000,
+  pageToken:"still-pending",
+  scanned:0,
+  status:"pending"
+ });
+
+ let reads=0;
+
+ const driver=driverFixture(f,async()=>{
+  reads++;
+  return discoveryResponse([]);
+ });
+
+ await assert.rejects(
+  driver.runOnce(ticket),
+  /discovery-page-limit/
+ );
+
+ assert.equal(reads,0);
+ assert.equal(f.state.get(root).status,"pending");
+});
