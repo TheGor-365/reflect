@@ -288,3 +288,76 @@ test("AD5.7a repair inconsistent preexisting target fails closed without deletio
  assert.equal(f.rows.has(control),false);
  assert.equal(f.rows.get(retryPath).retry.failures,1);
 });
+
+const {createAccountAcceptanceScheduler,SWEEP_PATH,FLAG:SCHEDULER,POLL_DELAY_MS}=require("./accountAcceptanceScheduler.cjs");
+const {randomUUID}=require("node:crypto");
+test("AD5.8a scheduler defaults off, validates environment and all three runtime flags",async()=>{
+ assert.equal(createAccountAcceptanceScheduler(),null);
+ const f=fixture(),scheduler=createAccountAcceptanceScheduler(f.opts);
+ assert.deepEqual(Object.keys(scheduler),["runOnce"]);
+ assert.throws(()=>createAccountAcceptanceScheduler({...f.opts,projectId:"foreign"}));
+ assert.throws(()=>createAccountAcceptanceScheduler({...f.opts,sweepLeaseMs:999}));
+ for(const flag of [SCHEDULER,CLEANUP,FLAG]){
+  f.rows.set(SCHEDULER,{enabled:true});f.rows.set(CLEANUP,{enabled:true});f.rows.set(FLAG,{enabled:true});f.rows.delete(flag);
+  const before=structuredClone(f.rows);
+  assert.deepEqual(await scheduler.runOnce(),{status:"disabled"});assert.deepEqual(f.rows,before);
+ }
+});
+test("AD5.8a scheduler persists private cursor, throttles and wraps on a short page",async()=>{
+ const f=fixture();seal(f,["s1"]);f.rows.set(path+"/a",{synthetic:true});f.rows.set(SCHEDULER,{enabled:true});
+ for(let i=0;i<JOB_LIMIT;i++)f.rows.set(JOBS+"/a"+i,{status:"drained",uid:"foreign",secret:"private-test-data"});
+ const first=await createAccountAcceptanceScheduler(f.opts).runOnce();
+ assert.equal(first.status,"processed");assert.equal(first.scanned,5);assert.equal(first.health.invalidOrStorageFailure,5);
+ assert.ok(!Object.hasOwn(first,"nextCursor"));assert.ok(!JSON.stringify(first).includes("private-test-data"));
+ const saved=structuredClone(f.rows.get(SWEEP_PATH));
+ assert.equal(saved.cursor,"a4");assert.equal(saved.leaseOwner,null);assert.equal(saved.fence,1);
+ assert.deepEqual(await createAccountAcceptanceScheduler(f.opts).runOnce(),{status:"cadence-wait",notBeforeMs:10000+POLL_DELAY_MS});
+ assert.deepEqual(f.rows.get(SWEEP_PATH),saved);
+ f.time(10000+POLL_DELAY_MS);
+ const second=await createAccountAcceptanceScheduler(f.opts).runOnce();
+ assert.equal(second.status,"processed");assert.equal(second.deleted,1);assert.equal(second.scanned,1);
+ assert.equal(f.rows.get(SWEEP_PATH).cursor,null);assert.equal(f.rows.get(SWEEP_PATH).fence,2);
+ assert.equal(f.rows.has(path+"/a"),false);
+});
+test("AD5.8a expired sweep takeover fences old account lease before mutation",async()=>{
+ const f=fixture();seal(f,["s1"]);f.rows.set(path+"/a",{synthetic:true});f.rows.set(SCHEDULER,{enabled:true});
+ const owner=randomUUID(),replacement=randomUUID();
+ f.rows.set(SWEEP_PATH,{schemaVersion:1,cursor:null,fence:1,leaseOwner:owner,leaseUntilMs:20000,notBeforeMs:0});
+ const opts={...f.opts,sweepClaim:{owner,fence:1}};
+ const ticket=await createAccountCleanupLease(opts).acquire(uid);
+ f.rows.set(SWEEP_PATH,{...f.rows.get(SWEEP_PATH),fence:2,leaseOwner:replacement});
+ const api=createAccountAcceptanceCleanup({...opts,managedOnly:true,boundedCadence:true});
+ await assert.rejects(api.runManaged(ticket),/stale-acceptance-sweep/);
+ assert.ok(f.rows.has(path+"/a"));assert.equal(f.rows.has(retryPath),false);
+ const current={...f.opts,sweepClaim:{owner:replacement,fence:2}};
+ f.rows.delete(SCHEDULER);
+ await assert.rejects(createAccountAcceptanceCleanup({...current,managedOnly:true,boundedCadence:true}).runManaged(ticket),/stale-acceptance-sweep/);
+ assert.ok(f.rows.has(path+"/a"));
+});
+test("AD5.8a scheduler interrupted after durable claim recovers after lease expiry",async()=>{
+ const f=fixture();seal(f,["s1"]);f.rows.set(path+"/a",{synthetic:true});f.rows.set(SCHEDULER,{enabled:true});
+ const original=f.opts.db.runTransaction;let interrupt=true;
+ f.opts.db.runTransaction=async fn=>{
+  const result=await original(fn);
+  if(interrupt&&result&&Object.hasOwn(result,"fence")&&Object.hasOwn(result,"after")){interrupt=false;throw Error("private-interruption");}
+  return result;
+ };
+ const opts={...f.opts,sweepLeaseMs:1000};
+ await assert.rejects(createAccountAcceptanceScheduler(opts).runOnce(),/^Error: acceptance-scheduler-unavailable$/);
+ assert.equal(f.rows.get(SWEEP_PATH).fence,1);assert.ok(f.rows.has(path+"/a"));
+ assert.deepEqual(await createAccountAcceptanceScheduler(opts).runOnce(),{status:"busy"});
+ f.time(11000);
+ const result=await createAccountAcceptanceScheduler(opts).runOnce();
+ assert.equal(result.status,"processed");assert.equal(result.deleted,1);assert.equal(f.rows.get(SWEEP_PATH).fence,2);
+});
+test("AD5.8a failed page retains cursor and malformed sweep fails closed",async()=>{
+ const f=fixture();f.rows.set(SCHEDULER,{enabled:true});f.rows.set(SWEEP_PATH,{schemaVersion:1,cursor:"a4",fence:1,leaseOwner:null,leaseUntilMs:0,notBeforeMs:0});
+ const original=f.opts.db.runTransaction;
+ f.opts.db.runTransaction=async fn=>{const result=await original(fn);if(Array.isArray(result?.docs))throw Error("private-query-error");return result;};
+ assert.deepEqual(await createAccountAcceptanceScheduler(f.opts).runOnce(),{status:"failed"});
+ assert.equal(f.rows.get(SWEEP_PATH).cursor,"a4");assert.equal(f.rows.get(SWEEP_PATH).notBeforeMs,10000+POLL_DELAY_MS);
+ f.rows.set(SWEEP_PATH,{...f.rows.get(SWEEP_PATH),cursor:"bad/path"});
+ const before=structuredClone(f.rows);
+ await assert.rejects(createAccountAcceptanceScheduler(f.opts).runOnce(),/acceptance-scheduler-unavailable/);
+ assert.deepEqual(f.rows,before);
+});
