@@ -5,6 +5,7 @@ const {createAccountCleanupLease}=require("./accountCleanupLease.cjs");
 const {ROOT}=require("./accountDiscoveryCheckpoint.cjs");
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
 const LIMIT=25;
+const {MAX_FAILURES,readRetry,afterFailure,afterSuccess}=require("./provenanceRetentionRetry.cjs");
 const FLAG="_reflectAiPrivate/reflect-8fdc8/runtimeFlags/accountAcceptanceCleanup";
 function createAccountAcceptanceCleanup(options={}){
  const lease=createAccountCleanupLease(options);
@@ -43,12 +44,50 @@ function createAccountAcceptanceCleanup(options={}){
  // Only scan a sealed discovery queue. One target and at most LIMIT deletes per transaction.
  // The cursor records a single pass, not a proof of erasure or permanent emptiness.
  async function runNext(ticket){
+  return executeNext(ticket,false);
+ }
+ // Managed mode counts started attempts durably before execution. A crash leaves a
+ // conservative backoff reservation; success clears it in the same transaction.
+ async function runManaged(ticket){
+  return executeNext(ticket,true);
+ }
+ async function executeNext(ticket,managed){
   if(typeof ticket?.uid!=="string"||!ID.test(ticket.uid))throw Error("invalid-acceptance-scope");
   const uid=ticket.uid,base=ROOT+"/"+uid;
   const control=db.doc(base+"/control/acceptancePass");
+  const retryRef=db.doc(base+"/control/acceptanceRetry");
+  const clock=options.clock||Date.now;
+  async function readState(tx){
+   const snap=await tx.get(retryRef);
+   if(snap.exists===false)return {schemaVersion:1,uid,sequence:0,retry:afterSuccess()};
+   const v=snap.data();
+   if(snap.exists!==true||!v||Object.keys(v).length!==4||v.schemaVersion!==1||v.uid!==uid||!Number.isSafeInteger(v.sequence)||v.sequence<1||!v.retry||Object.keys(v.retry).length!==2)throw Error("invalid-acceptance-retry");
+   readRetry(v);return v;
+  }
+  let reserved=null;
+  if(managed){
+   const claim=await db.runTransaction(async tx=>{
+    const flag=await tx.get(db.doc(FLAG));
+    if(flag.exists!==true||flag.data()?.enabled!==true)throw Error("acceptance-cleanup-disabled");
+    const state=await readState(tx),now=clock();
+    if(!Number.isSafeInteger(now)||now<0)throw Error("invalid-acceptance-clock");
+    await lease.requireCurrent(tx,ticket);
+    if(state.retry.failures===MAX_FAILURES)return {status:"attention"};
+    if(state.retry.notBeforeMs>now)return {status:"backoff",notBeforeMs:state.retry.notBeforeMs};
+    const sequence=state.sequence+1;
+    if(!Number.isSafeInteger(sequence))throw Error("acceptance-retry-overflow");
+    const next={...state,sequence,retry:afterFailure(state,now).retry};
+    tx.set(retryRef,next);return {sequence};
+   });
+   if(!Object.hasOwn(claim,"sequence"))return Object.freeze(claim);
+   reserved=claim.sequence;
+  }
   return db.runTransaction(async tx=>{
    const flag=await tx.get(db.doc(FLAG));
    if(flag.exists!==true||flag.data()?.enabled!==true)throw Error("acceptance-cleanup-disabled");
+   const state=await readState(tx);
+   if(managed?state.sequence!==reserved:state.sequence!==0)throw Error("acceptance-managed-attempt-required");
+   const settle=()=>{if(managed)tx.set(retryRef,{...state,retry:afterSuccess()});};
    const discovery=await tx.get(db.doc(base)),enqueue=await tx.get(db.doc(base+"/control/enqueue"));
    const p=discovery.data(),e=enqueue.data();
    if(discovery.exists!==true||enqueue.exists!==true||!p||!e||Object.keys(p).length!==7||Object.keys(e).length!==6||
@@ -71,15 +110,17 @@ function createAccountAcceptanceCleanup(options={}){
    if(page.docs.length===0){
     if(f.visited!==f.expected)throw Error("acceptance-target-count-mismatch");
     await lease.requireCurrent(tx,ticket);
+    settle();
     return Object.freeze({status:"pass-observed-empty",visited:f.visited,deleted:0});
    }
    const doc=page.docs[0],sid=doc.id;
    if(typeof sid!=="string"||!ID.test(sid)||doc.ref?.path!==base+"/targets/"+sid||(f.after!==null&&sid<=f.after)||f.visited>=f.expected)
     throw Error("invalid-acceptance-target-page");
    const result=await processBatch(tx,ticket,sid,{ref:control,state:f});
+   settle();
    return Object.freeze({...result,visited:f.visited+(result.deleted===0?1:0)});
   });
  }
- return Object.freeze({runBatch,runNext});
+ return Object.freeze({runBatch,runNext,runManaged});
 }
 module.exports={createAccountAcceptanceCleanup,FLAG,LIMIT};
