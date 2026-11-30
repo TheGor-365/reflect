@@ -2,6 +2,7 @@
 // AD5.1: isolated cleanup lease only. No deletion, scheduler or public route.
 // Separate document preserves the strict AD4 marker/job schema.
 const {randomUUID}=require("node:crypto");
+const {validateClaim,requireSweep}=require("./accountAcceptanceSweepFence.cjs");
 const {ROOT:MARKERS}=require("./accountRevocationFence.cjs");
 const {ROOT:JOBS}=require("./accountDrainCoordinator.cjs");
 const {createProviderAdmission}=require("./providerAdmission.cjs");
@@ -10,10 +11,11 @@ const FLAG="_reflectAiPrivate/reflect-8fdc8/runtimeFlags/accountCleanup";
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
 const timeOk=n=>Number.isSafeInteger(n)&&n>=0;
 const exact=(v,keys)=>v!==null&&typeof v==="object"&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
-function createAccountCleanupLease({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000}={}){
+function createAccountCleanupLease({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepClaim=null}={}){
  if(typeof locallyEnabled!=="boolean")throw Error("unsafe-cleanup-lease");
  if(!locallyEnabled)return null;
  if(!Number.isSafeInteger(leaseMs)||leaseMs<1000||leaseMs>60000||typeof clock!=="function")throw Error("unsafe-cleanup-lease");
+ const sweep=sweepClaim===null?null:validateClaim(sweepClaim);
  const admission=createProviderAdmission({db,projectId,locallyEnabled:true,clock});
  function time(){const now=clock();if(!timeOk(now)||!timeOk(now+leaseMs))throw Error("invalid-cleanup-clock");return now;}
  function ref(uid){if(typeof uid!=="string"||!ID.test(uid))throw Error("invalid-cleanup-scope");return db.doc(ROOT+"/"+uid);}
@@ -25,7 +27,9 @@ function createAccountCleanupLease({db,projectId,locallyEnabled=false,clock=Date
   if(marker.exists!==true||job.exists!==true||!exact(m,["schemaVersion","uid","revokedAtMs"])||m.schemaVersion!==1||m.uid!==uid||!timeOk(m.revokedAtMs)||
    !exact(j,["schemaVersion","uid","createdAtMs","status","drainedAtMs"])||j.schemaVersion!==1||j.uid!==uid||j.createdAtMs!==m.revokedAtMs||j.status!=="drained"||!timeOk(j.drainedAtMs)||j.drainedAtMs<j.createdAtMs)throw Error("invalid-cleanup-job");
   await admission.requireDrained(tx,uid);
-  const snap=await tx.get(ref(uid)),now=time();
+  const snap=await tx.get(ref(uid));
+  await requireSweep(tx,db,sweep,clock);
+  const now=time();
   if(now<j.drainedAtMs)throw Error("invalid-cleanup-clock");
   if(snap.exists===false)return {now,lease:null};
   const l=snap.data();
