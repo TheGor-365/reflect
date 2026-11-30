@@ -10,11 +10,16 @@ const FLAG="_reflectAiPrivate/reflect-8fdc8/runtimeFlags/accountAcceptanceCleanu
 function createAccountAcceptanceCleanup(options={}){
  const lease=createAccountCleanupLease(options);
  if(!lease)return null;
- const {db}=options;
+ const {db,managedOnly=false}=options;
+ if(typeof managedOnly!=="boolean")throw Error("unsafe-acceptance-cleanup");
  if(typeof db.collection!=="function")throw Error("unsafe-acceptance-cleanup");
  async function runBatch(ticket,sessionId){
   if(typeof ticket?.uid!=="string"||!ID.test(ticket.uid)||typeof sessionId!=="string"||!ID.test(sessionId))throw Error("invalid-acceptance-scope");
-  return db.runTransaction(tx=>processBatch(tx,ticket,sessionId));
+  return db.runTransaction(async tx=>{
+   const retry=await tx.get(db.doc(ROOT+"/"+ticket.uid+"/control/acceptanceRetry"));
+   if(retry.exists!==false)throw Error("acceptance-managed-attempt-required");
+   return processBatch(tx,ticket,sessionId);
+  });
  }
  async function processBatch(tx,ticket,sessionId,frontier=null){
   const uid=ticket.uid,base=ROOT+"/"+uid;
@@ -110,6 +115,14 @@ function createAccountAcceptanceCleanup(options={}){
    if(page.docs.length===0){
     if(f.visited!==f.expected)throw Error("acceptance-target-count-mismatch");
     await lease.requireCurrent(tx,ticket);
+    if(managed){
+     const cycleRef=db.doc(base+"/control/acceptanceCycle"),cycle=await tx.get(cycleRef);
+     const old=cycle.exists===false?{schemaVersion:1,uid,revision:p.revision,passes:0}:cycle.data();
+     if(typeof cycle.exists!=="boolean"||!old||Object.keys(old).length!==4||old.schemaVersion!==1||old.uid!==uid||old.revision!==p.revision||!Number.isSafeInteger(old.passes)||old.passes<0||old.passes>=Number.MAX_SAFE_INTEGER)throw Error("invalid-acceptance-cycle");
+     await lease.requireCurrent(tx,ticket);
+     tx.set(cycleRef,{...old,passes:old.passes+1});
+     tx.set(control,init);
+    }
     settle();
     return Object.freeze({status:"pass-observed-empty",visited:f.visited,deleted:0});
    }
@@ -121,6 +134,6 @@ function createAccountAcceptanceCleanup(options={}){
    return Object.freeze({...result,visited:f.visited+(result.deleted===0?1:0)});
   });
  }
- return Object.freeze({runBatch,runNext,runManaged});
+ return Object.freeze(managedOnly?{runManaged}:{runBatch,runNext,runManaged});
 }
 module.exports={createAccountAcceptanceCleanup,FLAG,LIMIT};
