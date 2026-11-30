@@ -336,3 +336,76 @@ test("AD5.6b real SDK cadence reservation rollback, takeover and review cap",{ti
   console.log("AD5_6B_REAL_SDK_CADENCE_PASS");
  }finally{try{const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();}finally{await db.terminate();await deleteApp(app);}}
 });
+
+test("AD5.7b real SDK worker paginates drained jobs and executes bounded managed steps",{timeout:90000},async()=>{
+ const {createAccountDiscoveryCheckpoint}=require("./accountDiscoveryCheckpoint.cjs");
+ const {createAccountAcceptanceWorker,LIMIT:JOB_LIMIT}=require("./accountAcceptanceWorker.cjs");
+ const {ROOT:ADMISSIONS}=require("./providerAdmission.cjs");
+ const app=initializeApp({projectId:"demo-reflect-r139"},"ad57-worker-"+randomUUID()),db=getFirestore(app);
+ assert.equal(db.projectId,"demo-reflect-r139");
+ const prefix="fixture-"+randomUUID()+"-",ids=["a","b","c","d","e","f","g"].map(s=>prefix+s);
+ const [ready,waiting,pending,bad1,bad2,last,active]=ids,projectId="reflect-ai-staging";
+ const flag=db.doc(FLAG),cleanup=db.doc(CLEANUP),refs=[];
+ const keep=ref=>{refs.push(ref);return ref;};
+ const metadata=(uid,suffix)=>db.doc(ROOT+"/"+uid+suffix);
+ const events=uid=>db.collection("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/s1/acceptances");
+ const rows=Array.from({length:LIMIT+2},(_,i)=>keep(events(ready).doc("a"+String(i).padStart(2,"0"))));
+ const lastEvent=keep(events(last).doc("a")),pendingEvent=keep(events(pending).doc("a")),waitingEvent=keep(events(waiting).doc("a")),activeEvent=keep(events(active).doc("a"));
+ let now=10000;
+ const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),runTransaction:fn=>db.runTransaction(fn)};
+ const opts={db:facade,projectId,locallyEnabled:true,clock:()=>now,leaseMs:1000};
+ const lease=createAccountCleanupLease(opts),discovery=createAccountDiscoveryCheckpoint(opts);
+ const worker=()=>createAccountAcceptanceWorker(opts);
+ try{
+  // The worker scans the private queue, so refuse to run against a nonempty fixture queue.
+  assert.equal((await db.collection(JOBS).where("status","==","drained").limit(1).get()).size,0);
+  const seed=db.batch();
+  seed.set(keep(flag),{enabled:true});seed.set(keep(cleanup),{enabled:true});
+  for(const uid of ids){
+   const job=keep(db.doc(JOBS+"/"+uid));
+   if(uid===bad1||uid===bad2){seed.set(job,{status:"drained",uid:"foreign",secret:"synthetic-private"});continue;}
+   if(uid===active){seed.set(job,{schemaVersion:1,uid,createdAtMs:1000,status:"waiting-drain"});continue;}
+   seed.set(keep(db.doc(MARKERS+"/"+uid)),{schemaVersion:1,uid,revokedAtMs:1000});
+   seed.set(job,{schemaVersion:1,uid,createdAtMs:1000,status:"drained",drainedAtMs:2000});
+   keep(db.doc(LEASES+"/"+uid));
+   for(const suffix of ["","/pages/00001","/control/enqueue","/control/acceptancePass","/control/acceptanceRetry","/control/acceptanceCadence","/control/acceptanceCycle","/targets/s1","/acceptanceReceipts/s1"])keep(metadata(uid,suffix));
+  }
+  seed.set(keep(db.doc(ADMISSIONS+"/"+pending)),{schemaVersion:1,active:[{id:"pending",admittedAtMs:1000}]});
+  for(const ref of [...rows,lastEvent,pendingEvent,waitingEvent,activeEvent])seed.set(ref,{synthetic:true});
+  await seed.commit();
+  for(const uid of [ready,last]){
+   const ticket=await lease.acquire(uid);
+   await discovery.advance(ticket,{expectedRevision:0,pageToken:null,nextPageToken:null,targets:[{uid,sessionId:"s1"}]});
+  }
+  now=11000;
+  const pages=await Promise.all([worker().runPage(),worker().runPage()]);
+  for(const page of pages){
+   assert.equal(page.scanned,JOB_LIMIT);assert.equal(page.nextCursor,bad2);assert.equal(page.deleted,0);
+   assert.equal(page.health.invalidOrStorageFailure,3);
+   assert.ok(!JSON.stringify(page).includes("synthetic-private"));
+  }
+  for(const key of ["enqueued","waitingDiscovery"])assert.equal(pages.reduce((n,p)=>n+p.health[key],0),1);
+  assert.equal(pages.reduce((n,p)=>n+p.health.busy,0),2);
+  assert.equal((await metadata(ready,"/control/enqueue").get()).data().unique,1);
+  assert.equal((await metadata(ready,"/control/acceptanceRetry").get()).exists,false);
+  const tail=await worker().runPage({after:bad2});
+  assert.equal(tail.scanned,1);assert.equal(tail.health.enqueued,1);assert.equal(tail.nextCursor,null);
+  now=12000;
+  const first=await worker().runPage(),second=await worker().runPage({after:first.nextCursor});
+  assert.equal(first.health.batchDeleted,1);assert.equal(first.deleted,LIMIT);
+  assert.equal(second.health.batchDeleted,1);assert.equal(second.deleted,1);
+  assert.equal((await events(ready).get()).size,2);
+  assert.equal((await events(last).get()).size,0);
+  assert.equal((await metadata(ready,"/acceptanceReceipts/s1").get()).data().deleted,LIMIT);
+  assert.equal((await metadata(ready,"/control/acceptanceCadence").get()).data().steps,1);
+  for(const [uid,ref] of [[waiting,waitingEvent],[pending,pendingEvent],[active,activeEvent]]){
+   assert.equal((await ref.get()).exists,true);
+   assert.equal((await metadata(uid,"/control/acceptanceRetry").get()).exists,false);
+  }
+  await flag.set({enabled:false});
+  const disabled=await worker().runPage({after:bad2});
+  assert.equal(disabled.status,"disabled");assert.equal(disabled.scanned,0);assert.equal(disabled.nextCursor,bad2);
+  assert.equal((await events(ready).get()).size,2);
+  console.log("AD5_7B_REAL_SDK_WORKER_PASS");
+ }finally{try{const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();}finally{await db.terminate();await deleteApp(app);}}
+});
