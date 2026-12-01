@@ -1101,3 +1101,7 @@ Owner Node 22.23.5, Admin SDK 13.4.0, CLI 15.34.2. Fresh demo-reflect-r139 emula
 
 ## 2026-12-01 — AD.5.13c owner-tree adapter published and verified
 Owner terminal and GitHub confirm 36743e3c9eeef6a9f39648c0b9f712b6771b096e, parent b6c34d21, three matching blobs +1102 lines. AD5_13C_OWNER_TREE_COMMIT_PUSH_PASS, REVIEW_WORKTREE_CLEAN, NO_EXPLICIT_DEPLOY. Prior 39/39 unit and 1/1 real SDK evidence retained. NEXT AD5.14a separate private durable traversal queue, bounded one REST page, path identity, CAS, immutable page + new tasks, lease/sweep fencing and fail-closed limits; unit then SDK. Root existence, full coverage/dispositions, Stage04G/A3/A4/AD6-8 and production remain open. Master update 38a42679b3e89f3275d2af49af5d27d3670b4469.
+
+
+## 2026-12-01 — AD.5.14a durable traversal verified locally
+Owner Node 22.23.5 at base 36743e3c9eeef6a9f39648c0b9f712b6771b096e: 48/48 PASS (9 new), 0 fail/cancel/skip/todo, 613.037 ms, syntax/diff checks pass. AD5_14A_DURABLE_TRAVERSAL_UNIT_PASS, OWNER_TREE_DISCOVERY_ONLY, DEMO_ONLY, LOCAL_CANDIDATE_ONLY, NO_PUSH_NO_DEPLOY_NO_PROVIDER_CALLS. Two untracked traversal source/test files; remote independently unchanged. NEXT AD5.14b fresh real SDK traversal, multipage collections/documents, independent exact fixture inventory, restart, rollback, concurrent CAS, account/sweep takeover and unchanged source data. Master update 38043c60b69d7a644a6f69588fbce0d82c9c183b. No root existence/full erasure proof or live runtime; Stage04G/A3/A4/AD6-8 remain open.
