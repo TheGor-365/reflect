@@ -3,13 +3,41 @@
 // Only the private deletion-job queue is scanned; owner data is addressed by validated job ID.
 const {createAccountCleanupLease}=require("./accountCleanupLease.cjs");
 const {createAccountDiscoveryCheckpoint}=require("./accountDiscoveryCheckpoint.cjs");
+const {createAccountDiscoveryDriver}=require("./accountDiscoveryDriver.cjs");
 const {createAccountAcceptanceCleanup,FLAG,LIMIT:DELETE_LIMIT}=require("./accountAcceptanceCleanup.cjs");
 const {ROOT:JOBS}=require("./accountDrainCoordinator.cjs");
 const {validCursor}=require("./provenanceRetentionCursor.cjs");
 const {validateClaim,requireSweep}=require("./accountAcceptanceSweepFence.cjs");
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
 const LIMIT=5;
-function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepClaim=null}={}){
+function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepClaim=null,demoDiscovery=false}={}){
+ if(typeof demoDiscovery!=="boolean")
+  throw Error("unsafe-acceptance-discovery");
+
+ let driver=null;
+
+ // AD5.12a: explicit demo-only composition.
+ // Both checkpoint and REST adapter use the same demo project.
+ if(demoDiscovery&&locallyEnabled===true){
+  if(projectId!=="demo-reflect-r139"||
+     db?.projectId!==projectId||
+     typeof db.collection!=="function")
+   throw Error("unsafe-acceptance-discovery");
+
+  driver=createAccountDiscoveryDriver({
+   db,locallyEnabled:true,clock,leaseMs,sweepClaim
+  });
+
+  db={
+   projectId:"reflect-ai-staging",
+   doc:db.doc.bind(db),
+   collection:db.collection.bind(db),
+   runTransaction:db.runTransaction.bind(db)
+  };
+
+  projectId="reflect-ai-staging";
+ }
+
  const opts={db,projectId,locallyEnabled,clock,leaseMs,sweepClaim};
  const lease=createAccountCleanupLease(opts);
  if(!lease)return null;
@@ -30,7 +58,7 @@ function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=
     return result;
    });
   }catch{throw Error("acceptance-worker-unavailable");}
-  const health={busy:0,waitingDiscovery:0,enqueued:0,batchDeleted:0,targetObserved:0,passObserved:0,backoff:0,cadenceWait:0,attention:0,reviewRequired:0,invalidOrStorageFailure:0};
+  const health={busy:0,waitingDiscovery:0,discoveryAdvanced:0,enqueued:0,batchDeleted:0,targetObserved:0,passObserved:0,backoff:0,cadenceWait:0,attention:0,reviewRequired:0,invalidOrStorageFailure:0};
   if(page===null)return Object.freeze({status:"disabled",scanned:0,deleted:0,nextCursor:after,health:Object.freeze(health)});
   if(!Array.isArray(page.docs)||page.docs.length>LIMIT)throw Error("acceptance-worker-invalid-page");
   let previous=after;
@@ -49,7 +77,26 @@ function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=
     const ticket=await lease.acquire(uid);
     if(!ticket){health.busy++;continue;}
     const checkpoint=await discovery.load(ticket);
-    if(checkpoint.status!=="exhausted"){health.waitingDiscovery++;continue;}
+    if(checkpoint.status!=="exhausted"){
+     if(!driver){
+      health.waitingDiscovery++;
+      continue;
+     }
+
+     const advanced=await driver.runOnce(ticket);
+
+     if(!["page-advanced","stream-exhausted"].includes(advanced.status)||
+        advanced.revision!==checkpoint.revision+1||
+        !Number.isSafeInteger(advanced.scanned)||
+        advanced.scanned<checkpoint.scanned||
+        advanced.scanned>checkpoint.scanned+25)
+      throw Error("invalid-worker-discovery-result");
+
+     health.discoveryAdvanced++;
+
+     // A discovery step never performs enqueue or deletion.
+     continue;
+    }
     // Enqueue at most one immutable discovery page; never spend deletion retry on unfinished discovery.
     const queued=await discovery.enqueueNext(ticket);
     if(queued.status==="page-enqueued"){health.enqueued++;continue;}

@@ -6,13 +6,13 @@ const {FLAG:ACCEPTANCE,LIMIT:DELETE_LIMIT}=require("./accountAcceptanceCleanup.c
 const {FLAG:CLEANUP}=require("./accountCleanupLease.cjs");
 const {SWEEP_PATH,FLAG,blank,checkState}=require("./accountAcceptanceSweepFence.cjs");
 const {validCursor}=require("./provenanceRetentionCursor.cjs");
-const HEALTH=["busy","waitingDiscovery","enqueued","batchDeleted","targetObserved","passObserved","backoff","cadenceWait","attention","reviewRequired","invalidOrStorageFailure"];
+const HEALTH=["busy","waitingDiscovery","discoveryAdvanced","enqueued","batchDeleted","targetObserved","passObserved","backoff","cadenceWait","attention","reviewRequired","invalidOrStorageFailure"];
 const SWEEP_LEASE_MS=300000,POLL_DELAY_MS=30000;
-function createAccountAcceptanceScheduler({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepLeaseMs=SWEEP_LEASE_MS}={}){
- if(typeof locallyEnabled!=="boolean")throw Error("unsafe-acceptance-scheduler");
+function createAccountAcceptanceScheduler({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepLeaseMs=SWEEP_LEASE_MS,demoDiscovery=false}={}){
+ if(typeof locallyEnabled!=="boolean"||typeof demoDiscovery!=="boolean")throw Error("unsafe-acceptance-scheduler");
  if(!locallyEnabled)return null;
  if(!Number.isSafeInteger(sweepLeaseMs)||sweepLeaseMs<1000||sweepLeaseMs>900000)throw Error("unsafe-acceptance-scheduler");
- const opts={db,projectId,locallyEnabled,clock,leaseMs};
+ const opts={db,projectId,locallyEnabled,clock,leaseMs,demoDiscovery};
  // Validate trusted composition eagerly; no caller-injected executor.
  createAccountAcceptanceWorker(opts);
  const ref=db.doc(SWEEP_PATH);

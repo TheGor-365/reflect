@@ -361,3 +361,284 @@ test("AD5.8a failed page retains cursor and malformed sweep fails closed",async(
  await assert.rejects(createAccountAcceptanceScheduler(f.opts).runOnce(),/acceptance-scheduler-unavailable/);
  assert.deepEqual(f.rows,before);
 });
+
+
+// AD5.12a: bounded discovery inside existing worker/scheduler.
+// All network responses below are synthetic, never real provider traffic.
+
+function demoWorkerOptions(t,f){
+ const values={
+  GCLOUD_PROJECT:"demo-reflect-r139",
+  FIRESTORE_EMULATOR_HOST:"127.0.0.1:19381",
+  REFLECT_R139_EMULATOR:"1",
+  GOOGLE_APPLICATION_CREDENTIALS:undefined
+ };
+
+ const previous={};
+
+ for(const [key,value] of Object.entries(values)){
+  previous[key]=process.env[key];
+  if(value===undefined)delete process.env[key];
+  else process.env[key]=value;
+ }
+
+ t.after(()=>{
+  for(const [key,value] of Object.entries(previous)){
+   if(value===undefined)delete process.env[key];
+   else process.env[key]=value;
+  }
+ });
+
+ return {
+  ...f.opts,
+  projectId:"demo-reflect-r139",
+  db:{...f.opts.db,projectId:"demo-reflect-r139"},
+  demoDiscovery:true
+ };
+}
+
+function demoDiscoveryPage(ids,token=null){
+ const prefix="projects/demo-reflect-r139/"+
+  "databases/(default)/documents/"+
+  "_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+
+  uid+"/sessions/";
+
+ return {
+  ok:true,
+  json:async()=>({
+   documents:ids.map(id=>({name:prefix+id})),
+   ...(token===null?{}:{nextPageToken:token})
+  })
+ };
+}
+
+test("AD5.12a opt-in rejects staging and unsafe demo configuration",t=>{
+ const f=fixture();
+ const opts=demoWorkerOptions(t,f);
+
+ assert.throws(
+  ()=>createAccountAcceptanceWorker({
+   ...f.opts,demoDiscovery:true
+  }),
+  /unsafe-acceptance-discovery/
+ );
+
+ assert.throws(
+  ()=>createAccountAcceptanceScheduler({
+   ...f.opts,demoDiscovery:true
+  }),
+  /unsafe-acceptance-discovery/
+ );
+
+ assert.throws(
+  ()=>createAccountAcceptanceWorker({
+   ...opts,demoDiscovery:"true"
+  }),
+  /unsafe-acceptance-discovery/
+ );
+
+ process.env.GCLOUD_PROJECT="reflect-ai-staging";
+
+ assert.throws(
+  ()=>createAccountAcceptanceScheduler(opts),
+  /unsafe-legacy-page-adapter/
+ );
+});
+
+test("AD5.12a worker discovers one page per cycle before enqueue or cleanup",async t=>{
+ const f=fixture();
+ const opts=demoWorkerOptions(t,f);
+
+ f.rows.delete(target);
+ f.rows.set(path+"/a",{synthetic:true});
+
+ const calls=[];
+
+ t.mock.method(globalThis,"fetch",async raw=>{
+  const url=new URL(raw);
+
+  assert.equal(url.hostname,"127.0.0.1");
+  assert.equal(url.port,"19381");
+  assert.equal(url.searchParams.get("pageSize"),"25");
+
+  calls.push(url.searchParams.get("pageToken"));
+
+  return calls.length===1
+   ?demoDiscoveryPage(["s1"],"opaque-next")
+   :demoDiscoveryPage(["s2"]);
+ });
+
+ const first=await createAccountAcceptanceWorker(opts).runPage();
+
+ assert.equal(first.health.discoveryAdvanced,1);
+ assert.equal(first.health.enqueued,0);
+ assert.equal(first.deleted,0);
+ assert.equal(f.rows.get(base).status,"pending");
+ assert.equal(f.rows.get(base).revision,1);
+ assert.equal(calls.length,1);
+ assert.equal(f.rows.has(target),false);
+
+ f.time(11000);
+
+ const second=await createAccountAcceptanceWorker(opts).runPage();
+
+ assert.equal(second.health.discoveryAdvanced,1);
+ assert.equal(second.health.enqueued,0);
+ assert.equal(second.deleted,0);
+ assert.equal(f.rows.get(base).status,"exhausted");
+ assert.equal(f.rows.get(base).revision,2);
+ assert.deepEqual(calls,[null,"opaque-next"]);
+
+ assert.equal(f.rows.has(target),false);
+ assert.equal(f.rows.has(retryPath),false);
+ assert.ok(f.rows.has(path+"/a"));
+
+ f.time(12000);
+
+ const third=await createAccountAcceptanceWorker(opts).runPage();
+
+ assert.equal(third.health.discoveryAdvanced,0);
+ assert.equal(third.health.enqueued,1);
+ assert.equal(third.deleted,0);
+ assert.equal(calls.length,2);
+ assert.ok(f.rows.has(target));
+ assert.ok(f.rows.has(path+"/a"));
+ assert.equal(f.rows.has(retryPath),false);
+});
+
+test("AD5.12a scheduler forwards demo option and aggregates discovery progress",async t=>{
+ const f=fixture();
+ const opts=demoWorkerOptions(t,f);
+
+ f.rows.delete(target);
+ f.rows.set(SCHEDULER,{enabled:true});
+ f.rows.set(path+"/a",{synthetic:true});
+
+ let reads=0;
+
+ t.mock.method(globalThis,"fetch",async()=>{
+  reads++;
+  return demoDiscoveryPage(["s1"]);
+ });
+
+ const scheduler=createAccountAcceptanceScheduler(opts);
+
+ const first=await scheduler.runOnce();
+
+ assert.equal(first.status,"processed");
+ assert.equal(first.scanned,1);
+ assert.equal(first.deleted,0);
+ assert.equal(first.health.discoveryAdvanced,1);
+
+ assert.equal(
+  Object.values(first.health).reduce((a,b)=>a+b,0),
+  first.scanned
+ );
+
+ assert.equal(reads,1);
+ assert.equal(f.rows.get(base).status,"exhausted");
+ assert.equal(f.rows.has(target),false);
+ assert.equal(f.rows.has(retryPath),false);
+ assert.ok(f.rows.has(path+"/a"));
+ assert.equal(Object.hasOwn(first,"nextCursor"),false);
+
+ assert.deepEqual(await scheduler.runOnce(),{
+  status:"cadence-wait",
+  notBeforeMs:10000+POLL_DELAY_MS
+ });
+
+ assert.equal(reads,1);
+
+ f.time(10000+POLL_DELAY_MS);
+
+ const second=await scheduler.runOnce();
+
+ assert.equal(second.status,"processed");
+ assert.equal(second.health.enqueued,1);
+ assert.equal(second.health.discoveryAdvanced,0);
+ assert.equal(second.deleted,0);
+ assert.equal(reads,1);
+ assert.ok(f.rows.has(path+"/a"));
+});
+
+test("AD5.12a failed acquisition and pending admission cannot advance discovery",async t=>{
+ const f=fixture();
+ const opts=demoWorkerOptions(t,f);
+
+ f.rows.delete(target);
+ f.rows.set(path+"/a",{synthetic:true});
+
+ let reads=0;
+
+ t.mock.method(globalThis,"fetch",async()=>{
+  reads++;
+  return {ok:false};
+ });
+
+ const worker=createAccountAcceptanceWorker(opts);
+
+ const failed=await worker.runPage();
+
+ assert.equal(failed.health.invalidOrStorageFailure,1);
+ assert.equal(failed.health.discoveryAdvanced,0);
+ assert.equal(failed.deleted,0);
+ assert.equal(f.rows.has(base),false);
+ assert.equal(f.rows.has(retryPath),false);
+
+ f.time(11000);
+
+ const {ROOT:ADMISSIONS}=require("./providerAdmission.cjs");
+
+ f.rows.set(ADMISSIONS+"/"+uid,{
+  schemaVersion:1,
+  active:[{id:"pending",admittedAtMs:1000}]
+ });
+
+ const pending=await worker.runPage();
+
+ assert.equal(pending.health.invalidOrStorageFailure,1);
+ assert.equal(pending.deleted,0);
+ assert.equal(reads,1);
+ assert.equal(f.rows.has(base),false);
+ assert.equal(f.rows.has(retryPath),false);
+ assert.ok(f.rows.has(path+"/a"));
+});
+
+test("AD5.12a replaced scheduler sweep fences fetched discovery page",async t=>{
+ const f=fixture();
+ const opts=demoWorkerOptions(t,f);
+
+ f.rows.delete(target);
+ f.rows.set(SCHEDULER,{enabled:true});
+ f.rows.set(path+"/a",{synthetic:true});
+
+ const replacement=randomUUID();
+
+ let reads=0;
+
+ t.mock.method(globalThis,"fetch",async()=>{
+  reads++;
+
+  const old=f.rows.get(SWEEP_PATH);
+
+  f.rows.set(SWEEP_PATH,{
+   ...old,
+   fence:old.fence+1,
+   leaseOwner:replacement
+  });
+
+  return demoDiscoveryPage(["s1"]);
+ });
+
+ const result=await createAccountAcceptanceScheduler(opts).runOnce();
+
+ assert.deepEqual(result,{status:"stale"});
+ assert.equal(reads,1);
+ assert.equal(f.rows.get(SWEEP_PATH).leaseOwner,replacement);
+
+ assert.equal(f.rows.has(base),false);
+ assert.equal(f.rows.has(base+"/pages/00001"),false);
+ assert.equal(f.rows.has(target),false);
+ assert.equal(f.rows.has(retryPath),false);
+ assert.ok(f.rows.has(path+"/a"));
+});
