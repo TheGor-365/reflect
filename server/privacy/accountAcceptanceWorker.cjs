@@ -10,6 +10,31 @@ const {validCursor}=require("./provenanceRetentionCursor.cjs");
 const {validateClaim,requireSweep}=require("./accountAcceptanceSweepFence.cjs");
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
 const LIMIT=5;
+
+// AD5.12d.1: acceptance-owned discovery must read the
+// independent acceptance flag inside every transaction.
+// Firestore transaction serialization protects the flag
+// read together with checkpoint and enqueue writes.
+//
+// The underlying standalone discovery contract is unchanged.
+function acceptanceDiscoveryDb(db){
+ return {
+  projectId:db.projectId,
+  doc:db.doc.bind(db),
+
+  runTransaction(fn){
+   return db.runTransaction(async tx=>{
+    const flag=await tx.get(db.doc(FLAG));
+
+    if(flag?.exists!==true||
+       flag.data()?.enabled!==true)
+     throw Error("acceptance-discovery-disabled");
+
+    return fn(tx);
+   });
+  }
+ };
+}
 function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepClaim=null,demoDiscovery=false}={}){
  if(typeof demoDiscovery!=="boolean")
   throw Error("unsafe-acceptance-discovery");
@@ -25,7 +50,9 @@ function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=
    throw Error("unsafe-acceptance-discovery");
 
   driver=createAccountDiscoveryDriver({
-   db,locallyEnabled:true,clock,leaseMs,sweepClaim
+   db:acceptanceDiscoveryDb(db),
+   locallyEnabled:true,
+   clock,leaseMs,sweepClaim
   });
 
   db={
@@ -42,7 +69,10 @@ function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=
  const lease=createAccountCleanupLease(opts);
  if(!lease)return null;
  const sweep=sweepClaim===null?null:validateClaim(sweepClaim);
- const discovery=createAccountDiscoveryCheckpoint(opts);
+ const discovery=createAccountDiscoveryCheckpoint({
+  ...opts,
+  db:acceptanceDiscoveryDb(db)
+ });
  const cleanup=createAccountAcceptanceCleanup({...opts,managedOnly:true,boundedCadence:true});
  async function runPage({after=null}={}){
   if(!validCursor(after))throw Error("invalid-acceptance-worker-cursor");

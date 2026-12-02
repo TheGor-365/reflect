@@ -642,3 +642,332 @@ test("AD5.12a replaced scheduler sweep fences fetched discovery page",async t=>{
  assert.equal(f.rows.has(retryPath),false);
  assert.ok(f.rows.has(path+"/a"));
 });
+
+
+// AD5.12d.1: independent acceptance flag transaction fence.
+// Synthetic fixtures only. No real network or provider traffic.
+
+function discoveryMetadata(f){
+ return structuredClone(
+  new Map(
+   [...f.rows].filter(([key])=>
+    key===base||key.startsWith(base+"/")
+   )
+  )
+ );
+}
+
+test("AD5.12d.1 disabled acceptance during initial REST fetch denies checkpoint writes",async t=>{
+
+ const f=fixture();
+ const opts=demoWorkerOptions(t,f);
+
+ f.rows.delete(target);
+ f.rows.set(path+"/a",{synthetic:true});
+
+ const before=discoveryMetadata(f);
+
+ let calls=0;
+
+ t.mock.method(globalThis,"fetch",async()=>{
+
+  calls++;
+
+  // Worker has already passed the initial flag check.
+  // Disable acceptance before the fetched page can commit.
+  f.rows.set(FLAG,{enabled:false});
+
+  return demoDiscoveryPage(["s1"]);
+ });
+
+ const worker=createAccountAcceptanceWorker(opts);
+
+ const denied=await worker.runPage();
+
+ assert.equal(calls,1);
+ assert.equal(denied.health.invalidOrStorageFailure,1);
+ assert.equal(denied.health.discoveryAdvanced,0);
+ assert.equal(denied.health.enqueued,0);
+ assert.equal(denied.deleted,0);
+
+ assert.deepEqual(discoveryMetadata(f),before);
+
+ assert.equal(f.rows.has(base),false);
+ assert.equal(f.rows.has(base+"/pages/00001"),false);
+ assert.equal(f.rows.has(target),false);
+ assert.equal(f.rows.has(retryPath),false);
+
+ assert.ok(f.rows.has(path+"/a"));
+
+ assert.equal(
+  (await worker.runPage()).status,
+  "disabled"
+ );
+
+ assert.equal(calls,1);
+});
+
+
+test("AD5.12d.1 missing acceptance flag during continuation preserves durable cursor",async t=>{
+
+ const f=fixture();
+ const opts=demoWorkerOptions(t,f);
+
+ f.rows.delete(target);
+ f.rows.set(path+"/a",{synthetic:true});
+
+ const calls=[];
+
+ t.mock.method(globalThis,"fetch",async raw=>{
+
+  const token=new URL(raw)
+   .searchParams.get("pageToken");
+
+  calls.push(token);
+
+  if(calls.length===1)
+   return demoDiscoveryPage(["s1"],"opaque-next");
+
+  if(calls.length===2)
+   f.rows.delete(FLAG);
+
+  return demoDiscoveryPage(["s2"]);
+ });
+
+ const worker=createAccountAcceptanceWorker(opts);
+
+ const first=await worker.runPage();
+
+ assert.equal(first.health.discoveryAdvanced,1);
+ assert.equal(f.rows.get(base).revision,1);
+ assert.equal(f.rows.get(base).pageToken,"opaque-next");
+
+ const before=discoveryMetadata(f);
+
+ f.time(11000);
+
+ const denied=await worker.runPage();
+
+ assert.equal(denied.health.invalidOrStorageFailure,1);
+ assert.equal(denied.health.discoveryAdvanced,0);
+ assert.equal(denied.deleted,0);
+
+ assert.deepEqual(discoveryMetadata(f),before);
+ assert.equal(f.rows.has(base+"/pages/00002"),false);
+ assert.equal(f.rows.has(target),false);
+ assert.equal(f.rows.has(retryPath),false);
+
+ // Re-enable only after a new account lease is available.
+ f.rows.set(FLAG,{enabled:true});
+ f.time(12000);
+
+ const resumed=await worker.runPage();
+
+ assert.equal(resumed.health.discoveryAdvanced,1);
+ assert.equal(resumed.deleted,0);
+
+ assert.deepEqual(
+  calls,
+  [null,"opaque-next","opaque-next"]
+ );
+
+ assert.deepEqual(f.rows.get(base),{
+  schemaVersion:2,
+  uid,
+  stream:"legacy-sessions",
+  revision:2,
+  pageToken:null,
+  scanned:2,
+  status:"exhausted"
+ });
+
+ assert.deepEqual(
+  f.rows.get(base+"/pages/00001"),
+  before.get(base+"/pages/00001")
+ );
+
+ assert.equal(f.rows.has(target),false);
+ assert.ok(f.rows.has(path+"/a"));
+});
+
+
+test("AD5.12d.1 acceptance disabled after lease acquisition prevents REST fetch",async t=>{
+
+ const f=fixture();
+ const opts=demoWorkerOptions(t,f);
+
+ f.rows.delete(target);
+ f.rows.set(path+"/a",{synthetic:true});
+
+ const before=discoveryMetadata(f);
+
+ let calls=0;
+ let interrupted=false;
+
+ t.mock.method(globalThis,"fetch",async()=>{
+
+  calls++;
+
+  return demoDiscoveryPage(["s1"]);
+ });
+
+ const original=opts.db.runTransaction
+  .bind(opts.db);
+
+ opts.db.runTransaction=async fn=>{
+
+  const result=await original(fn);
+
+  // Lease acquisition committed successfully.
+  if(!interrupted&&
+     result?.uid===uid&&
+     typeof result.id==="string"){
+
+   interrupted=true;
+
+   f.rows.set(FLAG,{enabled:false});
+  }
+
+  return result;
+ };
+
+ const denied=await createAccountAcceptanceWorker(opts)
+  .runPage();
+
+ assert.equal(interrupted,true);
+ assert.equal(calls,0);
+
+ assert.equal(denied.health.invalidOrStorageFailure,1);
+ assert.equal(denied.health.discoveryAdvanced,0);
+ assert.equal(denied.deleted,0);
+
+ assert.deepEqual(discoveryMetadata(f),before);
+ assert.ok(f.rows.has(path+"/a"));
+});
+
+
+for(const demo of [false,true]){
+
+ test(
+  "AD5.12d.1 flag disabled before enqueue blocks writes, demo="+demo,
+  async t=>{
+
+   const f=fixture();
+
+   const opts=demo
+    ?demoWorkerOptions(t,f)
+    :f.opts;
+
+   f.rows.delete(target);
+   f.rows.set(path+"/a",{synthetic:true});
+
+   // A valid exhausted discovery stream, not yet enqueued.
+   f.rows.set(base,{
+    schemaVersion:2,
+    uid,
+    stream:"legacy-sessions",
+    revision:1,
+    pageToken:null,
+    scanned:1,
+    status:"exhausted"
+   });
+
+   f.rows.set(base+"/pages/00001",{
+    schemaVersion:1,
+    uid,
+    stream:"legacy-sessions",
+    revision:1,
+    sessionIds:["s1"]
+   });
+
+   const before=discoveryMetadata(f);
+
+   let interrupted=false;
+   let fetches=0;
+
+   t.mock.method(globalThis,"fetch",async()=>{
+
+    fetches++;
+
+    throw Error("unexpected REST fetch");
+   });
+
+   const original=opts.db.runTransaction
+    .bind(opts.db);
+
+   opts.db.runTransaction=async fn=>{
+
+    const result=await original(fn);
+
+    // Checkpoint.load completed with an exhausted stream.
+    // Interrupt before the independent enqueue transaction.
+    if(!interrupted&&
+       result?.stream==="legacy-sessions"&&
+       result.status==="exhausted"){
+
+     interrupted=true;
+
+     // Invalid flag value must also fail closed.
+     f.rows.set(FLAG,{enabled:"true"});
+    }
+
+    return result;
+   };
+
+   const worker=createAccountAcceptanceWorker(opts);
+
+   const denied=await worker.runPage();
+
+   assert.equal(interrupted,true);
+   assert.equal(fetches,0);
+
+   assert.equal(denied.health.invalidOrStorageFailure,1);
+   assert.equal(denied.health.enqueued,0);
+   assert.equal(denied.health.discoveryAdvanced,0);
+   assert.equal(denied.deleted,0);
+
+   assert.deepEqual(discoveryMetadata(f),before);
+
+   assert.equal(f.rows.has(target),false);
+   assert.equal(f.rows.has(base+"/control/enqueue"),false);
+   assert.equal(f.rows.has(retryPath),false);
+   assert.ok(f.rows.has(path+"/a"));
+
+   // Recovery preserves the existing discovery page.
+   f.rows.set(FLAG,{enabled:true});
+
+   f.time(11000);
+
+   const resumed=await worker.runPage();
+
+   assert.equal(resumed.health.enqueued,1);
+   assert.equal(resumed.health.invalidOrStorageFailure,0);
+   assert.equal(resumed.deleted,0);
+   assert.equal(fetches,0);
+
+   assert.deepEqual(f.rows.get(target),{
+    schemaVersion:1,
+    uid,
+    stream:"legacy-sessions",
+    sessionId:"s1"
+   });
+
+   assert.deepEqual(f.rows.get(base+"/control/enqueue"),{
+    schemaVersion:1,
+    uid,
+    stream:"legacy-sessions",
+    revision:1,
+    seen:1,
+    unique:1
+   });
+
+   assert.deepEqual(
+    f.rows.get(base+"/pages/00001"),
+    before.get(base+"/pages/00001")
+   );
+
+   assert.equal(f.rows.has(retryPath),false);
+   assert.ok(f.rows.has(path+"/a"));
+  }
+ );
+}
