@@ -34,7 +34,7 @@ test("A5.3 real Admin SDK serializes fenced writes and revocation", {timeout:600
   }finally{await goal.delete();await marker.delete();}
  }
 });
-test("A5.3 concurrent admission and revocation converge without late tickets", {timeout:60000},async()=>{
+test("A5.3 concurrent admission and revocation converge without late tickets", {timeout:120000},async()=>{
  const uid="fixture-"+randomUUID(),marker=db.doc(ROOT+"/"+uid),registry=db.doc(ADMISSIONS+"/"+uid);
  try{
   const [a,b]=await Promise.allSettled([admission.admit(uid),db.runTransaction(async tx=>{await tx.get(marker);tx.create(marker,{schemaVersion:1});})]);
@@ -48,7 +48,83 @@ test("A5.3 concurrent admission and revocation converge without late tickets", {
   assert.equal(await db.runTransaction(tx=>admission.requireDrained(tx,uid)),true);
   console.log("A5_3_ADMIN_CONTENTION_PASS");
  }finally{await registry.delete();await marker.delete();}
+
+ // AD5.22b: same named SDK suite, real durable registry + actual adapter.
+ await verifyTransportBoundary();
 });
+
+async function verifyTransportBoundary(){
+ const {createAdmittedExecution,createProviderOwnerCheck}=require("../ai/hostedHandler.cjs");
+ const {createXaiProviderAdapter}=require("../ai/xaiProviderAdapter.cjs");
+ const {MODEL}=require("../ai/xaiContract.cjs");
+ const key="xai-"+"A".repeat(40);
+ const response=()=>new Response(JSON.stringify({
+  model:MODEL,status:"completed",output:[{type:"message",role:"assistant",
+   content:[{type:"output_text",text:"Synthetic answer."}]}],
+  usage:{input_tokens:10,output_tokens:10}
+ }),{status:200,headers:{"content-type":"application/json"}});
+ for(const mode of ["revoked-before-transport","invalid-secret","ambiguous-transport","completed-settlement"]){
+  const uid="fixture-"+randomUUID(),marker=db.doc(ROOT+"/"+uid),registry=db.doc(ADMISSIONS+"/"+uid);
+  const revoke=()=>marker.set({schemaVersion:1});
+  const drain=()=>db.runTransaction(tx=>admission.requireDrained(tx,uid));
+  const run=createAdmittedExecution({...options,accountFenceEnabled:true});
+  let calls=0,keys=0;
+  const adapter=createXaiProviderAdapter({
+   timeoutMs:15000,
+   requireOwnerActive:createProviderOwnerCheck({...options,accountFenceEnabled:true}),
+   readSecret:async()=>{
+    keys++;
+    if(mode==="revoked-before-transport")await revoke();
+    return mode==="invalid-secret"?"invalid-fixture":key;
+   },
+   transport:()=>{
+    calls++;
+    if(mode==="ambiguous-transport")throw Error("synthetic unknown transport outcome");
+    return response();
+   }
+  });
+  const invoke=()=>run(uid,async life=>{
+   const reply=await adapter.invoke("Synthetic",null,null,null,uid,()=>life.markDispatched());
+   life.markCompleted();
+   await revoke();
+   await assert.rejects(drain(),/provider-drain-pending/);
+   return reply;
+  });
+  try{
+   if(mode==="completed-settlement"){
+    await invoke();
+    assert.equal(calls,1);
+    assert.equal(await drain(),true);
+    assert.equal((await admission.inspectRevoked(uid)).pendingCount,0);
+    console.log("AD5_22B_SDK_SETTLEMENT_RELEASE_PASS");
+   }else{
+    await assert.rejects(invoke(),{code:mode==="revoked-before-transport"?"permission-denied":"unavailable"});
+    await revoke();
+    assert.equal(calls,mode==="ambiguous-transport"?1:0);
+    if(mode==="ambiguous-transport"){
+     await assert.rejects(drain(),/provider-drain-pending/);
+     const before=await admission.inspectRevoked(uid);
+     assert.equal(before.status,"attention");
+     assert.equal(before.pendingCount,1);
+     assert.deepEqual(await admission.inspectRevoked(uid),before);
+     assert.equal((await registry.get()).data().active.length,1);
+     console.log("AD5_22B_SDK_AMBIGUOUS_RETAINS_PASS");
+    }else{
+     assert.equal(await drain(),true);
+     assert.equal((await admission.inspectRevoked(uid)).pendingCount,0);
+     assert.equal((await registry.get()).data().active.length,0);
+     console.log("AD5_22B_SDK_PRETRANSPORT_RELEASE_PASS="+mode);
+    }
+   }
+   assert.equal(keys,1);
+   await assert.rejects(admission.admit(uid),/account-revoked/);
+  }finally{
+   // Only unique synthetic fixtures in guarded demo emulator.
+   const batch=db.batch();batch.delete(registry);batch.delete(marker);await batch.commit();
+  }
+ }
+ console.log("AD5_22B_SDK_PROVIDER_BOUNDARY_PASS");
+}
 
 test("A5.6 overlapping Admin writer and revocation serialize without resurrection",{timeout:90000},async()=>{
  const uid="fixture-"+randomUUID(),marker=db.doc(ROOT+"/"+uid);

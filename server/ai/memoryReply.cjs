@@ -21,7 +21,7 @@ const { PolicyError, validateRequest } = require("./policy.cjs");
 const { createHostedBudget, MAX_MESSAGE_BYTES } = require("./hostedBudget.cjs");
 const { createAiTurnRecovery } = require("./aiTurnRecovery.cjs");
 const { createSessionMemoryAdapter } = require("./sessionMemory.cjs");
-const { createXaiProviderAdapter } = require("./xaiProviderAdapter.cjs");
+const { createXaiProviderAdapter, hasTransportBoundary } = require("./xaiProviderAdapter.cjs");
 const { readOwnerSettings, settingsForCommittedTurn, createProviderOwnerCheck, createAdmittedExecution } =
   require("./hostedHandler.cjs");
 const { VERSION } = require("./interactionContract.cjs");
@@ -141,13 +141,16 @@ function createMemoryReplyExecutor({
       // content, current turn, source owner and grant must still match.
       checked = await memory.authorize(target);
       providerAttempted = true;
-      lifecycle?.markDispatched();
+      const preciseDispatch=Boolean(lifecycle)&&hasTransportBoundary(adapter)&&requireOwnerActive!==null;
+      // Unknown/injected adapters cannot certify that transport was never invoked.
+      if(!preciseDispatch)lifecycle?.markDispatched();
       const reply = await adapter.invoke(input.message, settings, {
         sourceId: envelope.sessionId, requestId: input.requestId,
         authorizedContext: checked
       }, evidenceV2Enabled ? {
         sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
-      } : null, requireOwnerActive ? uid : undefined);
+      } : null, requireOwnerActive ? uid : undefined,
+      preciseDispatch ? ()=>lifecycle.markDispatched() : null);
       lifecycle?.markCompleted();
       // Reply and attempt receipt commit together BEFORE a public HTTP 200.
       await recovery.persistReply(attempt, reply);

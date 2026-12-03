@@ -33,6 +33,10 @@ const MAX_RESPONSE_BYTES = 96 * 1024;
 const DEFAULT_TIMEOUT_MS = 20000;
 const MAX_TIMEOUT_MS = 30000;
 const JSON_CONTENT_TYPE = /^application\/json(?:\s*;|$)/i;
+// Only adapters created here can use precise dispatch tracking. Injected
+// test/alternative executors must retain conservative admission semantics.
+const transportBoundaryAdapters=new WeakSet();
+function hasTransportBoundary(adapter){return transportBoundaryAdapters.has(adapter);}
 
 function fail(code, upstreamHttpStatus) {
   const error = new PolicyError(code);
@@ -153,7 +157,9 @@ function createXaiProviderAdapter({
   }
 
   async function invoke(message, interactionConfig = null, consentedContext = null,
-    turnEvidence = null, ownerUid = undefined) {
+    turnEvidence = null, ownerUid = undefined, onTransportStart = null) {
+    if(onTransportStart!==null&&(typeof onTransportStart!=="function"||requireOwnerActive===null))
+      fail("unsafe-environment");
     if(requireOwnerActive !== null && (typeof ownerUid!=="string" || !/^[A-Za-z0-9_-]{1,128}$/.test(ownerUid))) fail("permission-denied");
     if(requireOwnerActive === null && ownerUid !== undefined) fail("unsafe-environment");
     const checkOwner=async()=>{
@@ -218,7 +224,8 @@ function createXaiProviderAdapter({
     if(requireOwnerActive){timer=setTimeout(poll,ownerPollMs);timer.unref?.();}
     let response;
     try {
-      response = await abortable(()=>transport(ENDPOINT, {
+      response = await abortable(()=>{
+       const options = {
         method: "POST",
         headers: {
           Authorization: "Bearer " + secret,
@@ -230,7 +237,13 @@ function createXaiProviderAdapter({
         }),
         redirect: "error",
         signal
-      }),signal,discardBody);
+       };
+       // Synchronous notification immediately before invoking the transport,
+       // after preflight and the abortable() signal check. Never infer remote
+       // settlement from cancellation or from the invocation returning an error.
+       onTransportStart?.();
+       return transport(ENDPOINT,options);
+      },signal,discardBody);
     } catch {
       if(denial)throw denial;
       fail("unavailable");
@@ -321,10 +334,12 @@ function createXaiProviderAdapter({
     }
   }
 
-  return Object.freeze({ invoke });
+  const adapter=Object.freeze({invoke});
+  transportBoundaryAdapters.add(adapter);
+  return adapter;
 }
 
 module.exports = {
   createXaiProviderAdapter, MAX_RESPONSE_BYTES,
-  DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS
+  DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, hasTransportBoundary
 };

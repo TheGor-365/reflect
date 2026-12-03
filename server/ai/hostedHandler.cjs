@@ -167,11 +167,11 @@ function createHostedHandler({
       // If the private receipt cannot be marked "potentially billable",
       // fail BEFORE contacting xAI. No silent automatic provider retry.
       if (recovery) await recovery.providerStarted(attempt);
-      lifecycle?.markDispatched();
       const value = await adapter.invoke(input.message, settings, null,
         evidenceV2Enabled ? {
           sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
-        } : null, accountFenceEnabled ? input.uid : undefined);
+        } : null, accountFenceEnabled ? input.uid : undefined,
+        lifecycle ? ()=>lifecycle.markDispatched() : null);
       lifecycle?.markCompleted();
       if (recovery) {
         // Atomic server-owned answer + receipt BEFORE HTTP 200.
