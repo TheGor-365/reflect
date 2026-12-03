@@ -201,6 +201,9 @@ function createOwnerTreeAuditCheckpoint({
    const initial={schemaVersion:1,uid:ticket.uid,anchor,pass:1,stream:0,
     cursor:null,counts:[0,0,0,0],digest:hash(["owner-audit-version-census-v1",anchor]),first:null};
    await lease.requireCurrent(tx,ticket);demo();
+   // Firestore can treat an identical set as a no-op; never report a new
+   // generation or rely on updateTime advancement for identical content.
+   if(equal(p,initial))return summary(initial,"checkpoint-current");
    tx.set(target,initial);
    return summary(initial,"checkpoint-restarted");
   });
