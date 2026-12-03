@@ -4,7 +4,7 @@ Repository TheGor-365/reflect. Source branch fix/reflect-goal-suggestion-eligibi
 Authoritative history: docs/roadmap/REFLECT_P0_MEANINGFUL_E2E_SCENARIO_2026-11-24.md. This compact execution plan supersedes scattered NEXT instructions for ordering only, not historical evidence or safety gates.
 
 ## 0. Resume exact checkpoint
-**Current next gate:** AD5.22c guarded six-file publication and cloud CI. AD5.22a CLOSED 173/173 (7 new named tests); AD5.22b CLOSED real SDK 4/4, all eight markers, SDK tooling recovered; six exact blobs verified on `7198fb859bd5f44bf9a9f26b62ba0fe683dfd704`. PR140 open/draft at same head. Publish only six verified files, non-force, then inspect exact remote commit and CI. Do not rerun unchanged unit/SDK/replay/census gates. Writer quiescence and coordinated Rules/runtime protection remain open; no live activation. Publication attempt stopped at Bash origin URL case syntax; remote unchanged. Use corrected script only; no test rerun.
+**Current next gate:** AD5.22c cloud CI on exact published head `84a72a8c893273b20bd8b5a5cfce72b578d3a487`. Publication CLOSED: six exact remote blobs, one commit ahead of `7198fb859bd5f44bf9a9f26b62ba0fe683dfd704`, PR140 open/draft. AD5.22a/b CLOSED (173/173 unit, 4/4 SDK). CI snapshot 3 success/1 scope skip/11 running/2 queued, matrix 47164767588 queued. Do not republish or rerun unchanged local gates. Read-only preparation of remaining writer closure allowed in parallel; no activation.
 
 ## 0.0. Active execution checklist — authoritative resume index (2026-12-03)
 
@@ -46,7 +46,8 @@ Read this checklist and Current next gate FIRST. Checked means verified within t
 - [x] AD5.21c CI verified on 7198fb85: 16 success/1 scope skip, matrix 24/24.
 - [x] AD5.22a exact provider dispatch admission boundary unit gate verified: 173/173, 7 new tests, formal marker confirmed from existing TAP; no rerun.
 - [x] AD5.22b real Firestore SDK integration: 4/4, five new + three retained markers, SDK tooling blocker resolved; exact six blobs verified; no rerun.
-- [ ] **AD5.22c CURRENT:** guarded six-file publication and cloud CI of transport admission correction.
+- [x] AD5.22c publication: exact six remote blobs, one non-force commit 84a72a8c, PR140 draft; no repush.
+- [ ] **AD5.22c CI CURRENT:** exact-head cloud CI and AD5 matrix verification; no local rerun.
 - [ ] Remaining A3/A4/B2 writer closure: account/owner writers not yet covered by current source delta, mandatory coordinated Rules/runtime/maintenance activation and actual deployment inventory; historical ambiguous admission reconciliation and provider liveness. No repeat of A5 or replay/census unless new defect or final release gate.
 - [ ] B2 residual review evidence/metadata retention and approved disposition/post-cleanup evidence: no atomic snapshot claim; no durable per-path artifact without concrete downstream consumer requirement. MVP decision: restart semantic replay on interruption; persisted frontier deferred unless measured need. Full private/orphan/hashed accounting inventory and actual hosted protection remain open.
 - [ ] B1 residuals: guest policy, lost-response simulation, post-Auth completion/status semantics (coordinate with AD6; do not rebuild verified intake).
@@ -659,3 +660,7 @@ Owner terminal 2026-12-03: recovered /tmp/reflect-ad522b.g6aK858Y; SIX_EXACT_BLO
 
 ## AD5.22c.1 — Publication shell syntax blocker — 2026-12-03
 Owner terminal 2026-12-03: AD5.22c publication shell stopped at SOURCE PREFLIGHT, Bash line 26 syntax error in multiline origin URL case pattern. No publication evidence; independent connector confirms PR140 still open/draft at 7198fb859bd5f44bf9a9f26b62ba0fe683dfd704. AD5.22a/b remain closed. Replace only publication script with single-line [[ ... ]] URL comparisons, no multiline backslash continuations; reuse verified six-file archive and prior test evidence, commit in detached worktree, guarded non-force push. CI and writer quiescence remain pending.
+
+
+## AD5.22c.2 — Exact publication verified; cloud CI pending — 2026-12-03
+Owner terminal 2026-12-03 AD5_22C_EXACT_PUBLICATION_PASS: one non-force commit 84a72a8c893273b20bd8b5a5cfce72b578d3a487, parent 7198fb859bd5f44bf9a9f26b62ba0fe683dfd704; 6 files, +240/-13; clean original worktree retained. Connector independently verified PR140 open/draft/unmerged at exact head, compare ahead 1/behind 0, exactly six modified paths and all six remote blob SHAs equal verified candidates. PR CI snapshot: 17 runs, 3 success, 1 scope skipped, 11 in progress, 2 queued, no failures observed; AD5 matrix run 47164767588 queued. No push-triggered runs returned at snapshot; not proof of no external auto-preview. Publication CLOSED, CI remains pending; no repush or unchanged unit/SDK reruns. Remaining writer closure can be prepared read-only while CI runs; no live changes, merge, explicit deployment or release of historical tickets.
