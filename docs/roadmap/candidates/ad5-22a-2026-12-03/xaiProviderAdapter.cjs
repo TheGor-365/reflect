@@ -1,0 +1,345 @@
+"use strict";
+
+/**
+ * Stage04F: server-only xAI Responses transport, NOT a callable or deployment.
+ *
+ * The authenticated Firebase callable MUST complete SDK Auth + signed App Check,
+ * exact one-message consent, owner-scoped idempotency, atomic quota + global
+ * budget reservation, and server kill-switch BEFORE calling invoke().
+ * This adapter deliberately does not pretend to enforce those external gates.
+ *
+ * No default network transport or API credential is installed. The future
+ * staging runtime must inject an explicit fetch-compatible transport and
+ * a Firebase Secret Manager-bound credential reader. No automatic retries.
+ * NEVER import this module from src/ or expose it as a public route.
+ *
+ * M3 optional third argument is SERVER-ONLY and DEFAULT OFF. It must come
+ * exclusively from a fresh consented sessionMemory.authorize() result after
+ * preview digest approval and durable user-turn persistence. The adapter is
+ * not an Auth, App Check, consent, receipt, idempotency or budget gate.
+ * Hosted/Railway live handlers currently call invoke() with two arguments.
+ */
+const { PolicyError } = require("./policy.cjs");
+const { readProviderCharge } = require("./xaiCost.cjs");
+const { buildRequest, parseInteraction } = require("./interactionContract.cjs");
+const evidenceV2 = require("./interactionEvidenceV2.cjs");
+const { isEvidenceSnapshot } = require("./ownerEvidenceV2.cjs");
+const {
+  MODEL, ENDPOINT, createSyntheticXaiRequest, extractXaiText,
+  estimatePublishedUsd
+} = require("./xaiContract.cjs");
+
+const MAX_RESPONSE_BYTES = 96 * 1024;
+const DEFAULT_TIMEOUT_MS = 20000;
+const MAX_TIMEOUT_MS = 30000;
+const JSON_CONTENT_TYPE = /^application\/json(?:\s*;|$)/i;
+// Only adapters created here can use precise dispatch tracking. Injected
+// test/alternative executors must retain conservative admission semantics.
+const transportBoundaryAdapters=new WeakSet();
+function hasTransportBoundary(adapter){return transportBoundaryAdapters.has(adapter);}
+
+function fail(code, upstreamHttpStatus) {
+  const error = new PolicyError(code);
+  // Internal, non-enumerable diagnostic metadata. A callable MUST NOT
+  // serialize this error into a user-visible response or a content log.
+  if (Number.isInteger(upstreamHttpStatus) &&
+      upstreamHttpStatus >= 100 && upstreamHttpStatus <= 599) {
+    Object.defineProperty(error, "upstreamHttpStatus", {
+      value: upstreamHttpStatus, enumerable: false
+    });
+  }
+  throw error;
+}
+
+/**
+ * Preserve the public PolicyError code and redacted HTTP payload. Only an
+ * in-memory, non-enumerable, fixed classification reaches the private attempt
+ * receipt. Never include model content, JSON paths, headers or prompts here.
+ */
+function classifyInvalidProvider(error, stage) {
+  if (error instanceof PolicyError && error.code === "invalid-provider-response" &&
+      ["transport-shape", "incomplete", "envelope", "interaction-contract"]
+        .includes(stage)) {
+    Object.defineProperty(error, "providerFailureStage", {
+      value: stage, enumerable: false, configurable: true
+    });
+  }
+  throw error;
+}
+
+// Bound the caller's wait even when an injected dependency ignores abort.
+// Observe late rejection and discard late values; never infer remote settlement.
+function abortable(work,signal,onLate=()=>{}){
+ return new Promise((resolve,reject)=>{
+  let settled=false;
+  const abort=()=>{if(!settled){settled=true;signal.removeEventListener("abort",abort);reject(new PolicyError("unavailable"));}};
+  if(signal.aborted){abort();return;}
+  signal.addEventListener("abort",abort,{once:true});
+  Promise.resolve().then(()=>{
+   if(signal.aborted)throw new PolicyError("unavailable");
+   return work();
+  }).then(value=>{
+   if(settled){try{Promise.resolve(onLate(value)).catch(()=>{});}catch{}return;}
+   settled=true;signal.removeEventListener("abort",abort);resolve(value);
+  },error=>{
+   if(settled)return;
+   settled=true;signal.removeEventListener("abort",abort);reject(error);
+  });
+ });
+}
+function discardBody(response){
+ try{Promise.resolve(response?.body?.cancel?.()).catch(()=>{});}catch{}
+}
+async function readLimitedJson(response,signal) {
+  const contentType = response.headers?.get?.("content-type");
+  if (typeof contentType !== "string" ||
+      !JSON_CONTENT_TYPE.test(contentType)) {
+    fail("invalid-provider-response");
+  }
+  const lengthHeader = response.headers.get("content-length");
+  if (lengthHeader !== null) {
+    if (!/^\d+$/.test(lengthHeader) ||
+        Number(lengthHeader) > MAX_RESPONSE_BYTES) {
+      fail("invalid-provider-response");
+    }
+  }
+  if (!response.body || typeof response.body.getReader !== "function") {
+    fail("invalid-provider-response");
+  }
+
+  const reader = response.body.getReader();
+  const chunks = [];
+  let received = 0;
+  let finished = false;
+  try {
+    for (;;) {
+      const chunk = await abortable(()=>reader.read(),signal);
+      if (chunk.done) {
+        finished = true;
+        break;
+      }
+      if (!(chunk.value instanceof Uint8Array)) {
+        fail("invalid-provider-response");
+      }
+      received += chunk.value.byteLength;
+      if (received > MAX_RESPONSE_BYTES) {
+        fail("invalid-provider-response");
+      }
+      chunks.push(Buffer.from(chunk.value));
+    }
+  } finally {
+    if (!finished) {
+      try { Promise.resolve(reader.cancel()).catch(()=>{}); } catch { /* never expose transport errors */ }
+    }
+    try { reader.releaseLock(); } catch { /* already closed */ }
+  }
+  if (received === 0) fail("invalid-provider-response");
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    fail("invalid-provider-response");
+  }
+}
+
+function createXaiProviderAdapter({
+  transport, readSecret, timeoutMs = DEFAULT_TIMEOUT_MS,
+  evidenceV2Enabled = false, requireOwnerActive = null, ownerPollMs = 1000
+} = {}) {
+  // Fail closed. No global fetch, no env fallback, no test fixture in prod.
+  if (typeof transport !== "function" ||
+      typeof readSecret !== "function" ||
+      !Number.isSafeInteger(timeoutMs) ||
+      timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS ||
+      typeof evidenceV2Enabled !== "boolean" ||
+      (requireOwnerActive !== null && typeof requireOwnerActive !== "function") ||
+      !Number.isSafeInteger(ownerPollMs) || ownerPollMs < 10 || ownerPollMs > 5000) {
+    fail("unsafe-environment");
+  }
+
+  async function invoke(message, interactionConfig = null, consentedContext = null,
+    turnEvidence = null, ownerUid = undefined, onTransportStart = null) {
+    if(onTransportStart!==null&&(typeof onTransportStart!=="function"||requireOwnerActive===null))
+      fail("unsafe-environment");
+    if(requireOwnerActive !== null && (typeof ownerUid!=="string" || !/^[A-Za-z0-9_-]{1,128}$/.test(ownerUid))) fail("permission-denied");
+    if(requireOwnerActive === null && ownerUid !== undefined) fail("unsafe-environment");
+    const checkOwner=async()=>{
+      try{if(await requireOwnerActive(ownerUid)!==true)fail("permission-denied");}
+      catch(error){if(error instanceof PolicyError && error.code==="permission-denied")throw error;fail("unavailable");}
+    };
+    // M3: only a server-authorized excerpt bundle may become provider input.
+    // The legacy one-message path MUST NOT silently drop a supplied context:
+    // that would conceal a consent/transport mismatch from the owner.
+    if (consentedContext !== null && !interactionConfig) {
+      fail("permission-denied");
+    }
+    // V2 needs a receipt-bound, verified owner source from the trusted
+    // server. A browser may not supply source metadata, and the adapter
+    // cannot infer owner authorization from a bare message.
+    if (evidenceV2Enabled && (!interactionConfig || !turnEvidence ||
+        typeof turnEvidence.sourceTurnId !== "string" ||
+        !/^[-A-Za-z0-9_]{1,128}$/.test(turnEvidence.sourceTurnId) ||
+        !isEvidenceSnapshot(turnEvidence.evidence))) {
+      fail("unsafe-environment");
+    }
+    if (!evidenceV2Enabled && turnEvidence !== null) fail("unsafe-environment");
+    // Keep legacy preflight strict; only the server chooses interaction mode.
+    const checked = createSyntheticXaiRequest(message);
+    // buildRequest validates source/turn/request binding BEFORE reading a key,
+    // reserving a provider request, or performing network I/O.
+    const request = interactionConfig
+      ? (evidenceV2Enabled
+        ? evidenceV2.buildRequest(
+          checked.body.input[1].content, interactionConfig, consentedContext
+        )
+        : buildRequest(checked.body.input[1].content, interactionConfig, consentedContext))
+      : checked;
+    const controller=new AbortController();
+    const deadline=setTimeout(()=>controller.abort(),timeoutMs);
+    const signal=controller.signal;
+    let stopped=false,timer=null,denial=null;
+    try {
+    if(requireOwnerActive) await abortable(checkOwner,signal);
+    let secret;
+    try {
+      secret = await abortable(readSecret,signal);
+    } catch {
+      fail("unavailable");
+    }
+    if (typeof secret !== "string" ||
+        !/^xai-[A-Za-z0-9_-]{20,250}$/.test(secret)) {
+      secret = undefined;
+      fail("unavailable");
+    }
+
+    // Recheck after asynchronous secret resolution, outside transport error mapping.
+    if(requireOwnerActive){try{await abortable(checkOwner,signal);}catch(error){secret=undefined;throw error;}}
+    // Poll only while a fenced transport is in flight. No overlapping reads.
+    // Abort is local cancellation, not proof of upstream completion.
+    const poll=async()=>{
+      if(stopped||signal.aborted)return;
+      try{await abortable(checkOwner,signal);}
+      catch(error){if(!stopped){denial=error;controller.abort();}return;}
+      if(!stopped&&!signal.aborted){timer=setTimeout(poll,ownerPollMs);timer.unref?.();}
+    };
+    if(requireOwnerActive){timer=setTimeout(poll,ownerPollMs);timer.unref?.();}
+    let response;
+    try {
+      response = await abortable(()=>{
+       const options = {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + secret,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          ...request.body,
+          reasoning: { effort: "none" }
+        }),
+        redirect: "error",
+        signal
+       };
+       // Synchronous notification immediately before invoking the transport,
+       // after preflight and the abortable() signal check. Never infer remote
+       // settlement from cancellation or from the invocation returning an error.
+       onTransportStart?.();
+       return transport(ENDPOINT,options);
+      },signal,discardBody);
+    } catch {
+      if(denial)throw denial;
+      fail("unavailable");
+    } finally {
+      // Best-effort: reduce lifetime of the credential variable.
+      secret = undefined;
+    }
+
+    if(denial||signal.aborted){discardBody(response);if(denial)throw denial;fail("unavailable");}
+    if(requireOwnerActive){
+      try{await abortable(checkOwner,signal);}catch(error){try{await response?.body?.cancel?.();}catch{}throw error;}
+    }
+    if (!response || !Number.isInteger(response.status) ||
+        typeof response.ok !== "boolean" ||
+        response.redirected !== false) {
+      fail("invalid-provider-response");
+    }
+    if (!response.ok || response.status !== 200) {
+      // Intentionally never read, return or log provider error body.
+      discardBody(response);
+      fail("unavailable", response.status);
+    }
+
+    let payload;
+    try {
+      payload = await readLimitedJson(response,signal);
+    } catch (error) {
+      if(denial)throw denial;
+      if(signal.aborted)fail("unavailable");
+      classifyInvalidProvider(error instanceof PolicyError
+        ? error : new PolicyError("invalid-provider-response"), "transport-shape");
+    }
+    // An HTTP 200 with status=incomplete is not a completed model answer.
+    // xAI explicitly documents this possible result under output limits.
+    if (payload?.status === "incomplete") {
+      classifyInvalidProvider(new PolicyError("invalid-provider-response"),
+        "incomplete");
+    }
+    let parsed;
+    try {
+      parsed = extractXaiText(payload, {
+        structured: Boolean(interactionConfig)
+      });
+    } catch (error) {
+      classifyInvalidProvider(error, "envelope");
+    }
+    // Preserve the distinction between an invalid provider envelope and a
+    // response which passed transport but violates Reflect's application
+    // contract. We never expose the JSON, prompts or exact rejected fields.
+    let interaction = null;
+    if (interactionConfig) {
+      try {
+        interaction = evidenceV2Enabled
+          ? evidenceV2.parseInteraction(parsed.text, request.settings,
+            request.classification, {
+              message: checked.body.input[1].content,
+              sourceTurnId: turnEvidence.sourceTurnId,
+              evidence: turnEvidence.evidence
+            })
+          : parseInteraction(parsed.text, request.settings, request.classification);
+      } catch (error) {
+        classifyInvalidProvider(error, "interaction-contract");
+      }
+    }
+    // Provider-reported receipt is authoritative when available; the
+    // published token-rate projection is informational, never a charge.
+    // A missing receipt remains null, never $0 or an estimated debit.
+    const charge = readProviderCharge(payload.usage);
+    if(denial)throw denial;
+    if(signal.aborted)fail("unavailable");
+    if(requireOwnerActive) await abortable(checkOwner,signal);
+    if(denial)throw denial;
+    if(signal.aborted)fail("unavailable");
+    return Object.freeze({
+      model: MODEL,
+      ...charge,
+      text: interaction ? interaction.answer : parsed.text,
+      ...(interaction ? { interaction } : {}),
+      usage: parsed.usage,
+      estimatedUsdFromPublishedRates: estimatePublishedUsd(
+        parsed.usage.inputTokens, parsed.usage.outputTokens
+      )
+    });
+    } finally {
+      stopped=true;
+      clearTimeout(deadline);
+      if(timer!==null)clearTimeout(timer);
+    }
+  }
+
+  const adapter=Object.freeze({invoke});
+  transportBoundaryAdapters.add(adapter);
+  return adapter;
+}
+
+module.exports = {
+  createXaiProviderAdapter, MAX_RESPONSE_BYTES,
+  DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, hasTransportBoundary
+};
