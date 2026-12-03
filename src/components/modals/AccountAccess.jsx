@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import OwnerDataExport from './OwnerDataExport';
+import AccountDeletionPanel, { hasDeletionDemo } from './AccountDeletionPanel';
 import { ArrowRight, KeyRound, LockKeyhole, Mail, ShieldCheck, UserRound, X } from 'lucide-react';
 import {
   accountErrorMessage, registerCurrentAnonymous, signInExisting, signOutRegistered,
@@ -14,7 +15,7 @@ import {
  */
 export default function AccountAccess({
     user, hasLocalData = false, guestProfileOnly = false, welcome = false,
-    signedOut = false, onGuest, onClose, onContinue, onAccountChanged
+    signedOut = false, onGuest, onClose, onContinue, onAccountChanged, deletionDemo
 }) {
   const [mode, setMode] = useState(signedOut ? 'login' : 'register');
   const [email, setEmail] = useState('');
@@ -44,7 +45,7 @@ export default function AccountAccess({
   }, []);
 
   useEffect(() => {
-    if (busy || signedOut || (welcome && !linked)) return undefined;
+    if (busy || mode === 'delete-account' || signedOut || (welcome && !linked)) return undefined;
     const close = welcome ? onContinue : onClose;
     if (!close) return undefined;
     const onKeyDown = event => {
@@ -55,7 +56,7 @@ export default function AccountAccess({
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [busy, signedOut, welcome, linked, onContinue, onClose]);
+  }, [busy, mode, signedOut, welcome, linked, onContinue, onClose]);
 
   const changeMode = nextMode => {
     if (busyRef.current) return;
@@ -238,6 +239,13 @@ export default function AccountAccess({
       setBusy(false);
     }
   };
+
+  // Exclusive demo panel; normal account actions are hidden while it is open.
+  if (mode === 'delete-account') return (
+    <div className="reflect-auth-overlay">
+      <AccountDeletionPanel user={user} demo={deletionDemo} onBack={() => changeMode('register')}/>
+    </div>
+  );
 
   return (
     <div className="reflect-auth-overlay">
@@ -463,6 +471,9 @@ export default function AccountAccess({
         {!welcome && !signedOut && mode !== 'recover' && user?.uid && (
           <OwnerDataExport userId={user.uid} />
         )}
+        {!welcome && !signedOut && user?.uid && mode !== 'recover' && mode !== 'change-email' &&
+          hasDeletionDemo(deletionDemo) && <button type="button" className="reflect-auth-secondary"
+            disabled={busy} onClick={() => changeMode('delete-account')}>Удаление аккаунта (демо)</button>}
         <p className="reflect-auth-footer">Личный дневник · приватность прежде всего</p>
       </section>
     </div>
