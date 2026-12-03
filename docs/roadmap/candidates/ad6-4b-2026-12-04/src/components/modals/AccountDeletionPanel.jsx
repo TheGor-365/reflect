@@ -76,7 +76,7 @@ export default function AccountDeletionPanel({ user, demo, onBack }) {
       {phase === 'unconfirmed' && <p role="status">Результат запроса не подтверждён. Не создавайте новый аккаунт для восстановления.</p>}
       {(!ready || !['idle', 'accepted', 'unconfirmed'].includes(phase)) &&
         <p role="alert">Операция недоступна. Состояние требует проверки.</p>}
-      {message?.owner === user && message?.demo === demo &&
+      {message && message.owner === user && message.demo === demo &&
         <p role="alert">{message.text}</p>}
       {ready && (phase === 'idle' || (phase === 'unconfirmed' &&
         (state.canCheckStatus || state.canExplicitRetry))) && (
