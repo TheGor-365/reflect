@@ -83,3 +83,85 @@ test("AD4.3 rejects extra marker or job fields without rewriting either",async()
   assert.deepEqual(f.state.get(path),prior);
  }
 });
+
+const {ROOT:BINDINGS}=require("./accountIdentityBinding.cjs");
+const binding=BINDINGS+"/"+uid;
+function boundFixture({guest=false}={}){
+ const f=fixture();
+ let user={uid,disabled:false,metadata:{creationTime:new Date(now-86400000).toUTCString()},
+  providerData:guest?[]:[{providerId:"password",uid:"fixture@example.invalid"}],
+  ...(guest?{}:{email:"fixture@example.invalid",emailVerified:false})};
+ f.opts.auth.getUser=async()=>user;
+ f.opts.auth.verifyIdToken=async(_,check)=>{
+  assert.equal(check,true);
+  return {uid,auth_time:now/1000,iat:now/1000,firebase:{sign_in_provider:guest?"anonymous":"password"},...(guest?{}:{email:"fixture@example.invalid"})};
+ };
+ const options={...f.opts,allowGuest:guest,identityBindingEnabled:true,identityBindingKey:Buffer.alloc(32,7)};
+ return {...f,options,api:createAccountDeletionJob(options),change:delta=>{user={...user,...delta};}};
+}
+test("AD6.2a bound intake creates exact private triple and preserves v1 pair",async()=>{
+ for(const guest of [false,true]){
+  const f=boundFixture({guest});
+  assert.deepEqual(await f.api.status(f.input()),{status:"not-requested"});
+  assert.equal(f.state.has(binding),false);
+  assert.deepEqual(await Promise.all([f.api.request(f.input()),f.api.request(f.input())]),[{status:"accepted"},{status:"accepted"}]);
+  assert.deepEqual(f.state.get(marker),{schemaVersion:1,uid,revokedAtMs:now});
+  assert.deepEqual(f.state.get(job),{schemaVersion:1,uid,createdAtMs:now,status:"waiting-drain"});
+  const saved=structuredClone(f.state.get(binding));
+  assert.deepEqual(Object.keys(saved).sort(),["identity","revokedAtMs","schemaVersion","uid"]);
+  assert.equal(saved.identity.kind,guest?"guest":"password");
+  assert.match(saved.identity.fingerprint,/^[0-9a-f]{64}$/);
+  assert.equal(JSON.stringify(saved).includes("fixture@example.invalid"),false);
+  assert.deepEqual(await f.api.status(f.input()),{status:"accepted"});
+  assert.deepEqual(await f.api.request(f.input()),{status:"accepted"});
+  assert.deepEqual(f.state.get(binding),saved);
+ }
+});
+test("AD6.2a binding rolls back with intake and never backfills legacy or orphan state",async()=>{
+ const f=boundFixture();f.abort();
+ await assert.rejects(f.api.request(f.input()),/synthetic-rollback/);
+ for(const p of [marker,job,binding])assert.equal(f.state.has(p),false);
+ const legacy=boundFixture();
+ await createAccountDeletionJob(legacy.opts).request(legacy.input());
+ const before=structuredClone(legacy.state.get(job));
+ await assert.rejects(legacy.api.request(legacy.input()),/account-identity-attention/);
+ assert.equal(legacy.state.has(binding),false);assert.deepEqual(legacy.state.get(job),before);
+ const orphan=boundFixture();orphan.state.set(binding,{});
+ await assert.rejects(orphan.api.request(orphan.input()),/account-identity-attention/);
+ assert.equal(orphan.state.has(marker),false);assert.equal(orphan.state.has(job),false);
+});
+test("AD6.2a changed identity, malformed binding or wrong key cannot overwrite intake",async()=>{
+ for(const mode of ["recreated","email-verified","provider","bad-record","key"]){
+  const f=boundFixture();await f.api.request(f.input());
+  if(mode==="recreated")f.change({metadata:{creationTime:new Date(now-1000).toUTCString()}});
+  if(mode==="email-verified")f.change({emailVerified:true});
+  if(mode==="provider")f.change({providerData:[{providerId:"google.com",uid:"different"}]});
+  if(mode==="bad-record")f.state.set(binding,{...f.state.get(binding),extra:true});
+  const api=mode==="key"?createAccountDeletionJob({...f.options,identityBindingKey:Buffer.alloc(32,8)}):f.api;
+  const before=[marker,job,binding].map(p=>structuredClone(f.state.get(p)));
+  await assert.rejects(api.status(f.input()),/account-identity-attention/);
+  await assert.rejects(api.request(f.input()),/account-identity-attention/);
+  assert.deepEqual([marker,job,binding].map(p=>f.state.get(p)),before);
+ }
+});
+test("AD6.2a guest linked during authorization observation fails closed before pair",async()=>{
+ const f=boundFixture({guest:true});
+ let reads=0;
+ const get=f.opts.auth.getUser;
+ f.opts.auth.getUser=async id=>{
+  reads++;
+  const user=await get(id);
+  return reads>=3?{...user,email:"linked@example.invalid",providerData:[{providerId:"password",uid:"linked@example.invalid"}]}:user;
+ };
+ await assert.rejects(f.api.request(f.input()),/account-identity-attention/);
+ assert.equal(reads,3);
+ for(const p of [marker,job,binding])assert.equal(f.state.has(p),false);
+});
+test("AD6.2a identity binding opt-in requires dedicated key and current identity metadata",async()=>{
+ const f=boundFixture();
+ assert.throws(()=>createAccountDeletionJob({...f.options,identityBindingKey:null}),/unsafe-account-identity-binding/);
+ assert.throws(()=>createAccountDeletionJob({...f.options,identityBindingEnabled:false}),/unsafe-account-identity-binding/);
+ f.change({metadata:{}});
+ await assert.rejects(f.api.request(f.input()),/account-identity-attention/);
+ for(const p of [marker,job,binding])assert.equal(f.state.has(p),false);
+});

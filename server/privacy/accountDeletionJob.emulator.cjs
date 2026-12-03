@@ -224,3 +224,107 @@ test("B1 trusted guest intake with real demo Auth and Firestore",{timeout:90000}
    }finally{await db.terminate();await deleteApp(actual);}
  }
 });
+
+test("AD6.2a real Auth identity binding and atomic intake triple",{timeout:90000},async()=>{
+ assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,"127.0.0.1:19399");
+ assert.equal(process.env.GCLOUD_PROJECT,"demo-reflect-r139");
+ const {ROOT:BINDINGS}=require("./accountIdentityBinding.cjs");
+ const actual=initializeApp({projectId:"demo-reflect-r139"},"ad62-"+randomUUID());
+ const db=getFirestore(actual),realAuth=require("firebase-admin/auth").getAuth(actual);
+ const projectId="reflect-ai-staging",app={options:{projectId}},key=Buffer.alloc(32,17);
+ let now=Date.now(),rollback=false;
+ const flag=db.doc(FLAG),refs=[flag],users=[];
+ const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),batch:()=>db.batch(),
+  runTransaction:fn=>db.runTransaction(async tx=>{
+   let intake=false;
+   const wrapped={get:r=>tx.get(r),create(r,d){if(r.path.startsWith(BINDINGS+"/"))intake=true;return tx.create(r,d);},
+    set:(...a)=>tx.set(...a),update:(...a)=>tx.update(...a),delete:(...a)=>tx.delete(...a)};
+   const result=await fn(wrapped);
+   if(rollback&&intake)throw Error("synthetic-binding-rollback");
+   return result;
+  })};
+ const auth={app,verifyIdToken:(token,check)=>{assert.equal(check,true);return realAuth.verifyIdToken(token,true);},getUser:uid=>realAuth.getUser(uid)};
+ const appCheck={app,verifyToken:async(_,opts)=>{assert.equal(opts.consume,true);return {appId:APP_ID,alreadyConsumed:false,token:{exp:Math.floor(now/1000)+600}};}};
+ const opts={db:facade,projectId,auth,appCheck,locallyEnabled:true,allowGuest:true,clock:()=>now};
+ async function identity(guest){
+  const email=guest?null:"fixture-"+randomUUID()+"@example.invalid";
+  const res=await fetch("http://127.0.0.1:19399/identitytoolkit.googleapis.com/v1/accounts:signUp?key=synthetic-only",
+   {method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),headers:{"content-type":"application/json"},
+    body:JSON.stringify({returnSecureToken:true,...(guest?{}:{email,password:"synthetic-"+randomUUID()})})});
+  assert.equal(res.ok,true);const data=await res.json();
+  assert.equal(typeof data.localId,"string");users.push(data.localId);
+  const uid=data.localId,claims=await realAuth.verifyIdToken(data.idToken,true),user=await realAuth.getUser(uid);
+  assert.equal(claims.uid,uid);assert.equal(claims.firebase.sign_in_provider,guest?"anonymous":"password");
+  assert.equal(user.uid,uid);assert.equal(user.disabled,false);
+  assert.equal(user.providerData.length,guest?0:1);
+  const createdAtMs=Date.parse(user.metadata.creationTime);
+  assert.ok(Number.isSafeInteger(createdAtMs));assert.ok(Math.floor(createdAtMs/1000)<=claims.auth_time);
+  const marker=db.doc(MARKERS+"/"+uid),job=db.doc(JOBS+"/"+uid),binding=db.doc(BINDINGS+"/"+uid);
+  refs.push(marker,job,binding);
+  return {uid,token:data.idToken,claims,createdAtMs,email,marker,job,binding};
+ }
+ function input(g){
+  const appCheckToken="fixture-"+randomUUID();
+  refs.push(db.doc("_reflectAiPrivate/reflect-8fdc8/appCheckReplayTokens/"+createHash("sha256").update(appCheckToken).digest("hex")));
+  return {body:{confirmed:true},idToken:g.token,appCheckToken};
+ }
+ async function absent(g){for(const ref of [g.marker,g.job,g.binding])assert.equal((await ref.get()).exists,false);}
+ async function snapshot(g){return Promise.all([g.marker.get(),g.job.get(),g.binding.get()]);}
+ async function unchanged(g,before){
+  const after=await snapshot(g);
+  for(let i=0;i<3;i++){assert.deepEqual(after[i].data(),before[i].data());assert.equal(after[i].updateTime.isEqual(before[i].updateTime),true);}
+ }
+ try{
+  assert.equal(db.projectId,"demo-reflect-r139");
+  await flag.set({enabled:true});
+  const guest=await identity(true),registered=await identity(false),legacy=await identity(true),foreign=await identity(true);
+  now=Date.now();
+  for(const g of [guest,registered,legacy,foreign]){
+   const age=Math.floor(now/1000)-g.claims.iat;
+   assert.ok(age>=0&&age<=300&&g.claims.iat>=g.claims.auth_time);
+  }
+  const api=createAccountDeletionJob({...opts,identityBindingEnabled:true,identityBindingKey:key});
+  assert.deepEqual(await api.status(input(guest)),{status:"not-requested"});
+  await absent(guest);
+  rollback=true;
+  await assert.rejects(api.request(input(guest)),/synthetic-binding-rollback/);
+  await absent(guest);rollback=false;
+  console.log("AD6_2A_SDK_TRIPLE_ROLLBACK_PASS");
+  for(const g of [guest,registered]){
+   assert.deepEqual(await Promise.all([api.request(input(g)),api.request(input(g))]),[{status:"accepted"},{status:"accepted"}]);
+   const before=await snapshot(g);
+   assert.deepEqual(before[0].data(),{schemaVersion:1,uid:g.uid,revokedAtMs:now});
+   assert.deepEqual(before[1].data(),{schemaVersion:1,uid:g.uid,createdAtMs:now,status:"waiting-drain"});
+   const binding=before[2].data();
+   assert.deepEqual(Object.keys(binding).sort(),["identity","revokedAtMs","schemaVersion","uid"]);
+   assert.equal(binding.schemaVersion,1);assert.equal(binding.uid,g.uid);assert.equal(binding.revokedAtMs,now);
+   assert.deepEqual(Object.keys(binding.identity).sort(),["createdAtMs","fingerprint","kind"]);
+   assert.equal(binding.identity.kind,g===guest?"guest":"password");
+   assert.equal(binding.identity.createdAtMs,g.createdAtMs);
+   assert.match(binding.identity.fingerprint,/^[0-9a-f]{64}$/);
+   if(g.email)assert.equal(JSON.stringify(binding).includes(g.email),false);
+   assert.equal(JSON.stringify(binding).includes(g.token),false);
+   assert.deepEqual(await api.status(input(g)),{status:"accepted"});
+   assert.deepEqual(await api.request(input(g)),{status:"accepted"});await unchanged(g,before);
+   const wrong=createAccountDeletionJob({...opts,identityBindingEnabled:true,identityBindingKey:Buffer.alloc(32,18)});
+   await assert.rejects(wrong.status(input(g)),/account-identity-attention/);await unchanged(g,before);
+   assert.equal((await realAuth.getUser(g.uid)).disabled,false);
+  }
+  console.log("AD6_2A_SDK_IDENTITY_TRIPLE_PASS");
+  await createAccountDeletionJob(opts).request(input(legacy));
+  const legacyJob=await legacy.job.get();
+  await assert.rejects(api.request(input(legacy)),/account-identity-attention/);
+  assert.equal((await legacy.binding.get()).exists,false);
+  assert.equal((await legacy.job.get()).updateTime.isEqual(legacyJob.updateTime),true);
+  assert.deepEqual(await api.status(input(foreign)),{status:"not-requested"});await absent(foreign);
+  const prior=await snapshot(registered);
+  await realAuth.updateUser(registered.uid,{emailVerified:true});
+  await assert.rejects(api.request(input(registered)),/account-identity-attention|account-deletion-unauthenticated/);
+  await unchanged(registered,prior);
+  console.log("AD6_2A_SDK_IDENTITY_MISMATCH_PASS");
+ }finally{
+  try{const batch=db.batch();for(const ref of new Map(refs.map(r=>[r.path,r])).values())batch.delete(ref);await batch.commit();
+   for(const uid of users)await realAuth.deleteUser(uid);
+  }finally{await db.terminate();await deleteApp(actual);}
+ }
+});

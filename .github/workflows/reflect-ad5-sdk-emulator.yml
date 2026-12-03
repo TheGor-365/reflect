@@ -167,7 +167,7 @@ jobs:
             ownerTreeReviewPlan) expected=1 ;;
             ownerTreeTraversal) expected=1 ;;
             accountAdminContention) expected=4 ;;
-            accountDeletionJob) expected=3 ;;
+            accountDeletionJob) expected=4 ;;
             legacyDescendantsDiscovery) expected=1 ;;
             legacyDiscoveryPipeline) expected=1 ;;
             legacyQueueRepair) expected=1 ;;
