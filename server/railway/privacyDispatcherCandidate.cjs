@@ -28,7 +28,8 @@ async function createPrivacyDispatcherCandidate({
     // is a composition failure, not permission to bypass the trusted adapter.
     const deletionRoute = createPrivacyDeletionRoute({
       db: clients.db, auth: clients.auth, appCheck: clients.appCheck,
-      deleteField: clients.deleteField, projectId, locallyEnabled: true
+      deleteField: clients.deleteField, projectId, locallyEnabled: true,
+      accountFenceEnabled: true
     });
     const dispatch = createRuntimeDispatcher({ aiRoute, deletionRoute });
     let disposed = false;

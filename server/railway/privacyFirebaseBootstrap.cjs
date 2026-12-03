@@ -23,7 +23,8 @@ function bootstrapPrivacyDeletion({ locallyEnabled = false, projectId,
       throw Error("invalid");
     const { db, auth, appCheck, deleteField } = initializeClients(credential, PROJECT);
     return createTrustedSessionDeletion({
-      db, auth, appCheck, deleteField, projectId: PROJECT, locallyEnabled: true
+      db, auth, appCheck, deleteField, projectId: PROJECT, locallyEnabled: true,
+      accountFenceEnabled: true
     });
   } catch {
     // Never expose credential JSON, SDK error messages or account identifiers.
