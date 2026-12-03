@@ -1,0 +1,137 @@
+"use strict";
+const test=require("node:test"),assert=require("node:assert/strict");
+const {randomUUID,createHash}=require("node:crypto");
+if(process.env.GCLOUD_PROJECT!=="demo-reflect-r139"||
+ process.env.FIRESTORE_EMULATOR_HOST!=="127.0.0.1:19381"||
+ process.env.REFLECT_R139_EMULATOR!=="1"||process.env.GOOGLE_APPLICATION_CREDENTIALS)
+ throw Error("unsafe emulator environment");
+const {initializeApp,deleteApp}=require("firebase-admin/app");
+const {getFirestore}=require("firebase-admin/firestore");
+const {createAccountDeletionJob,FLAG}=require("./accountDeletionJob.cjs");
+const {ROOT:MARKERS}=require("./accountRevocationFence.cjs");
+const {ROOT:JOBS,createAccountDrainCoordinator}=require("./accountDrainCoordinator.cjs");
+const {createProviderAdmission,ROOT:ADMISSIONS}=require("./providerAdmission.cjs");
+const {APP_ID}=require("./provenanceRetentionDeletionHttp.cjs");
+test("AD4 real SDK atomic intake, rollback, concurrent retry and drain",{timeout:90000},async()=>{
+ const actual=initializeApp({projectId:"demo-reflect-r139"},"ad4-"+randomUUID()),db=getFirestore(actual);
+ assert.equal(db.projectId,"demo-reflect-r139");
+ const projectId="reflect-ai-staging",app={options:{projectId}},uid="fixture-"+randomUUID(),now=Date.now();
+ const marker=db.doc(MARKERS+"/"+uid),job=db.doc(JOBS+"/"+uid),flag=db.doc(FLAG),registry=db.doc(ADMISSIONS+"/"+uid);
+ const refs=[marker,job,flag,registry];
+ let rollback=false;
+ const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),batch:()=>db.batch(),
+ runTransaction:fn=>db.runTransaction(async tx=>{
+  let intake=false;
+  const wrapped={get:r=>tx.get(r),create(r,d){if(r.path===job.path)intake=true;return tx.create(r,d);},update:(...a)=>tx.update(...a),set:(...a)=>tx.set(...a)};
+  const result=await fn(wrapped);
+  if(rollback&&intake)throw Error("synthetic-rollback");
+  return result;
+ })};
+ const auth={app,verifyIdToken:async(_,revoked)=>{assert.equal(revoked,true);return {uid,auth_time:Math.floor(now/1000),firebase:{sign_in_provider:"password"}};},getUser:async()=>({uid,disabled:false})};
+ const appCheck={app,verifyToken:async(_,opts)=>{assert.equal(opts.consume,true);return {appId:APP_ID,alreadyConsumed:false,token:{exp:Math.floor(now/1000)+60}};}};
+ const opts={db:facade,projectId,auth,appCheck,locallyEnabled:true,clock:()=>now};
+ const input=()=>{const appCheckToken="fixture-"+randomUUID();refs.push(db.doc("_reflectAiPrivate/reflect-8fdc8/appCheckReplayTokens/"+createHash("sha256").update(appCheckToken).digest("hex")));return {body:{confirmed:true},idToken:"i".repeat(30),appCheckToken};};
+ try{
+  const api=createAccountDeletionJob(opts),admission=createProviderAdmission(opts),drain=createAccountDrainCoordinator(opts);
+  await flag.set({enabled:false});
+  await assert.rejects(api.request(input()),/account-deletion-unavailable/);
+  assert.equal((await marker.get()).exists,false);assert.equal((await job.get()).exists,false);
+  await flag.set({enabled:true});
+  rollback=true;
+  await assert.rejects(api.request(input()),/synthetic-rollback/);
+  assert.equal((await marker.get()).exists,false);assert.equal((await job.get()).exists,false);
+  rollback=false;
+  const ticket=await admission.admit(uid);
+  const a=input(),b=input();
+  assert.deepEqual(await Promise.all([api.request(a),api.request(b)]),[{status:"accepted"},{status:"accepted"}]);
+  assert.deepEqual((await marker.get()).data(),{schemaVersion:1,uid,revokedAtMs:now});
+  assert.deepEqual((await job.get()).data(),{schemaVersion:1,uid,createdAtMs:now,status:"waiting-drain"});
+  await assert.rejects(api.request(a),/account-deletion-unauthenticated/);
+  await assert.rejects(admission.admit(uid),/account-revoked/);
+  assert.deepEqual(await drain.advance(uid),{status:"waiting-drain"});
+  assert.equal(await admission.release(ticket),true);
+  assert.deepEqual(await drain.advance(uid),{status:"drained"});
+  assert.deepEqual(await api.request(input()),{status:"accepted"});
+  assert.equal((await job.get()).data().status,"drained");
+  console.log("AD4_REAL_SDK_ATOMIC_INTAKE_PASS");
+ }finally{try{const batch=db.batch();for(const ref of new Map(refs.map(r=>[r.path,r])).values())batch.delete(ref);await batch.commit();}finally{await db.terminate();await deleteApp(actual);}}
+});
+
+test("AD4.6 loopback HTTP and real SDK recover accepted intake without repeating mutation",{timeout:90000},async()=>{
+ const http=require("node:http");
+ const {createAccountDeletionHttp,PATH,STATUS_PATH}=require("./accountDeletionHttp.cjs");
+ const {ORIGIN}=require("./provenanceRetentionDeletionHttp.cjs");
+ const actual=initializeApp({projectId:"demo-reflect-r139"},"ad46-"+randomUUID()),db=getFirestore(actual);
+ assert.equal(db.projectId,"demo-reflect-r139");
+ const projectId="reflect-ai-staging",app={options:{projectId}},uid="fixture-"+randomUUID(),foreign="fixture-"+randomUUID(),now=Date.now();
+ const marker=db.doc(MARKERS+"/"+uid),job=db.doc(JOBS+"/"+uid),flag=db.doc(FLAG);
+ const foreignGoal=db.doc("artifacts/reflect-8fdc8/users/"+foreign+"/goals/g1");
+ const refs=[marker,job,flag,foreignGoal];
+ const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),batch:()=>db.batch(),runTransaction:(...args)=>db.runTransaction(...args)};
+ let revoked=false;
+ const auth={app,verifyIdToken:async(token,check)=>{assert.equal(check,true);if(revoked)throw Error("auth/id-token-revoked");const owner=token==="a".repeat(30)?uid:token==="b".repeat(30)?foreign:null;if(!owner)throw Error("invalid");return {uid:owner,auth_time:Math.floor(now/1000),firebase:{sign_in_provider:"password"}};},getUser:async owner=>({uid:owner,disabled:false})};
+ const appCheck={app,verifyToken:async(_,opts)=>{assert.equal(opts.consume,true);return {appId:APP_ID,alreadyConsumed:false,token:{exp:Math.floor(now/1000)+60}};}};
+ const handler=createAccountDeletionHttp({db:facade,projectId,auth,appCheck,locallyEnabled:true,clock:()=>now});
+ // Test transport only: discard exactly one committed intake response on
+ // the loopback socket. The actual handler, Auth adapters and SDK stay unchanged.
+ let dropNext=false,dropped=null,dropDone=null;
+ const server=http.createServer((req,res)=>{
+  if(dropNext&&req.url===PATH&&req.method==="POST"){
+   dropNext=false;
+   const capture={writeHead(status,headers){this.status=status;this.headers=headers;},
+    end(raw){dropped={status:this.status,body:JSON.parse(raw),cache:this.headers["cache-control"]};res.destroy();}};
+   handler(req,capture).then(()=>dropDone.resolve(),error=>{res.destroy();dropDone.reject(error);});
+   return;
+  }
+  handler(req,res).catch(()=>{res.destroy();});
+ });
+ server.requestTimeout=10000;server.headersTimeout=10000;
+ function token(){const value="fixture-"+randomUUID();refs.push(db.doc("_reflectAiPrivate/reflect-8fdc8/appCheckReplayTokens/"+createHash("sha256").update(value).digest("hex")));return value;}
+ async function post(path,body,{appToken=token(),idToken="a".repeat(30),origin=ORIGIN}={}){
+  const response=await fetch("http://127.0.0.1:"+server.address().port+path,{method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),headers:{origin,authorization:"Bearer "+idToken,"x-firebase-appcheck":appToken,"content-type":"application/json"},body:JSON.stringify(body)});
+  return {status:response.status,body:await response.json(),cache:response.headers.get("cache-control")};
+ }
+ try{
+  await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+  await flag.set({enabled:true});await foreignGoal.set({synthetic:true});
+  assert.deepEqual((await post(STATUS_PATH,{})).body,{status:"not-requested"});
+  assert.equal((await post(PATH,{confirmed:true,uid:foreign})).status,400);
+  assert.equal((await post(PATH,{confirmed:true},{origin:"https://foreign.invalid"})).status,403);
+  const firstToken=token();
+  const completion=new Promise((resolve,reject)=>{dropDone={resolve,reject};});
+  dropNext=true;
+  // Fetch sees a transport failure, not a 202. The capture proves the
+  // server reached its accepted response after the SDK transaction committed.
+  await Promise.all([assert.rejects(post(PATH,{confirmed:true},{appToken:firstToken}),TypeError),completion]);
+  assert.equal(dropNext,false);
+  assert.deepEqual(dropped,{status:202,body:{status:"accepted"},cache:"no-store, private"});
+  const beforeJob=await job.get(),beforeMarker=await marker.get();
+  assert.equal(beforeJob.exists,true);assert.equal(beforeMarker.exists,true);
+  const before=beforeJob.data();
+  assert.equal(before.status,"waiting-drain");
+  assert.equal(before.uid,uid);
+  assert.deepEqual(beforeMarker.data(),{schemaVersion:1,uid,revokedAtMs:now});
+  assert.equal((await post(STATUS_PATH,{},{appToken:firstToken})).status,401);
+  assert.deepEqual((await post(STATUS_PATH,{})).body,{status:"accepted"});
+  assert.equal((await post(PATH,{confirmed:true})).status,202);
+  const afterJob=await job.get(),afterMarker=await marker.get();
+  assert.deepEqual(afterJob.data(),before);
+  assert.deepEqual(afterMarker.data(),beforeMarker.data());
+  assert.equal(afterJob.updateTime.isEqual(beforeJob.updateTime),true);
+  assert.equal(afterMarker.updateTime.isEqual(beforeMarker.updateTime),true);
+  console.log("B1_LOST_RESPONSE_REAL_SDK_RECOVERY_PASS");
+  assert.deepEqual((await post(STATUS_PATH,{},{idToken:"b".repeat(30)})).body,{status:"not-requested"});
+  await flag.set({enabled:false});
+  assert.equal((await post(PATH,{confirmed:true})).status,503);
+  assert.deepEqual((await post(STATUS_PATH,{})).body,{status:"accepted"});
+  revoked=true;
+  assert.equal((await post(STATUS_PATH,{})).status,401);
+  assert.deepEqual((await foreignGoal.get()).data(),{synthetic:true});
+  assert.equal((await db.doc(JOBS+"/"+foreign).get()).exists,false);
+  console.log("AD4_6_LOOPBACK_HTTP_SDK_PASS");
+ }finally{
+  try{if(server.listening){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+   const batch=db.batch();for(const ref of new Map(refs.map(r=>[r.path,r])).values())batch.delete(ref);await batch.commit();}
+  finally{await db.terminate();await deleteApp(actual);}
+ }
+});
