@@ -32,6 +32,7 @@ jobs:
           - accountDiscoveryDriver
           - legacyFirestorePageAdapter
           - ownerTreeAudit
+          - ownerTreeAuditCheckpoint
           - ownerTreeDisposition
           - ownerTreePageAdapter
           - ownerTreeReviewPlan
@@ -158,6 +159,7 @@ jobs:
             accountDiscoveryDriver) expected=1 ;;
             legacyFirestorePageAdapter) expected=1 ;;
             ownerTreeAudit) expected=1 ;;
+            ownerTreeAuditCheckpoint) expected=1 ;;
             ownerTreeDisposition) expected=1 ;;
             ownerTreePageAdapter) expected=1 ;;
             ownerTreeReviewPlan) expected=1 ;;
