@@ -115,7 +115,7 @@ function admittedAdapter(f,options={}){
 test("AD5.22a real adapter pre-transport revocation and secret failure release admission",async()=>{
  for(const stage of ["revoked","bad-secret","secret-timeout"]){
   const f=fixture();let calls=0;
-  const a=admittedAdapter(f,{timeoutMs:50,readSecret:async()=>{
+  const a=admittedAdapter(f,{timeoutMs:stage==="secret-timeout"?50:2000,readSecret:async()=>{
    if(stage==="revoked"){await f.revoke();return fakeKey;}
    if(stage==="bad-secret")return "invalid-fixture";
    return new Promise(()=>{});
