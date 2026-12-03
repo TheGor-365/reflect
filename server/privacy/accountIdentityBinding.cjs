@@ -10,10 +10,10 @@ const validText=s=>typeof s==="string"&&s.length>0&&s.length<=1024;
 function createAccountIdentityBinding({key}={}){
  if(!Buffer.isBuffer(key)||key.length!==32)throw Error("unsafe-account-identity-binding");
  const secret=Buffer.from(key);
- function observe(user,{uid,provider,authTime,email}){
+ function fingerprintFor(user,{uid,provider,authTime,email},allowDisabled){
   // Narrow candidate scope: current client supports anonymous and password.
   // Never infer identity from absence of metadata or an unsupported provider.
-  if(typeof uid!=="string"||!ID.test(uid)||user?.uid!==uid||user.disabled!==false||
+  if(typeof uid!=="string"||!ID.test(uid)||user?.uid!==uid||(allowDisabled?typeof user.disabled!=="boolean":user.disabled!==false)||
    !Array.isArray(user.providerData)||user.tenantId||
    (user.multiFactor!==undefined&&(!Array.isArray(user.multiFactor?.enrolledFactors)||user.multiFactor.enrolledFactors.length!==0))||
    !timeOk(authTime)||typeof user.metadata?.creationTime!=="string")
@@ -32,6 +32,14 @@ function createAccountIdentityBinding({key}={}){
   const fingerprint=createHmac("sha256",secret).update(JSON.stringify(["reflect-account-binding-v1",uid,kind,createdAtMs,credential])).digest("hex");
   return Object.freeze({kind,createdAtMs,fingerprint});
  }
+ function observe(user,claims){return fingerprintFor(user,claims,false);}
+ // Only for internal lifecycle comparison. Does not authorize requests or
+ // treat a disabled account as active. The original intake observer is unchanged.
+ function observeCurrent(user,{uid,kind,revokedAtMs}){
+  if(!timeOk(revokedAtMs)||!["guest","password"].includes(kind))throw Error("account-identity-attention");
+  return fingerprintFor(user,{uid,provider:kind==="guest"?"anonymous":"password",
+   authTime:Math.floor(revokedAtMs/1000),email:user?.email},true);
+ }
  function record(uid,revokedAtMs,identity){
   const row={schemaVersion:1,uid,revokedAtMs,identity};
   if(!valid(row,uid,revokedAtMs))throw Error("account-identity-attention");
@@ -49,6 +57,6 @@ function createAccountIdentityBinding({key}={}){
    row.identity.kind!==identity.kind||row.identity.createdAtMs!==identity.createdAtMs||
    row.identity.fingerprint!==identity.fingerprint)throw Error("account-identity-attention");
  }
- return Object.freeze({observe,record,requireMatch});
+ return Object.freeze({observe,observeCurrent,record,requireMatch});
 }
 module.exports={createAccountIdentityBinding,ROOT};

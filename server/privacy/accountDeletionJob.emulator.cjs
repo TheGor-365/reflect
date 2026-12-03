@@ -328,3 +328,123 @@ test("AD6.2a real Auth identity binding and atomic intake triple",{timeout:90000
   }finally{await db.terminate();await deleteApp(actual);}
  }
 });
+
+test("AD6.2b real demo Auth quarantine recovery and post-Auth denial",{timeout:90000},async()=>{
+ const {createDemoAccountAuthQuarantine,ROOT:QUARANTINE,FLAG:QUARANTINE_FLAG}=require("./accountAuthQuarantine.cjs");
+ const {ROOT:BINDINGS}=require("./accountIdentityBinding.cjs");
+ const {createAccountDeletionHttp,PATH,STATUS_PATH}=require("./accountDeletionHttp.cjs");
+ const {ORIGIN}=require("./provenanceRetentionDeletionHttp.cjs");
+ const http=require("node:http");
+ assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,"127.0.0.1:19399");
+ assert.equal(process.env.GCLOUD_PROJECT,"demo-reflect-r139");
+ const actual=initializeApp({projectId:"demo-reflect-r139"},"ad62b-"+randomUUID());
+ const db=getFirestore(actual),realAuth=require("firebase-admin/auth").getAuth(actual);
+ const projectId="reflect-ai-staging",app={options:{projectId}},key=Buffer.alloc(32,19);
+ const refs=[db.doc(FLAG),db.doc(QUARANTINE_FLAG)],users=[],events=[];
+ const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),batch:()=>db.batch(),runTransaction:(...args)=>db.runTransaction(...args)};
+ const auth={app,verifyIdToken:(token,check)=>{assert.equal(check,true);return realAuth.verifyIdToken(token,true);},getUser:uid=>realAuth.getUser(uid)};
+ const appCheck={app,verifyToken:async(_,opts)=>{assert.equal(opts.consume,true);return {appId:APP_ID,alreadyConsumed:false,token:{exp:Math.floor(Date.now()/1000)+600}};}};
+ const handler=createAccountDeletionHttp({db:facade,projectId,auth,appCheck,locallyEnabled:true,allowGuest:true,identityBindingEnabled:true,identityBindingKey:key});
+ const server=http.createServer((req,res)=>{handler(req,res).catch(()=>res.destroy());});
+ server.requestTimeout=10000;server.headersTimeout=10000;
+ let loseDisable=false,loseRevoke=false;
+ // The external operation really completes in the Auth emulator; only
+ // its response to the worker is discarded. No real account is involved.
+ const workerAuth={app:actual,getUser:uid=>realAuth.getUser(uid),
+  async updateUser(uid,delta){assert.deepEqual(delta,{disabled:true});assert.ok(users.includes(uid));events.push(["disable",uid]);
+   const result=await realAuth.updateUser(uid,delta);
+   if(loseDisable){loseDisable=false;throw Error("synthetic lost disable response");}return result;},
+  async revokeRefreshTokens(uid){assert.ok(users.includes(uid));events.push(["revoke",uid]);await realAuth.revokeRefreshTokens(uid);
+   if(loseRevoke){loseRevoke=false;throw Error("synthetic lost revoke response");}}};
+ const worker=()=>createDemoAccountAuthQuarantine({db,auth:workerAuth,key,locallyEnabled:true});
+ async function identity(guest){
+  const email=guest?null:"fixture-"+randomUUID()+"@example.invalid";
+  const res=await fetch("http://127.0.0.1:19399/identitytoolkit.googleapis.com/v1/accounts:signUp?key=synthetic-only",
+   {method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),headers:{"content-type":"application/json"},
+    body:JSON.stringify({returnSecureToken:true,...(guest?{}:{email,password:"synthetic-"+randomUUID()})})});
+  assert.equal(res.ok,true);const data=await res.json();const uid=data.localId;assert.equal(typeof uid,"string");users.push(uid);
+  const claims=await realAuth.verifyIdToken(data.idToken,true);
+  assert.equal(claims.uid,uid);assert.equal(claims.firebase.sign_in_provider,guest?"anonymous":"password");
+  const marker=db.doc(MARKERS+"/"+uid),job=db.doc(JOBS+"/"+uid),binding=db.doc(BINDINGS+"/"+uid),receipt=db.doc(QUARANTINE+"/"+uid);
+  refs.push(marker,job,binding,receipt);
+  return {uid,token:data.idToken,claims,marker,job,binding,receipt};
+ }
+ async function post(path,body,g){
+  const token="fixture-"+randomUUID();
+  refs.push(db.doc("_reflectAiPrivate/reflect-8fdc8/appCheckReplayTokens/"+createHash("sha256").update(token).digest("hex")));
+  const res=await fetch("http://127.0.0.1:"+server.address().port+path,{method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),
+   headers:{origin:ORIGIN,authorization:"Bearer "+g.token,"x-firebase-appcheck":token,"content-type":"application/json"},body:JSON.stringify(body)});
+  return {status:res.status,body:await res.json(),cache:res.headers.get("cache-control")};
+ }
+ async function snapshot(g){return Promise.all([g.marker.get(),g.job.get(),g.binding.get()]);}
+ async function unchanged(g,before){
+  const after=await snapshot(g);
+  for(let i=0;i<3;i++){assert.deepEqual(after[i].data(),before[i].data());assert.equal(after[i].updateTime.isEqual(before[i].updateTime),true);}
+ }
+ const accepted={status:200,body:{status:"accepted"},cache:"no-store, private"};
+ const denied={status:401,body:{error:"unauthenticated"},cache:"no-store, private"};
+ const attention={message:"account-quarantine-attention"};
+ try{
+  assert.equal(db.projectId,"demo-reflect-r139");
+  await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+  await refs[0].set({enabled:true});await refs[1].set({enabled:true});
+  const guest=await identity(true),registered=await identity(false),foreign=await identity(true);
+  await assert.rejects(worker().advance(foreign.uid),attention);
+  assert.equal((await foreign.receipt.get()).exists,false);assert.deepEqual(events,[]);
+  for(const g of [guest,registered]){
+   assert.deepEqual(await post(PATH,{confirmed:true},g),{...accepted,status:202});
+   assert.deepEqual(await post(STATUS_PATH,{},g),accepted);
+   const before=await snapshot(g);
+   assert.deepEqual(await worker().advance(g.uid),{status:"disable-pending"});
+   assert.equal((await g.receipt.get()).data().phase,"disable-pending");
+   assert.equal((await realAuth.getUser(g.uid)).disabled,false);
+   assert.equal(events.filter(e=>e[1]===g.uid).length,0);
+   // Fault injection is deliberate for guest; registered exercises normal path.
+   if(g===guest){
+    loseDisable=true;await assert.rejects(worker().advance(g.uid),attention);
+    assert.equal((await g.receipt.get()).data().phase,"disable-pending");
+    assert.equal((await realAuth.getUser(g.uid)).disabled,true);
+   }
+   assert.deepEqual(await worker().advance(g.uid),{status:"revoke-pending"});
+   assert.equal((await realAuth.getUser(g.uid)).disabled,true);
+   assert.equal(events.filter(e=>e[0]==="disable"&&e[1]===g.uid).length,1);
+   await assert.rejects(realAuth.verifyIdToken(g.token,true),{code:"auth/user-disabled"});
+   assert.deepEqual(await post(STATUS_PATH,{},g),denied);
+   // Revoke in a later second than original auth_time. A timestamp equal
+   // to auth_time is not proof of invalidation of that older token.
+   const delay=(g.claims.auth_time+1)*1000-Date.now()+50;
+   if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
+   if(g===guest){
+    loseRevoke=true;await assert.rejects(worker().advance(g.uid),attention);
+    assert.equal((await g.receipt.get()).data().phase,"revoke-pending");
+   }
+   assert.deepEqual(await worker().advance(g.uid),{status:"auth-quarantined"});
+   const receipt=await g.receipt.get(),row=receipt.data(),current=await realAuth.getUser(g.uid);
+   assert.equal(row.phase,"quarantined");assert.equal(row.uid,g.uid);
+   assert.equal(row.fingerprint,before[2].data().identity.fingerprint);
+   assert.equal(current.disabled,true);assert.equal(row.tokensValidAfterMs,Date.parse(current.tokensValidAfterTime));
+   assert.ok(row.tokensValidAfterMs>g.claims.auth_time*1000);
+   assert.equal(events.filter(e=>e[0]==="revoke"&&e[1]===g.uid).length,g===guest?2:1);
+   assert.deepEqual(await post(STATUS_PATH,{},g),denied);
+   assert.deepEqual(await post(PATH,{confirmed:true},g),denied);
+   const count=events.length;
+   assert.deepEqual(await worker().advance(g.uid),{status:"auth-quarantined"});
+   assert.equal(events.length,count);
+   assert.equal((await g.receipt.get()).updateTime.isEqual(receipt.updateTime),true);
+   await unchanged(g,before);
+   // Quarantine never deletes the user or implies completion of data cleanup.
+   assert.equal((await realAuth.getUser(g.uid)).uid,g.uid);
+  }
+  assert.deepEqual(await post(STATUS_PATH,{},foreign),{status:200,body:{status:"not-requested"},cache:"no-store, private"});
+  assert.equal((await realAuth.getUser(foreign.uid)).disabled,false);
+  for(const ref of [foreign.marker,foreign.job,foreign.binding,foreign.receipt])assert.equal((await ref.get()).exists,false);
+  console.log("AD6_2B_SDK_QUARANTINE_RECEIPT_PASS");
+  console.log("AD6_2B_SDK_AMBIGUOUS_AUTH_RECOVERY_PASS");
+  console.log("AD6_2B_SDK_POST_AUTH_DENIAL_PASS");
+ }finally{
+  try{if(server.listening){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+   const batch=db.batch();for(const ref of new Map(refs.map(r=>[r.path,r])).values())batch.delete(ref);await batch.commit();
+   for(const uid of users)await realAuth.deleteUser(uid);
+  }finally{await db.terminate();await deleteApp(actual);}
+ }
+});

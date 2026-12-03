@@ -116,6 +116,16 @@ jobs:
           npm ci --ignore-scripts --no-audit --no-fund
           node -e 'require("firebase/app");require("firebase/auth");require("firebase/firestore");console.log("CLIENT_SDK_READY")'
 
+      - name: Account quarantine targeted unit and intake regression
+        if: matrix.suite == 'accountDeletionJob'
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_SOURCE_SHA" ]]
+          node --test --test-concurrency=1 server/privacy/accountAuthQuarantine.test.cjs server/privacy/accountDeletionJob.test.cjs
+
       - name: Verify runtime and execute fresh demo SDK suite
         shell: bash
         env:
@@ -167,7 +177,7 @@ jobs:
             ownerTreeReviewPlan) expected=1 ;;
             ownerTreeTraversal) expected=1 ;;
             accountAdminContention) expected=4 ;;
-            accountDeletionJob) expected=4 ;;
+            accountDeletionJob) expected=5 ;;
             legacyDescendantsDiscovery) expected=1 ;;
             legacyDiscoveryPipeline) expected=1 ;;
             legacyQueueRepair) expected=1 ;;
