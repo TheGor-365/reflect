@@ -193,6 +193,10 @@ test("AD5.20a restart recovers from row-version mismatch without accepting stale
 });
 test("AD5.20a checkpoint restart rollback and concurrent CAS",async()=>{
  const f=fixture(3);await f.make().runOnce(f.ticket);
+ const initial=structuredClone(f.rows);
+ assert.equal((await f.make().restart(f.ticket,checkpointVersion(f))).status,"checkpoint-current");
+ assert.deepEqual(f.rows,initial);
+ await f.make().runOnce(f.ticket);
  const old=checkpointVersion(f),before=structuredClone(f.rows);
  f.rollback(true);await assert.rejects(f.make().restart(f.ticket,old),/synthetic rollback/);
  assert.deepEqual(f.rows,before);f.rollback(false);
