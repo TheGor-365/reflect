@@ -20,6 +20,8 @@ const {FLAG:SCHEDULER,SWEEP_PATH}=require("./accountAcceptanceSweepFence.cjs");
 const hash=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const id=n=>String(n).padStart(5,"0");
 const streams=["pages","tasks","identities","tokens"];
+const sourceRoots={owner:"artifacts/reflect-8fdc8/users",attempts:"_reflectAiPrivate/reflect-8fdc8/attemptOwners",
+ grants:"_reflectAiPrivate/reflect-8fdc8/contextGrants"};
 function same(a,b){
  assert.equal(a.ref.path,b.ref.path);assert.equal(a.exists,b.exists);
  if(a.exists){assert.deepEqual(a.data(),b.data());assert.ok(a.updateTime.isEqual(b.updateTime));}
@@ -87,12 +89,15 @@ test("AD5.19b real SDK version-bound semantic replay and stale rejection",{timeo
     await batch.commit();
    }
    const ticket=await lease.acquire(uid);assert.ok(ticket);
+   const sourcePaths=new Set(queue.filter(t=>t.relativePath.length%2===0)
+    .map(t=>[sourceRoots[t.root],uid,...t.relativePath].join("/")));
    let queries=0,maxRows=0,afterQuery=null,expire=false;
+   let sourceReads=0,maxSourceReads=0,committedSourceReads=0,afterSource=null;
    const tagged=new WeakSet();
    // Instrument genuine SDK transactions; no candidate write method exists.
    const facade={projectId:PROJECT,
     doc(path){
-     assert.ok([base,checkpoint.path,marker.path,job.path,admission.path,CLEANUP,SCHEDULER,SWEEP_PATH,LEASES+"/"+uid].includes(path));
+     assert.ok([base,checkpoint.path,marker.path,job.path,admission.path,CLEANUP,SCHEDULER,SWEEP_PATH,LEASES+"/"+uid].includes(path)||sourcePaths.has(path));
      return db.doc(path);
     },
     collection(path){
@@ -104,11 +109,19 @@ test("AD5.19b real SDK version-bound semantic replay and stale rejection",{timeo
      }};
     },
     async runTransaction(fn){
-     let queried=false;
+     let queried=false,sourceCount=0;
      const result=await db.runTransaction(async tx=>{
       let count=0;
+      sourceCount=0;
       return fn({async get(ref){
        const s=await tx.get(ref);
+       if(sourcePaths.has(ref.path)){
+        assert.ok(++sourceCount<=BATCH);
+        sourceReads++;maxSourceReads=Math.max(maxSourceReads,sourceCount);
+        if(expire)now+=1000;
+        return {exists:s.exists,ref:s.ref,updateTime:s.updateTime,
+         data(){throw Error("source payload read forbidden");}};
+       }
        if(tagged.has(ref)){
         assert.equal(++count,1);queries++;queried=true;
         assert.ok(s.docs.length<=25);maxRows=Math.max(maxRows,s.docs.length);
@@ -119,6 +132,8 @@ test("AD5.19b real SDK version-bound semantic replay and stale rejection",{timeo
      });
      // Deterministic mutation after committed batch, outside transaction locks.
      if(queried&&afterQuery){const hook=afterQuery;afterQuery=null;await hook();}
+     committedSourceReads+=sourceCount;
+     if(sourceCount&&afterSource)await afterSource(committedSourceReads);
      return result;
     }};
    const make=()=>createOwnerTreeBoundReplay({...opts,db:facade});
@@ -128,7 +143,9 @@ test("AD5.19b real SDK version-bound semantic replay and stale rejection",{timeo
     throw Error("census not complete");
    }
    return {uid,base,state,checkpoint,admission,source,entries,ticket,make,census,
-    queries:()=>queries,maxRows:()=>maxRows,hook:v=>{afterQuery=v;},expire:v=>{expire=v;}};
+    queries:()=>queries,maxRows:()=>maxRows,hook:v=>{afterQuery=v;},expire:v=>{expire=v;},
+    sourceReads:()=>sourceReads,committedSourceReads:()=>committedSourceReads,
+    maxSourceReads:()=>maxSourceReads,sourcePaths,sourceHook:v=>{afterSource=v;}};
   }
 
   const f=await fixture(250);
@@ -155,6 +172,35 @@ test("AD5.19b real SDK version-bound semantic replay and stale rejection",{timeo
   console.log("AD5_19B_REAL_BOUND_REPLAY_PASS rows=780 batches=34 maxBatch=25");
   console.log("AD5_19B_REAL_READ_ONLY_RESTART_PASS");
 
+  // AD5.21b: exact large synthetic metadata fixture, actual source snapshots.
+  assert.equal(f.sourceReads(),0);
+  const root=db.doc(sourceRoots.owner+"/"+f.uid);
+  const goal=i=>db.doc(root.path+"/goals/g"+i);
+  const batch=db.batch();
+  batch.create(root,{synthetic:true});
+  for(let i=1;i<125;i++)batch.create(goal(i),{synthetic:true});
+  await batch.commit();
+  const sourceRefs=[...f.sourcePaths].map(p=>db.doc(p));
+  async function inspectSources(){
+   const result=[];
+   for(let i=0;i<sourceRefs.length;i+=100)result.push(...await db.getAll(...sourceRefs.slice(i,i+100)));
+   return result;
+  }
+  const sourceBefore=await inspectSources(),metaBefore=await inspect();
+  const observed=await f.make().observeSources(f.ticket);
+  for(const [k,v] of Object.entries({status:"version-bound-source-observations-matched",
+   documentCount:253,present:126,absent:127,sourceBatches:22,sourceObservationsMatched:true,
+   metadataVersionMatch:true,semanticReplayVerified:true,pointInTimeVerified:false,deletionAuthorized:false}))
+   assert.equal(observed[k],v,k);
+  assert.deepEqual(observed.sourceDispositions["delete-candidate"],{present:125,absent:125});
+  assert.deepEqual(observed.sourceDispositions["root-review"],{present:1,absent:2});
+  assert.equal(f.committedSourceReads(),506);assert.equal(f.maxSourceReads(),25);
+  assert.ok(!JSON.stringify(observed).includes(f.uid));
+  const sourceAfter=await inspectSources();sourceBefore.forEach((v,i)=>same(v,sourceAfter[i]));
+  console.log("AD5_21B_REAL_LARGE_SOURCE_OBSERVATIONS_PASS docs=253 present=126 absent=127 reads=506 batches=22");
+  const metaAfter=await inspect();metaBefore.forEach((v,i)=>same(v,metaAfter[i]));
+  console.log("AD5_21B_REAL_READ_ONLY_PRESERVATION_PASS");
+
   // Valid metadata restored after a change still carries a different version.
   const task=db.doc(f.base+"/tasks/"+id(0)),old=await task.get();
   await task.set({...old.data(),temporary:true});await task.set(old.data());
@@ -162,6 +208,10 @@ test("AD5.19b real SDK version-bound semantic replay and stale rejection",{timeo
   await assert.rejects(f.make().verify(f.ticket),/owner-bound-replay-stale/);
   same(before.at(-1),await f.checkpoint.get());
   console.log("AD5_19B_REAL_VERSION_DIGEST_MISMATCH_PASS");
+  const sourceReadBaseline=f.sourceReads();
+  await assert.rejects(f.make().observeSources(f.ticket),/owner-bound-replay-stale/);
+  assert.equal(f.sourceReads(),sourceReadBaseline);
+  console.log("AD5_21B_REAL_STALE_METADATA_NO_SOURCE_READ_PASS");
 
   const bad=await fixture(3);
   const page=db.doc(bad.base+"/pages/"+id(1));
@@ -169,6 +219,44 @@ test("AD5.19b real SDK version-bound semantic replay and stale rejection",{timeo
   await bad.census();
   await assert.rejects(bad.make().verify(bad.ticket),/invalid-owner-tree-stream-audit/);
   console.log("AD5_19B_REAL_CORRUPT_SEMANTICS_DENIED");
+  await assert.rejects(bad.make().observeSources(bad.ticket),/invalid-owner-tree-stream-audit/);
+  assert.equal(bad.sourceReads(),0);
+
+  const changing=await fixture(3);await changing.census();
+  const existing=changing.source,missing=db.doc(sourceRoots.owner+"/"+changing.uid+"/goals/g1");
+  for(const mutate of [
+   ()=>missing.create({synthetic:true}),
+   ()=>missing.delete(),
+   async()=>{const old=await existing.get();await existing.update({temporary:true});await existing.set(old.data());
+    assert.ok(!old.updateTime.isEqual((await existing.get()).updateTime));}
+  ]){
+   const boundary=changing.committedSourceReads()+changing.sourcePaths.size;
+   changing.sourceHook(async n=>{if(n===boundary){changing.sourceHook(null);await mutate();}});
+   await assert.rejects(changing.make().observeSources(changing.ticket),/owner-source-observations-stale/);
+   changing.sourceHook(null);
+  }
+  console.log("AD5_21B_REAL_SOURCE_PRESENCE_VERSION_MISMATCH_PASS");
+
+  const sourceFence=await fixture(3);await sourceFence.census();
+  const fenceSaved=await sourceFence.checkpoint.get();
+  for(const [mutate,restore,error] of [
+   [()=>cleanup.set({enabled:false}),()=>cleanup.set({enabled:true}),/cleanup-unavailable/],
+   [()=>sourceFence.admission.set({schemaVersion:1,active:[{id:"pending",admittedAtMs:1000}]}),
+    ()=>sourceFence.admission.set({schemaVersion:1,active:[]}),/provider-drain-pending/],
+   [()=>scheduler.set({enabled:false}),()=>scheduler.set({enabled:true}),/stale-acceptance-sweep/]
+  ]){
+   sourceFence.sourceHook(async()=>{sourceFence.sourceHook(null);await mutate();});
+   await assert.rejects(sourceFence.make().observeSources(sourceFence.ticket),error);
+   await restore();same(fenceSaved,await sourceFence.checkpoint.get());
+  }
+  sourceFence.sourceHook(async()=>{
+   sourceFence.sourceHook(null);
+   const old=(await sourceFence.checkpoint.get()).data();
+   await sourceFence.checkpoint.update({temporary:true});
+   await sourceFence.checkpoint.set(old);
+  });
+  await assert.rejects(sourceFence.make().observeSources(sourceFence.ticket),/owner-bound-replay-stale/);
+  console.log("AD5_21B_REAL_SOURCE_PHASE_FENCES_PASS");
 
   const stale=await fixture(30);await stale.census();
   for(const ref of [stale.checkpoint,stale.state]){
@@ -198,6 +286,7 @@ test("AD5.19b real SDK version-bound semantic replay and stale rejection",{timeo
   const foreignAfter=await db.getAll(foreign,shared);
   foreignBefore.forEach((s,i)=>same(s,foreignAfter[i]));
   console.log("AD5_19B_REAL_FOREIGN_SHARED_PRESERVED");
+  console.log("AD5_21B_REAL_SOURCE_OBSERVATIONS_SDK_PASS");
   console.log("AD5_19B_REAL_SDK_BOUND_REPLAY_PASS");
  }finally{try{await db.terminate();}finally{await deleteApp(app);}}
 });

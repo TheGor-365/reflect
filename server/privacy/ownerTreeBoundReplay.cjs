@@ -9,6 +9,12 @@ const {ROOT:TRAVERSAL}=require("./ownerTreeTraversal.cjs");
 const {ROOT:CHECKPOINTS,BATCH}=require("./ownerTreeAuditCheckpoint.cjs");
 const {createOwnerTreeAuditReplay}=require("./ownerTreeAuditReplay.cjs");
 const {createAccountCleanupLease}=require("./accountCleanupLease.cjs");
+const {classifyOwnerDocument,DISPOSITIONS}=require("./ownerTreeDisposition.cjs");
+const SOURCE_ROOTS=Object.freeze({
+ owner:"artifacts/reflect-8fdc8/users",
+ attempts:"_reflectAiPrivate/reflect-8fdc8/attemptOwners",
+ grants:"_reflectAiPrivate/reflect-8fdc8/contextGrants"
+});
 const PROJECT="demo-reflect-r139";
 const STREAMS=Object.freeze(["pages","tasks","identities","tokens"]);
 const exact=(v,keys)=>v!==null&&typeof v==="object"&&
@@ -51,7 +57,7 @@ function createOwnerTreeBoundReplay({
   projectId:"reflect-ai-staging",locallyEnabled:true,clock,leaseMs,sweepClaim
  });
 
- async function verify(input){
+ async function run(input,observeSources){
   demo();
   if(!validId(input?.uid)||!validId(input?.id))invalid();
   const ticket=Object.freeze({uid:input.uid,id:input.id});
@@ -92,6 +98,7 @@ function createOwnerTreeBoundReplay({
   const replay=createOwnerTreeAuditReplay({uid:ticket.uid,state:pinned.state});
   let digest=hash(["owner-audit-version-census-v1",pinned.anchor]);
   let batches=0;
+  const documents=[];
   for(let i=0;i<STREAMS.length;i++){
    const kind=STREAMS[i],path=base+"/"+kind,expected=pinned.counts[i];
    let cursor=null,count=0;
@@ -121,7 +128,16 @@ function createOwnerTreeBoundReplay({
      if(++count>expected)stale();
      digest=hash([digest,kind,row.id,row.version]);
      if(i===0)replay.acceptPage(row.id,row.data);
-     else replay.acceptMetadata(kind,row.id,row.data);
+     else{
+      replay.acceptMetadata(kind,row.id,row.data);
+      // Only exact independently reconstructed task rows may contribute.
+      // No source read until ALL metadata has passed digest and semantic checks.
+      if(observeSources&&kind==="tasks"&&row.data.relativePath.length%2===0){
+       const {root,relativePath}=row.data;
+       const disposition=classifyOwnerDocument({root,relativePath});
+       documents.push({root,relativePath:[...relativePath],disposition});
+      }
+     }
      cursor=row.id;
     }
     if(rows.length<BATCH){exhausted=true;break;}
@@ -135,11 +151,64 @@ function createOwnerTreeBoundReplay({
    semantic.pageCount!==pinned.counts[0]||
    semantic.tokenCount!==pinned.counts[3])invalid();
   await guardedRead(pinned,async()=>true);
+  if(observeSources){
+   if(documents.length!==semantic.documentCount)invalid();
+   const inventory=Object.fromEntries(DISPOSITIONS.map(k=>[k,0]));
+   for(const doc of documents)inventory[doc.disposition]++;
+   if(!equal(inventory,semantic.dispositions))invalid();
+
+   // Two independent historical scans. No per-document evidence stored or
+   // returned; no source payload access. A later mutation or transient
+   // insert/delete may escape detection. Not an atomic snapshot.
+   async function scan(){
+    let sourceDigest=hash(["owner-source-observations-v1",pinned.anchor,
+     pinned.digest,pinned.checkpointVersion]);
+    const counts=Object.fromEntries(DISPOSITIONS.map(k=>[k,{present:0,absent:0}]));
+    let sourceBatches=0;
+    for(let offset=0;offset<documents.length;offset+=BATCH){
+     const batch=documents.slice(offset,offset+BATCH);
+     const observations=await guardedRead(pinned,async tx=>{
+      const values=[];
+      for(const doc of batch){
+       const path=[SOURCE_ROOTS[doc.root],ticket.uid,...doc.relativePath].join("/");
+       const s=await tx.get(db.doc(path));
+       if(typeof s?.exists!=="boolean"||s.ref?.path!==path)invalid();
+       values.push({exists:s.exists,version:s.exists?version(s):null});
+      }
+      return values;
+     });
+     sourceBatches++;
+     // Retryable callbacks must not mutate the rolling accumulator.
+     for(let j=0;j<batch.length;j++){
+      const doc=batch[j],v=observations[j];
+      counts[doc.disposition][v.exists?"present":"absent"]++;
+      sourceDigest=hash([sourceDigest,doc.root,doc.relativePath,doc.disposition,v.exists,v.version]);
+     }
+    }
+    return {sourceDigest,counts,sourceBatches};
+   }
+   const first=await scan(),second=await scan();
+   if(!equal(first,second))throw Error("owner-source-observations-stale");
+   await guardedRead(pinned,async()=>true);
+   const counts=Object.freeze(Object.fromEntries(DISPOSITIONS.map(k=>[k,Object.freeze({...second.counts[k]})])));
+   const present=Object.values(counts).reduce((n,v)=>n+v.present,0);
+   const absent=Object.values(counts).reduce((n,v)=>n+v.absent,0);
+   if(present+absent!==documents.length)invalid();
+   return Object.freeze({...semantic,status:"version-bound-source-observations-matched",
+    metadataVersionMatch:true,semanticReplayVerified:true,
+    sourceObservationsMatched:true,present,absent,sourceDispositions:counts,
+    batches,rowsObserved:pinned.counts.reduce((a,b)=>a+b,0),
+    sourceBatches:first.sourceBatches+second.sourceBatches,
+    pointInTimeVerified:false,deletionAuthorized:false});
+  }
   return Object.freeze({...semantic,status:"version-bound-metadata-replayed",
    metadataVersionMatch:true,semanticReplayVerified:true,batches,
    rowsObserved:pinned.counts.reduce((a,b)=>a+b,0),
    pointInTimeVerified:false,deletionAuthorized:false});
  }
- return Object.freeze({verify});
+ return Object.freeze({
+  verify(input){return run(input,false);},
+  observeSources(input){return run(input,true);}
+ });
 }
 module.exports={createOwnerTreeBoundReplay};

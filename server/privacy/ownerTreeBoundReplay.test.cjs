@@ -14,9 +14,14 @@ const env={GCLOUD_PROJECT:project,FIRESTORE_EMULATOR_HOST:"127.0.0.1:19381",REFL
 const hash=v=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const id=n=>String(n).padStart(5,"0");
 const clone=structuredClone;
+const roots={owner:"artifacts/reflect-8fdc8/users",attempts:"_reflectAiPrivate/reflect-8fdc8/attemptOwners",
+ grants:"_reflectAiPrivate/reflect-8fdc8/contextGrants"};
+const goal=i=>roots.owner+"/"+uid+"/goals/g"+i;
 function fixture(width=30){
  const rows=new Map(),queue=[];
  let serial=0,now=10000,queryCount=0,maxRows=0,hook=null,retry=false;
+ let sourceReads=0,maxSourceReads=0,sourceHook=null,corruptSnapshot=null;
+ const sourcePaths=new Set();
  function put(path,data){rows.set(path,{data:clone(data),updateTime:{seconds:100,nanoseconds:++serial}});}
  put(CLEANUP,{enabled:true});
  put(MARKERS+"/"+uid,{schemaVersion:1,uid,revokedAtMs:1000});
@@ -51,6 +56,8 @@ function fixture(width=30){
   put(base+"/tasks/"+id(head),task);
  }
  put(base,{schemaVersion:1,uid,revision,head:queue.length,tail:queue.length,status:"traversal-exhausted"});
+ for(const task of queue)if(task.relativePath.length%2===0)
+  sourcePaths.add([roots[task.root],uid,...task.relativePath].join("/"));
  function snap(path){
   const row=rows.get(path);
   return {id:path.split("/").at(-1),exists:!!row,ref:{path},updateTime:row&&clone(row.updateTime),
@@ -59,7 +66,7 @@ function fixture(width=30){
  const db={projectId:project,
   doc(path){
    assert.ok(path===base||path===target||path===CLEANUP||
-    [MARKERS,JOBS,ADMISSIONS,LEASES].some(root=>path===root+"/"+uid));
+    [MARKERS,JOBS,ADMISSIONS,LEASES].some(root=>path===root+"/"+uid)||sourcePaths.has(path));
    return {path};
   },
   collection(path){
@@ -69,11 +76,19 @@ function fixture(width=30){
   },
   async runTransaction(fn){
    async function attempt(){
-    let write=null,queries=0;
+    let write=null,queries=0,sourceBatch=0;
     const result=await fn({
      async get(ref){
       assert.equal(write,null);
-      if(!ref.query)return snap(ref.path);
+      if(!ref.query){
+       const s=snap(ref.path);
+       if(!sourcePaths.has(ref.path))return s;
+       assert.ok(++sourceBatch<=BATCH);
+       sourceReads++;maxSourceReads=Math.max(maxSourceReads,sourceBatch);
+       s.data=()=>{throw Error("source payload read forbidden");};
+       if(sourceHook)await sourceHook(ref.path,sourceReads);
+       return corruptSnapshot?corruptSnapshot(s):s;
+      }
       assert.equal(++queries,1);assert.equal(ref.n,BATCH);
       queryCount++;
       const prefix=ref.path+"/";
@@ -102,7 +117,9 @@ function fixture(width=30){
   throw Error("census not complete");
  }
  return {rows,put,ticket,make,census,db,maxRows:()=>maxRows,queries:()=>queryCount,
-  hook:v=>{hook=v;},retry:v=>{retry=v;},time:v=>{now=v;}};
+  hook:v=>{hook=v;},retry:v=>{retry=v;},time:v=>{now=v;},
+  sourceReads:()=>sourceReads,maxSourceReads:()=>maxSourceReads,sourceCount:sourcePaths.size,
+  sourceHook:v=>{sourceHook=v;},corruptSnapshot:v=>{corruptSnapshot=v;}};
 }
 test("AD5.19a default off and demo guards",()=>{
  const f=fixture();
@@ -175,4 +192,57 @@ test("AD5.19a lease, flag and drain loss during batch deny result",async()=>{
   await assert.rejects(f.make().verify(f.ticket),/cleanup-lease-lost|cleanup-unavailable|provider-drain-pending/);
   assert.deepEqual(f.rows.get(target),saved);
  }
+});
+
+test("AD5.21a large inventory source observations bounded, classified and read-only",async()=>{
+ const f=fixture(250);await f.census();
+ for(let i=0;i<125;i++)f.put(goal(i),{private:"fixture-only"});
+ f.put(roots.owner+"/"+uid,{private:"fixture-only"});
+ const before=clone(f.rows);
+ await f.make().verify(f.ticket);assert.equal(f.sourceReads(),0);
+ const result=await f.make().observeSources(f.ticket);
+ assert.equal(result.status,"version-bound-source-observations-matched");
+ assert.equal(result.documentCount,253);assert.equal(result.present,126);assert.equal(result.absent,127);
+ assert.deepEqual(result.sourceDispositions["delete-candidate"],{present:125,absent:125});
+ assert.deepEqual(result.sourceDispositions["root-review"],{present:1,absent:2});
+ assert.equal(result.sourceBatches,22);assert.equal(f.sourceReads(),506);
+ assert.equal(f.maxSourceReads(),25);assert.equal(result.sourceObservationsMatched,true);
+ assert.equal(result.pointInTimeVerified,false);assert.equal(result.deletionAuthorized,false);
+ assert.ok(Object.isFrozen(result.sourceDispositions["delete-candidate"]));
+ assert.ok(!JSON.stringify(result).includes(uid));assert.ok(!JSON.stringify(result).includes("fixture-only"));
+ assert.deepEqual(f.rows,before);
+});
+test("AD5.21a no source reads before metadata version and semantic acceptance",async()=>{
+ for(const change of [f=>f.put(base+"/pages/"+id(1),{opaque:true}),f=>f.put(base+"/tasks/"+id(0),f.rows.get(base+"/tasks/"+id(0)).data)]){
+  const f=fixture();await f.census();change(f);
+  await assert.rejects(f.make().observeSources(f.ticket),/owner-bound-replay-stale|invalid-owner-tree-stream-audit/);
+  assert.equal(f.sourceReads(),0);
+ }
+});
+test("AD5.21a source presence and same-content version changes between passes denied",async()=>{
+ for(const change of [f=>f.put(goal(0),{private:true}),f=>f.rows.delete(goal(0)),f=>f.put(goal(0),{private:true})].map((fn,i)=>({fn,i}))){
+  const f=fixture();if(change.i!==0)f.put(goal(0),{private:true});await f.census();
+  f.sourceHook((_path,n)=>{if(n===f.sourceCount)change.fn(f);});
+  await assert.rejects(f.make().observeSources(f.ticket),/owner-source-observations-stale/);
+ }
+});
+test("AD5.21a wrong source snapshot path or invalid version denied",async()=>{
+ for(const corrupt of [s=>({...s,ref:{path:"foreign/path"}}),s=>({...s,exists:true,updateTime:{seconds:1,nanoseconds:-1}})]){
+  const f=fixture();await f.census();f.corruptSnapshot(corrupt);
+  await assert.rejects(f.make().observeSources(f.ticket),/invalid-owner-bound-replay/);
+ }
+});
+test("AD5.21a pinned checkpoint and security fences remain enforced on source batches",async()=>{
+ for(const lose of [f=>f.put(target,f.rows.get(target).data),f=>f.time(11000),f=>f.put(CLEANUP,{enabled:false}),
+  f=>f.put(ADMISSIONS+"/"+uid,{schemaVersion:1,active:[{id:"pending",admittedAtMs:1000}]})]){
+  const f=fixture();await f.census();let once=false;
+  f.sourceHook(()=>{if(!once){once=true;lose(f);}});
+  await assert.rejects(f.make().observeSources(f.ticket),/owner-bound-replay-stale|cleanup-lease-lost|cleanup-unavailable|provider-drain-pending/);
+ }
+});
+test("AD5.21a retried transaction does not duplicate source observations",async()=>{
+ const f=fixture();await f.census();f.put(goal(0),{private:true});
+ const before=clone(f.rows),expected=await f.make().observeSources(f.ticket);
+ f.retry(true);assert.deepEqual(await f.make().observeSources(f.ticket),expected);
+ assert.deepEqual(f.rows,before);
 });
