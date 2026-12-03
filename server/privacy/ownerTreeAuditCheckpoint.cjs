@@ -5,7 +5,7 @@
 // Matching observations are historical evidence, NOT a consistent snapshot.
 const {createHash}=require("node:crypto");
 const {isDeepStrictEqual:equal}=require("node:util");
-const {ROOT:TRAVERSAL}=require("./ownerTreeTraversal.cjs");
+const {ROOT:TRAVERSAL,MAX_TASKS,MAX_PAGES}=require("./ownerTreeTraversal.cjs");
 const {createOwnerTreeAuditReplay}=require("./ownerTreeAuditReplay.cjs");
 const {createAccountCleanupLease}=require("./accountCleanupLease.cjs");
 const PROJECT="demo-reflect-r139";
@@ -163,6 +163,51 @@ function createOwnerTreeAuditCheckpoint({
    return summary(next,status);
   });
  }
- return Object.freeze({runOnce});
+ // Explicit internal recovery only. CAS pins the exact observed checkpoint
+ // version, so a stale retry cannot reset a newer generation. No automatic
+ // reset on failure, no source writes, no claim that discarded evidence was valid.
+ async function restart(input,expectedVersion){
+  demo();
+  if(!idOk(input?.uid)||!idOk(input?.id)||
+   !Array.isArray(expectedVersion)||expectedVersion.length!==2||
+   !Number.isSafeInteger(expectedVersion[0])||expectedVersion[0]<0||
+   !Number.isInteger(expectedVersion[1])||expectedVersion[1]<0||expectedVersion[1]>=1000000000)invalid();
+  const expected=[...expectedVersion],ticket=Object.freeze({uid:input.uid,id:input.id});
+  const base=TRAVERSAL+"/"+ticket.uid,targetPath=ROOT+"/"+ticket.uid,target=db.doc(targetPath);
+  return db.runTransaction(async tx=>{
+   demo();await lease.requireCurrent(tx,ticket);
+   const stateSnap=await tx.get(db.doc(base));snapshot(stateSnap,base);
+   if(!stateSnap.exists)throw Error("owner-tree-audit-not-ready");
+   const state=stateSnap.data();
+   createOwnerTreeAuditReplay({uid:ticket.uid,state});
+   const anchor=hash([ticket.uid,state.schemaVersion,state.revision,state.head,state.tail,state.status,version(stateSnap)]);
+   const stored=await tx.get(target);snapshot(stored,targetPath);
+   if(!stored.exists)throw Error("owner-audit-checkpoint-not-ready");
+   if(!equal(version(stored),expected))throw Error("owner-audit-checkpoint-version-conflict");
+   const p=stored.data();
+   // Validate the old progress envelope even when its original state version
+   // is no longer available. It is discarded, never treated as verified.
+   const globalCounts=counts=>Array.isArray(counts)&&counts.length===4&&Array.from(counts).every((n,i)=>
+    Number.isSafeInteger(n)&&n>=0&&n<=[MAX_PAGES,MAX_TASKS,MAX_TASKS,MAX_PAGES][i]);
+   if(!exact(p,["schemaVersion","uid","anchor","pass","stream","cursor","counts","digest","first"])||
+    p.schemaVersion!==1||p.uid!==ticket.uid||!hex(p.anchor)||!hex(p.digest)||
+    ![1,2].includes(p.pass)||!Number.isInteger(p.stream)||p.stream<0||p.stream>4||
+    !globalCounts(p.counts)||
+    (p.pass===1?(p.first!==null||p.stream===4):
+      (!exact(p.first,["digest","counts"])||!hex(p.first.digest)||!globalCounts(p.first.counts)))||
+    (p.stream===4?(p.cursor!==null||p.pass!==2||p.digest!==p.first.digest||!equal(p.counts,p.first.counts)):
+      (p.cursor!==null&&!rowId(STREAMS[p.stream],p.cursor))))invalid();
+   if(p.anchor===anchor)check(p,ticket.uid,state,anchor);
+   const initial={schemaVersion:1,uid:ticket.uid,anchor,pass:1,stream:0,
+    cursor:null,counts:[0,0,0,0],digest:hash(["owner-audit-version-census-v1",anchor]),first:null};
+   await lease.requireCurrent(tx,ticket);demo();
+   // Firestore can treat an identical set as a no-op; never report a new
+   // generation or rely on updateTime advancement for identical content.
+   if(equal(p,initial))return summary(initial,"checkpoint-current");
+   tx.set(target,initial);
+   return summary(initial,"checkpoint-restarted");
+  });
+ }
+ return Object.freeze({runOnce,restart});
 }
 module.exports={createOwnerTreeAuditCheckpoint,ROOT,BATCH};

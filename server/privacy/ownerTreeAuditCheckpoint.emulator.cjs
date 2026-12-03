@@ -221,6 +221,53 @@ test("AD5.18b real SDK bounded version census, restart, fences and stale evidenc
   same(saved,await stale.checkpoint.get());
   console.log("AD5_18B_REAL_VERSION_MISMATCH_PASS");
 
+  // AD5.20b: recover a stale census without dropping source metadata.
+  const staleMeta=await db.getAll(...stale.entries.map(e=>e[0]));
+  const oldVersion=version(saved);
+  stale.rollback(true);
+  await assert.rejects(stale.make().restart(stale.ticket,oldVersion),/real-checkpoint-rollback/);
+  same(saved,await stale.checkpoint.get());
+  stale.rollback(false);
+  const qBefore=stale.queries();
+  const restarts=await Promise.allSettled([
+   stale.make().restart(stale.ticket,oldVersion),
+   stale.make().restart(stale.ticket,oldVersion)
+  ]);
+  assert.equal(restarts.filter(x=>x.status==="fulfilled").length,1);
+  assert.equal(restarts.find(x=>x.status==="fulfilled").value.status,"checkpoint-restarted");
+  assert.match(restarts.find(x=>x.status==="rejected").reason.message,/owner-audit-checkpoint-version-conflict/);
+  assert.equal(stale.queries(),qBefore);
+  const initial=await stale.checkpoint.get();
+  assert.equal(initial.data().pass,1);
+  assert.deepEqual(initial.data().counts,[0,0,0,0]);
+  assert.equal(initial.data().first,null);
+  assert.equal((await stale.make().restart(stale.ticket,version(initial))).status,"checkpoint-current");
+  same(initial,await stale.checkpoint.get());
+  console.log("AD5_20B_CHECKPOINT_REAL_CAS_ROLLBACK_NOOP_PASS");
+
+  assert.equal((await until(stale,stale.ticket,"historical-scans-matched")).rowsObserved,75);
+  const recensus=await stale.checkpoint.get();
+  assert.equal(recensus.data().digest,(await independentDigest(stale)).digest);
+  const staleMetaAfter=await db.getAll(...stale.entries.map(e=>e[0]));
+  staleMeta.forEach((s,i)=>same(s,staleMetaAfter[i]));
+  await assert.rejects(stale.make().restart(stale.ticket,oldVersion),/version-conflict/);
+  await cleanup.set({enabled:false});
+  await assert.rejects(stale.make().restart(stale.ticket,version(recensus)),/cleanup-unavailable/);
+  await cleanup.set({enabled:true});
+  same(recensus,await stale.checkpoint.get());
+  console.log("AD5_20B_CHECKPOINT_REAL_RECENSUS_FENCE_PASS");
+
+  const originalState=(await stale.state.get()).data();
+  await stale.state.update({temporary:true});
+  await stale.state.set(originalState);
+  await assert.rejects(stale.make().runOnce(stale.ticket),/owner-audit-checkpoint-stale/);
+  assert.equal((await stale.make().restart(stale.ticket,version(recensus))).status,"checkpoint-restarted");
+  await until(stale,stale.ticket,"historical-scans-matched");
+  const renewed=await stale.checkpoint.get();
+  assert.equal(renewed.data().anchor,(await independentDigest(stale)).anchor);
+  assert.notEqual(renewed.data().anchor,recensus.data().anchor);
+  console.log("AD5_20B_CHECKPOINT_REAL_ANCHOR_RECOVERY_PASS");
+
   const bad=await fixture(3,0);
   await bad.make().runOnce(bad.ticket);
   saved=await bad.checkpoint.get();

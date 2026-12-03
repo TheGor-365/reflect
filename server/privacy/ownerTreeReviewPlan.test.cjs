@@ -66,7 +66,7 @@ const hash=value=>createHash("sha256")
 
 const indexId=n=>String(n).padStart(5,"0");
 
-function fixture(){
+function fixture({allowReplacement=false}={}){
 
  let now=10000;
  let serial=0;
@@ -327,8 +327,12 @@ function fixture(){
       );
      },
 
-     set(){
-      throw Error("unexpected overwrite");
+     set(ref,data){
+      if(!allowReplacement)throw Error("unexpected overwrite");
+      assert.equal(ref.path,planPath);
+      assert.equal(rows.has(ref.path),true);
+      assert.equal(pending.has(ref.path),false);
+      pending.set(ref.path,structuredClone(data));
      },
 
      update(){
@@ -766,4 +770,57 @@ test("AD5.15c.3a oversized inventory and invalid document version fail closed",a
  assert.equal(
   invalid.rows.has(planPath),false
  );
+});
+
+const planVersion=f=>structuredClone(f.rows.get(planPath).updateTime);
+test("AD5.20a explicit stale review replacement rederives evidence, no source writes",async()=>{
+ const f=fixture({allowReplacement:true});await f.make().prepare(f.ticket);
+ const old=planVersion(f);
+ f.put(goal,f.rows.get(goal).data);
+ await assert.rejects(f.make().verify(f.ticket),/owner-review-plan-stale-or-corrupt/);
+ const saved=structuredClone(f.rows);
+ const result=await f.make().replaceStale(f.ticket,old);
+ assert.equal(result.status,"plan-replaced");assert.equal(result.deletionAuthorized,false);
+ for(const [path,row] of saved)if(path!==planPath)assert.deepEqual(f.rows.get(path),row);
+ assert.notDeepEqual(planVersion(f),old);
+ assert.equal((await f.make().verify(f.ticket)).status,"plan-current");
+ await assert.rejects(f.make().replaceStale(f.ticket,old),/owner-review-plan-version-conflict/);
+});
+test("AD5.20a current plan replacement is a no-op",async()=>{
+ const f=fixture({allowReplacement:true});await f.make().prepare(f.ticket);
+ const before=structuredClone(f.rows);
+ assert.equal((await f.make().replaceStale(f.ticket,planVersion(f))).status,"plan-current");
+ assert.deepEqual(f.rows,before);
+});
+test("AD5.20a review replacement CAS concurrency and rollback",async()=>{
+ const f=fixture({allowReplacement:true});await f.make().prepare(f.ticket);
+ const old=planVersion(f);f.rows.delete(goal);
+ const saved=structuredClone(f.rows);f.rollback(true);
+ await assert.rejects(f.make().replaceStale(f.ticket,old),/synthetic-plan-rollback/);
+ assert.deepEqual(f.rows,saved);f.rollback(false);
+ const results=await Promise.allSettled([f.make().replaceStale(f.ticket,old),f.make().replaceStale(f.ticket,old)]);
+ assert.equal(results.filter(x=>x.status==="fulfilled").length,1);
+ assert.match(results.find(x=>x.status==="rejected").reason.message,/version-conflict/);
+ assert.equal((await f.make().verify(f.ticket)).present,2);
+});
+test("AD5.20a review replacement refuses missing, corrupt, escalated or foreign plan",async()=>{
+ const f=fixture({allowReplacement:true});
+ await assert.rejects(f.make().replaceStale(f.ticket,{seconds:100,nanoseconds:1}),/owner-review-plan-not-ready/);
+ await f.make().prepare(f.ticket);
+ const original=structuredClone(f.rows.get(planPath).data);
+ for(const change of [{deletionAuthorized:true},{uid:"foreign"},{planFingerprint:"0".repeat(64)}]){
+  f.put(planPath,{...original,...change});const saved=structuredClone(f.rows);
+  await assert.rejects(f.make().replaceStale(f.ticket,planVersion(f)),/owner-review-plan-stale-or-corrupt/);
+  assert.deepEqual(f.rows,saved);
+ }
+});
+test("AD5.20a review replacement rechecks fence and old audit cap",async()=>{
+ const f=fixture({allowReplacement:true});await f.make().prepare(f.ticket);
+ const old=planVersion(f);f.put(goal,f.rows.get(goal).data);
+ f.onSourceRead(()=>f.time(11000));const saved=structuredClone(f.rows);
+ await assert.rejects(f.make().replaceStale(f.ticket,old),/cleanup-lease-lost/);
+ assert.deepEqual(f.rows,saved);
+ const g=fixture({allowReplacement:true});await g.make().prepare(g.ticket);
+ g.put(base,{...g.rows.get(base).data,revision:AUDIT_LIMIT+1});
+ await assert.rejects(g.make().replaceStale(g.ticket,planVersion(g)),/owner-tree-audit-limit/);
 });

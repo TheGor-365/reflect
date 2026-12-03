@@ -583,6 +583,54 @@ test("AD5.15c.3b real SDK immutable review plan",
  console.log("AD5_15C3B_FOREIGN_SHARED_PRESERVED=3");
  console.log("AD5_15C3B_DELETION_AUTHORIZED=false");
 
+ // AD5.20b: explicit version-CAS replacement on the existing real traversal.
+ const original=await planRef.get();
+ assert.deepEqual(await review().replaceStale(ticket,version(original)),current);
+ unchanged([original],[await planRef.get()]);
+ await goal.set({...fixture,temporary:true});
+ await goal.set(fixture);
+ await assert.rejects(review().verify(ticket),/owner-review-plan-stale-or-corrupt/);
+ const lifeSource=await db.getAll(...sourceRefs),lifeMeta=await metadata();
+ const replaceRollback={...rollbackDB,runTransaction:fn=>db.runTransaction(async tx=>{
+  const value=await fn(tx);
+  if(value?.status==="plan-replaced")throw Error("real-replacement-rollback");
+  return value;
+ })};
+ await assert.rejects(review({db:replaceRollback}).replaceStale(ticket,version(original)),/real-replacement-rollback/);
+ unchanged([original],[await planRef.get()]);
+ const replacements=await Promise.allSettled([
+  review().replaceStale(ticket,version(original)),
+  review().replaceStale(ticket,version(original))
+ ]);
+ assert.equal(replacements.filter(x=>x.status==="fulfilled").length,1);
+ assert.deepEqual(replacements.find(x=>x.status==="fulfilled").value,{...expected,status:"plan-replaced"});
+ assert.match(replacements.find(x=>x.status==="rejected").reason.message,/owner-review-plan-version-conflict/);
+ const replaced=await planRef.get();
+ assert.ok(!original.updateTime.isEqual(replaced.updateTime));
+ assert.notEqual(original.data().planFingerprint,replaced.data().planFingerprint);
+ assert.deepEqual(await review().verify(ticket),current);
+ assert.deepEqual(await review().replaceStale(ticket,version(replaced)),current);
+ unchanged([replaced],[await planRef.get()]);
+ unchanged(lifeSource,await db.getAll(...sourceRefs));
+ unchanged(lifeMeta,await metadata());
+ console.log("AD5_20B_REVIEW_REAL_CAS_ROLLBACK_NOOP_PASS");
+
+ await cleanupFlag.set({enabled:false});
+ await assert.rejects(review().replaceStale(ticket,version(replaced)),/cleanup-unavailable/);
+ await cleanupFlag.set({enabled:true});
+ unchanged([replaced],[await planRef.get()]);
+ await planRef.update({deletionAuthorized:true});
+ const badPlan=await planRef.get();
+ await assert.rejects(review().replaceStale(ticket,version(badPlan)),/owner-review-plan-stale-or-corrupt/);
+ unchanged([badPlan],[await planRef.get()]);
+ // Test-fixture restoration only, not a candidate write.
+ await planRef.set(replaced.data());
+ assert.deepEqual(await review().verify(ticket),current);
+ unchanged(lifeSource,await db.getAll(...sourceRefs));
+ unchanged(lifeMeta,await metadata());
+ unchanged(sourceBefore.slice(-3),(await db.getAll(...sourceRefs)).slice(-3));
+ console.log("AD5_20B_REVIEW_REAL_FENCE_CORRUPTION_PRESERVATION_PASS");
+
  }finally{
   await db.terminate();
   await deleteApp(app);

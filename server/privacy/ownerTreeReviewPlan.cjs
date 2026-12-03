@@ -309,7 +309,9 @@ function createOwnerTreeReviewPlan({
   });
  }
 
- async function run(input,allowCreate){
+ // Replacement is explicit, version-CAS guarded, and review-only.
+ // Ordinary prepare/verify retain the original immutable semantics.
+ async function run(input,allowCreate,expectedVersion=null){
 
   requireDemo();
 
@@ -321,6 +323,14 @@ function createOwnerTreeReviewPlan({
    id:input.id
   });
 
+  const replacement=expectedVersion!==null;
+  if(replacement&&(!expectedVersion||Object.getPrototypeOf(expectedVersion)!==Object.prototype||
+   Object.keys(expectedVersion).length!==2||
+   !Number.isSafeInteger(expectedVersion.seconds)||expectedVersion.seconds<0||
+   !Number.isInteger(expectedVersion.nanoseconds)||expectedVersion.nanoseconds<0||
+   expectedVersion.nanoseconds>=1000000000))
+   throw Error("invalid-owner-review-version");
+  const expected=replacement?{seconds:expectedVersion.seconds,nanoseconds:expectedVersion.nanoseconds}:null;
   const targetPath=ROOT+"/"+ticket.uid;
   const target=db.doc(targetPath);
 
@@ -335,6 +345,29 @@ function createOwnerTreeReviewPlan({
    const existing=await tx.get(target);
 
    requireSnapshot(existing,targetPath);
+
+   if(replacement){
+    if(!existing.exists)throw Error("owner-review-plan-not-ready");
+    if(!equal(version(existing),expected))throw Error("owner-review-plan-version-conflict");
+    const old=existing.data();
+    // Never silently overwrite corrupt/escalated or foreign plan evidence.
+    // The fingerprint detects inconsistency, not malicious Admin forgery.
+    if(!old||Object.getPrototypeOf(old)!==Object.prototype||
+     !equal(Object.keys(old).sort(),Object.keys(plan).sort())||
+     old.schemaVersion!==1||old.policyVersion!=="a4-proposed-v1"||
+     old.uid!==ticket.uid||old.status!=="review-only"||old.deletionAuthorized!==false||
+     !Array.isArray(old.entries)||old.documentCount!==old.entries.length||
+     Buffer.byteLength(JSON.stringify(old),"utf8")>MAX_PLAN_BYTES)
+     throw Error("owner-review-plan-stale-or-corrupt");
+    const {planFingerprint,...payload}=old;
+    if(typeof planFingerprint!=="string"||digest(payload)!==planFingerprint)
+     throw Error("owner-review-plan-stale-or-corrupt");
+    await lease.requireCurrent(tx,ticket);requireDemo();
+    if(equal(old,plan))return summary(plan,"plan-current");
+    // Only the current review artifact is replaced; no old payload retained.
+    tx.set(target,plan);
+    return summary(plan,"plan-replaced");
+   }
 
    if(existing.exists){
 
@@ -372,6 +405,11 @@ function createOwnerTreeReviewPlan({
 
   verify(ticket){
    return run(ticket,false);
+  },
+
+  replaceStale(ticket,expectedVersion){
+   if(expectedVersion==null)throw Error("invalid-owner-review-version");
+   return run(ticket,false,expectedVersion);
   }
  });
 }

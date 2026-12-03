@@ -164,3 +164,56 @@ test("AD5.18a malformed checkpoint and foreign ticket denied",async()=>{
  await assert.rejects(f.make().runOnce({...f.ticket,uid:"foreign"}));
  assert.deepEqual(f.rows,saved);
 });
+
+const checkpointVersion=f=>{
+ const v=f.rows.get(target).updateTime;return [v.seconds,v.nanoseconds];
+};
+test("AD5.20a explicit CAS restart after traversal version change",async()=>{
+ const f=fixture(3);
+ await until(f,"historical-scans-matched");
+ const old=checkpointVersion(f);
+ f.put(base,f.rows.get(base).data);
+ await assert.rejects(f.make().runOnce(f.ticket),/owner-audit-checkpoint-stale/);
+ const before=structuredClone(f.rows),q=f.queries();
+ const restarted=await f.make().restart(f.ticket,old);
+ assert.equal(restarted.status,"checkpoint-restarted");
+ assert.equal(restarted.rowsObserved,0);assert.equal(restarted.deletionAuthorized,false);
+ assert.equal(f.queries(),q);assert.notDeepEqual(checkpointVersion(f),old);
+ for(const [path,row] of before)if(path!==target)assert.deepEqual(f.rows.get(path),row);
+ assert.equal((await until(f,"historical-scans-matched")).status,"historical-scans-matched");
+ await assert.rejects(f.make().restart(f.ticket,old),/owner-audit-checkpoint-version-conflict/);
+});
+test("AD5.20a restart recovers from row-version mismatch without accepting stale evidence",async()=>{
+ const f=fixture(30);
+ await until(f,"first-scan-complete");
+ f.put(base+"/tasks/"+id(0),{opaque:true});
+ await assert.rejects(until(f,"historical-scans-matched"),/owner-audit-checkpoint-stale/);
+ await f.make().restart(f.ticket,checkpointVersion(f));
+ assert.equal((await until(f,"historical-scans-matched")).rowsObserved,93);
+});
+test("AD5.20a checkpoint restart rollback and concurrent CAS",async()=>{
+ const f=fixture(3);await f.make().runOnce(f.ticket);
+ const initial=structuredClone(f.rows);
+ assert.equal((await f.make().restart(f.ticket,checkpointVersion(f))).status,"checkpoint-current");
+ assert.deepEqual(f.rows,initial);
+ await f.make().runOnce(f.ticket);
+ const old=checkpointVersion(f),before=structuredClone(f.rows);
+ f.rollback(true);await assert.rejects(f.make().restart(f.ticket,old),/synthetic rollback/);
+ assert.deepEqual(f.rows,before);f.rollback(false);
+ const results=await Promise.allSettled([f.make().restart(f.ticket,old),f.make().restart(f.ticket,old)]);
+ assert.equal(results.filter(x=>x.status==="fulfilled").length,1);
+ assert.match(results.find(x=>x.status==="rejected").reason.message,/version-conflict/);
+});
+test("AD5.20a checkpoint restart rejects missing, malformed and foreign evidence or lost lease",async()=>{
+ const f=fixture(3);
+ await assert.rejects(f.make().restart(f.ticket,[100,1]),/owner-audit-checkpoint-not-ready/);
+ await f.make().runOnce(f.ticket);
+ await assert.rejects(f.make().restart(f.ticket,[100,-1]),/invalid-owner-audit-checkpoint/);
+ f.put(target,{...f.rows.get(target).data,uid:"foreign"});
+ const saved=structuredClone(f.rows);
+ await assert.rejects(f.make().restart(f.ticket,checkpointVersion(f)),/invalid-owner-audit-checkpoint/);
+ assert.deepEqual(f.rows,saved);
+ f.time(11000);
+ await assert.rejects(f.make().restart(f.ticket,checkpointVersion(f)),/cleanup-lease-lost/);
+ assert.deepEqual(f.rows,saved);
+});
