@@ -1,0 +1,247 @@
+name: Reflect AD5 isolated SDK emulator matrix
+
+"on":
+  pull_request:
+    paths:
+      - 'server/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tests/staging/firestore.ad3.account.candidate.rules'
+      - '.github/workflows/reflect-ad5-sdk-emulator.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sdk:
+    name: SDK / ${{ matrix.suite }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        suite:
+          - accountAcceptanceCleanup
+          - accountAcceptanceDiscovery
+          - accountAcceptanceFlagFence
+          - accountCleanupLease
+          - accountDiscoveryCheckpoint
+          - accountDiscoveryDriver
+          - legacyFirestorePageAdapter
+          - ownerTreeAudit
+          - ownerTreeAuditCheckpoint
+          - ownerTreeBoundReplay
+          - ownerTreeDisposition
+          - ownerTreePageAdapter
+          - ownerTreeReviewPlan
+          - ownerTreeTraversal
+          - accountAdminContention
+          - accountDeletionJob
+          - legacyDescendantsDiscovery
+          - legacyDiscoveryPipeline
+          - legacyQueueRepair
+          - legacyRetentionWorker
+          - legacyRevocationInventory
+          - legacyScanCoordinator
+          - accountRuntimeCandidate
+          - accountRevocationRules
+
+    env:
+      CI: 'true'
+      GCLOUD_PROJECT: demo-reflect-r139
+      REFLECT_R139_EMULATOR: '1'
+      FIREBASE_AUTH_EMULATOR_HOST: 127.0.0.1:19399
+      FIRESTORE_EMULATOR_HOST: 127.0.0.1:19381
+      FIREBASE_CLI_DISABLE_TELEMETRY: '1'
+      FIREBASE_SKIP_UPDATE_CHECK: '1'
+      VITE_ENABLE_REFLECT_CLOUD_AI: 'false'
+      VITE_ENABLE_REFLECT_RAILWAY_AI: 'false'
+
+    steps:
+      - name: Checkout exact workflow source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Install pinned test tools
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          unset GOOGLE_APPLICATION_CREDENTIALS
+          unset GOOGLE_CLOUD_PROJECT
+          unset FIREBASE_CONFIG FIREBASE_TOKEN NODE_PATH
+
+          deps="$(mktemp -d "$RUNNER_TEMP/reflect-ad5-deps.XXXXXXXX")"
+
+          npm install \
+            --prefix "$deps/cli" \
+            --no-save \
+            --package-lock=false \
+            --no-audit \
+            --no-fund \
+            firebase-tools@15.34.2
+
+          npm install \
+            --prefix "$deps/sdk" \
+            --no-save \
+            --package-lock=false \
+            --ignore-scripts \
+            --no-audit \
+            --no-fund \
+            firebase-admin@13.4.0
+
+          echo "$deps/cli/node_modules/.bin" >> "$GITHUB_PATH"
+          echo "NODE_PATH=$deps/sdk/node_modules" >> "$GITHUB_ENV"
+
+      - name: Install locked client SDK for AD3 Rules only
+        if: matrix.suite == 'accountRevocationRules'
+        shell: bash
+        run: |
+          set -euo pipefail
+          unset GOOGLE_APPLICATION_CREDENTIALS GOOGLE_CLOUD_PROJECT FIREBASE_CONFIG FIREBASE_TOKEN
+          npm ci --ignore-scripts --no-audit --no-fund
+          node -e 'require("firebase/app");require("firebase/auth");require("firebase/firestore");console.log("CLIENT_SDK_READY")'
+
+      - name: Verify runtime and execute fresh demo SDK suite
+        shell: bash
+        env:
+          SDK_SUITE: ${{ matrix.suite }}
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          umask 077
+
+          unset GOOGLE_APPLICATION_CREDENTIALS
+          unset GOOGLE_CLOUD_PROJECT
+          unset FIREBASE_CONFIG FIREBASE_TOKEN
+
+          [[ "$GCLOUD_PROJECT" == "demo-reflect-r139" ]]
+          [[ "$REFLECT_R139_EMULATOR" == "1" ]]
+          [[ "$FIRESTORE_EMULATOR_HOST" == "127.0.0.1:19381" ]]
+          [[ "$FIREBASE_AUTH_EMULATOR_HOST" == "127.0.0.1:19399" ]]
+
+          [[ "$(node -p 'process.versions.node.split(".")[0]')" == 22 ]]
+          [[ "$(firebase --version)" == "15.34.2" ]]
+
+          node -e '
+            const version=require("firebase-admin/app").SDK_VERSION;
+            if(version!=="13.4.0") throw Error("SDK mismatch");
+            console.log("FIREBASE_ADMIN_SDK="+version);
+          '
+
+          java -version
+
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_SOURCE_SHA" ]]
+          repo="$(pwd)"
+          rules="server/hosted/firestore.rules"
+          rules_mode="HOSTED"
+          suite_dir="privacy"
+
+          case "$SDK_SUITE" in
+            accountAcceptanceCleanup) expected=7 ;;
+            accountAcceptanceDiscovery) expected=1 ;;
+            accountAcceptanceFlagFence) expected=1 ;;
+            accountCleanupLease) expected=1 ;;
+            accountDiscoveryCheckpoint) expected=2 ;;
+            accountDiscoveryDriver) expected=1 ;;
+            legacyFirestorePageAdapter) expected=1 ;;
+            ownerTreeAudit) expected=1 ;;
+            ownerTreeAuditCheckpoint) expected=1 ;;
+            ownerTreeBoundReplay) expected=1 ;;
+            ownerTreeDisposition) expected=1 ;;
+            ownerTreePageAdapter) expected=1 ;;
+            ownerTreeReviewPlan) expected=1 ;;
+            ownerTreeTraversal) expected=1 ;;
+            accountAdminContention) expected=4 ;;
+            accountDeletionJob) expected=2 ;;
+            legacyDescendantsDiscovery) expected=1 ;;
+            legacyDiscoveryPipeline) expected=1 ;;
+            legacyQueueRepair) expected=1 ;;
+            legacyRetentionWorker) expected=1 ;;
+            legacyRevocationInventory) expected=1 ;;
+            legacyScanCoordinator) expected=1 ;;
+            accountRuntimeCandidate) expected=1; suite_dir="railway" ;;
+            accountRevocationRules) expected=2; rules="tests/staging/firestore.ad3.account.candidate.rules"; rules_mode="AD3_ACCOUNT_CANDIDATE" ;;
+            *) echo "STOP: unsupported SDK suite"; exit 1 ;;
+          esac
+
+          export REFLECT_AD5_TEST_FILE="$repo/server/$suite_dir/$SDK_SUITE.emulator.cjs"
+
+          [[ -f "$REFLECT_AD5_TEST_FILE" ]]
+
+          node --check "$REFLECT_AD5_TEST_FILE"
+
+          qa="$(mktemp -d "$RUNNER_TEMP/reflect-ad5-sdk.XXXXXXXX")"
+
+          cp "$rules" "$qa/firestore.rules"
+          cmp "$rules" "$qa/firestore.rules"
+          echo "RULES_MODE=$rules_mode"
+          echo "RULES_BLOB=$(git hash-object "$rules")"
+
+          cat > "$qa/firebase.json" <<'JSON'
+          {
+            "firestore":{"rules":"firestore.rules"},
+            "emulators":{
+              "firestore":{"host":"127.0.0.1","port":19381},
+              "auth":{"host":"127.0.0.1","port":19399},
+              "hub":{"host":"127.0.0.1","port":19402},
+              "logging":{"host":"127.0.0.1","port":19403},
+              "ui":{"enabled":false}
+            }
+          }
+          JSON
+
+          python3 - <<'PY'
+          import socket
+          for port in (19381,19399,19402,19403,9151):
+              with socket.socket() as s:
+                  s.bind(("127.0.0.1",port))
+                  print(f"SDK_PORT_{port}_AVAILABLE")
+          PY
+
+          echo "SOURCE_HEAD=$(git rev-parse HEAD)"
+          echo "SDK_SUITE=$SDK_SUITE"
+
+          (
+            cd "$qa"
+
+            firebase emulators:exec \
+              --config "$qa/firebase.json" \
+              --project demo-reflect-r139 \
+              --only auth,firestore \
+              'node --test --test-concurrency=1 "$REFLECT_AD5_TEST_FILE"'
+          ) 2>&1 | tee "$qa/integration.log"
+
+          python3 - "$qa/integration.log" "$expected" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+          log = Path(sys.argv[1]).read_text(errors="replace")
+          expected = int(sys.argv[2])
+          for key, want in (
+              ("tests", expected), ("pass", expected), ("fail", 0),
+              ("cancelled", 0), ("skipped", 0), ("todo", 0),
+          ):
+              values = re.findall(rf"(?m)^\s*# {key}\s+(\d+)\s*$", log)
+              if not values or int(values[-1]) != want:
+                  raise SystemExit(f"Unexpected TAP summary: {key}")
+          print(f"SDK_TESTS_PASS={expected}")
+          PY
+
+          echo "AD5_SDK_MATRIX_SUITE_PASS=$SDK_SUITE"
+          echo "DEMO_ONLY"
+          echo "NO_EXPLICIT_DEPLOY"
