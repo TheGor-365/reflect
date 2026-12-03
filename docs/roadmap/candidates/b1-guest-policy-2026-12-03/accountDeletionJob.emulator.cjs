@@ -143,7 +143,8 @@ test("B1 trusted guest intake with real demo Auth and Firestore",{timeout:90000}
  assert.equal(process.env.GCLOUD_PROJECT,"demo-reflect-r139");
  const actual=initializeApp({projectId:"demo-reflect-r139"},"b1-guest-"+randomUUID());
  const db=getFirestore(actual),realAuth=require("firebase-admin/auth").getAuth(actual);
- const projectId="reflect-ai-staging",app={options:{projectId}},now=Date.now();
+ const projectId="reflect-ai-staging",app={options:{projectId}};
+ let now=Date.now();
  const flag=db.doc(FLAG),refs=[flag],users=[];
  const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),
    batch:()=>db.batch(),runTransaction:(...args)=>db.runTransaction(...args)};
@@ -167,7 +168,7 @@ test("B1 trusted guest intake with real demo Auth and Firestore",{timeout:90000}
    const claims=await realAuth.verifyIdToken(data.idToken,true);
    assert.equal(claims.uid,data.localId);
    assert.equal(claims.firebase.sign_in_provider,"anonymous");
-   return {uid:data.localId,token:data.idToken,marker,job};
+   return {uid:data.localId,token:data.idToken,marker,job,iat:claims.iat,authTime:claims.auth_time};
  }
  function input(g){
    const appCheckToken="fixture-"+randomUUID();
@@ -179,6 +180,16 @@ test("B1 trusted guest intake with real demo Auth and Firestore",{timeout:90000}
    assert.equal(db.projectId,"demo-reflect-r139");
    await flag.set({enabled:true});
    const owner=await guest(),foreign=await guest(),disabled=await guest(),linked=await guest();
+   // Freeze the test clock only AFTER real tokens have been issued.
+   // A clock captured before signup can make later tokens appear future-dated.
+   now=Date.now();
+   for(const g of [owner,foreign,disabled,linked]){
+     assert.ok(Number.isSafeInteger(g.authTime)&&Number.isSafeInteger(g.iat));
+     assert.ok(g.iat>=g.authTime);
+     const age=Math.floor(now/1000)-g.iat;
+     assert.ok(age>=0&&age<=300,"fixture token must be fresh before policy checks");
+   }
+   console.log("B1_GUEST_FIXTURE_FRESHNESS_PASS");
    const defaultOff=createAccountDeletionJob(opts);
    const enabled=createAccountDeletionJob({...opts,allowGuest:true});
    await assert.rejects(defaultOff.request(input(owner)),{message:"account-deletion-guest-policy-required"});
