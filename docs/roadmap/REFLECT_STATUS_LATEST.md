@@ -1324,3 +1324,8 @@ Master 5a8d7f9411185fad48ee9866d5a69f30a757f2b7.
 ## 2026-12-03 — AD5.22c.1 publication shell correction required
 Owner terminal 2026-12-03: AD5.22c publication shell stopped at SOURCE PREFLIGHT, Bash line 26 syntax error in multiline origin URL case pattern. No publication evidence; independent connector confirms PR140 still open/draft at 7198fb859bd5f44bf9a9f26b62ba0fe683dfd704. AD5.22a/b remain closed. Replace only publication script with single-line [[ ... ]] URL comparisons, no multiline backslash continuations; reuse verified six-file archive and prior test evidence, commit in detached worktree, guarded non-force push. CI and writer quiescence remain pending.
 Master 7ec3ac5ac91043226a36e313ac4df39cc148bfc8.
+
+
+## 2026-12-03 — AD5.22c.2 exact publication verified
+Owner terminal 2026-12-03 AD5_22C_EXACT_PUBLICATION_PASS: one non-force commit 84a72a8c893273b20bd8b5a5cfce72b578d3a487, parent 7198fb859bd5f44bf9a9f26b62ba0fe683dfd704; 6 files, +240/-13; clean original worktree retained. Connector independently verified PR140 open/draft/unmerged at exact head, compare ahead 1/behind 0, exactly six modified paths and all six remote blob SHAs equal verified candidates. PR CI snapshot: 17 runs, 3 success, 1 scope skipped, 11 in progress, 2 queued, no failures observed; AD5 matrix run 47164767588 queued. No push-triggered runs returned at snapshot; not proof of no external auto-preview. Publication CLOSED, CI remains pending; no repush or unchanged unit/SDK reruns. Remaining writer closure can be prepared read-only while CI runs; no live changes, merge, explicit deployment or release of historical tickets.
+Master a56e3ca5ecef6fe175540f82606a1cc7d0fe1195.
