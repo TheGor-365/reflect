@@ -135,3 +135,92 @@ test("AD4.6 loopback HTTP and real SDK recover accepted intake without repeating
   finally{await db.terminate();await deleteApp(actual);}
  }
 });
+
+test("B1 trusted guest intake with real demo Auth and Firestore",{timeout:90000},async()=>{
+ // No client SDK dependency or live Firebase credential. Auth REST is
+ // explicitly loopback-only; the actual Admin verifier checks revocation.
+ assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,"127.0.0.1:19399");
+ assert.equal(process.env.GCLOUD_PROJECT,"demo-reflect-r139");
+ const actual=initializeApp({projectId:"demo-reflect-r139"},"b1-guest-"+randomUUID());
+ const db=getFirestore(actual),realAuth=require("firebase-admin/auth").getAuth(actual);
+ const projectId="reflect-ai-staging",app={options:{projectId}};
+ let now=Date.now();
+ const flag=db.doc(FLAG),refs=[flag],users=[];
+ const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),
+   batch:()=>db.batch(),runTransaction:(...args)=>db.runTransaction(...args)};
+ const auth={app,verifyIdToken:(token,check)=>{assert.equal(check,true);return realAuth.verifyIdToken(token,true);},
+   getUser:uid=>realAuth.getUser(uid)};
+ const appCheck={app,verifyToken:async(_,options)=>{
+   assert.equal(options.consume,true);
+   return {appId:APP_ID,alreadyConsumed:false,token:{exp:Math.floor(now/1000)+600}};
+ }};
+ const opts={db:facade,projectId,auth,appCheck,locallyEnabled:true,clock:()=>now};
+ async function guest(){
+   const res=await fetch("http://127.0.0.1:19399/identitytoolkit.googleapis.com/v1/accounts:signUp?key=synthetic-only",
+     {method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
+       headers:{"content-type":"application/json"},body:JSON.stringify({returnSecureToken:true})});
+   assert.equal(res.ok,true);
+   const data=await res.json();
+   assert.equal(typeof data.localId,"string");users.push(data.localId);
+   assert.equal(typeof data.idToken,"string");
+   const marker=db.doc(MARKERS+"/"+data.localId),job=db.doc(JOBS+"/"+data.localId);
+   refs.push(marker,job);
+   const claims=await realAuth.verifyIdToken(data.idToken,true);
+   assert.equal(claims.uid,data.localId);
+   assert.equal(claims.firebase.sign_in_provider,"anonymous");
+   return {uid:data.localId,token:data.idToken,marker,job,iat:claims.iat,authTime:claims.auth_time};
+ }
+ function input(g){
+   const appCheckToken="fixture-"+randomUUID();
+   refs.push(db.doc("_reflectAiPrivate/reflect-8fdc8/appCheckReplayTokens/"+createHash("sha256").update(appCheckToken).digest("hex")));
+   return {body:{confirmed:true},idToken:g.token,appCheckToken};
+ }
+ async function absent(g){assert.equal((await g.marker.get()).exists,false);assert.equal((await g.job.get()).exists,false);}
+ try{
+   assert.equal(db.projectId,"demo-reflect-r139");
+   await flag.set({enabled:true});
+   const owner=await guest(),foreign=await guest(),disabled=await guest(),linked=await guest();
+   // Freeze the test clock only AFTER real tokens have been issued.
+   // A clock captured before signup can make later tokens appear future-dated.
+   now=Date.now();
+   for(const g of [owner,foreign,disabled,linked]){
+     assert.ok(Number.isSafeInteger(g.authTime)&&Number.isSafeInteger(g.iat));
+     assert.ok(g.iat>=g.authTime);
+     const age=Math.floor(now/1000)-g.iat;
+     assert.ok(age>=0&&age<=300,"fixture token must be fresh before policy checks");
+   }
+   console.log("B1_GUEST_FIXTURE_FRESHNESS_PASS");
+   const defaultOff=createAccountDeletionJob(opts);
+   const enabled=createAccountDeletionJob({...opts,allowGuest:true});
+   await assert.rejects(defaultOff.request(input(owner)),{message:"account-deletion-guest-policy-required"});
+   await absent(owner);
+   // A real disabled identity and a formerly anonymous account with linked
+   // credentials must not create a deletion pair via the guest policy.
+   await realAuth.updateUser(disabled.uid,{disabled:true});
+   await assert.rejects(enabled.request(input(disabled)),/account-deletion-unauthenticated|account-deletion-permission-denied/);
+   await absent(disabled);
+   await realAuth.updateUser(linked.uid,{email:"fixture-"+randomUUID()+"@example.invalid",password:"synthetic-"+randomUUID()});
+   assert.ok((await realAuth.getUser(linked.uid)).email);
+   await assert.rejects(enabled.request(input(linked)),/account-deletion-unauthenticated|account-deletion-permission-denied/);
+   await absent(linked);
+   const first=input(owner);
+   assert.deepEqual(await enabled.request(first),{status:"accepted"});
+   const m=await owner.marker.get(),j=await owner.job.get();
+   assert.deepEqual(m.data(),{schemaVersion:1,uid:owner.uid,revokedAtMs:now});
+   assert.deepEqual(j.data(),{schemaVersion:1,uid:owner.uid,createdAtMs:now,status:"waiting-drain"});
+   await assert.rejects(enabled.request(first),{message:"account-deletion-unauthenticated"});
+   assert.deepEqual(await enabled.status(input(owner)),{status:"accepted"});
+   assert.deepEqual(await enabled.request(input(owner)),{status:"accepted"});
+   assert.equal((await owner.marker.get()).updateTime.isEqual(m.updateTime),true);
+   assert.equal((await owner.job.get()).updateTime.isEqual(j.updateTime),true);
+   assert.deepEqual(await enabled.status(input(foreign)),{status:"not-requested"});
+   await absent(foreign);
+   assert.equal((await realAuth.getUser(owner.uid)).disabled,false);
+   console.log("B1_GUEST_REAL_AUTH_FIRESTORE_PASS");
+ }finally{
+   try{
+     const batch=db.batch();for(const ref of new Map(refs.map(r=>[r.path,r])).values())batch.delete(ref);await batch.commit();
+     for(const uid of users)await realAuth.deleteUser(uid);
+   }finally{await db.terminate();await deleteApp(actual);}
+ }
+});
