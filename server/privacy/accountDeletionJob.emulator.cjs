@@ -72,7 +72,19 @@ test("AD4.6 loopback HTTP and real SDK recover accepted intake without repeating
  const auth={app,verifyIdToken:async(token,check)=>{assert.equal(check,true);if(revoked)throw Error("auth/id-token-revoked");const owner=token==="a".repeat(30)?uid:token==="b".repeat(30)?foreign:null;if(!owner)throw Error("invalid");return {uid:owner,auth_time:Math.floor(now/1000),firebase:{sign_in_provider:"password"}};},getUser:async owner=>({uid:owner,disabled:false})};
  const appCheck={app,verifyToken:async(_,opts)=>{assert.equal(opts.consume,true);return {appId:APP_ID,alreadyConsumed:false,token:{exp:Math.floor(now/1000)+60}};}};
  const handler=createAccountDeletionHttp({db:facade,projectId,auth,appCheck,locallyEnabled:true,clock:()=>now});
- const server=http.createServer((req,res)=>{handler(req,res).catch(()=>{res.destroy();});});
+ // Test transport only: discard exactly one committed intake response on
+ // the loopback socket. The actual handler, Auth adapters and SDK stay unchanged.
+ let dropNext=false,dropped=null,dropDone=null;
+ const server=http.createServer((req,res)=>{
+  if(dropNext&&req.url===PATH&&req.method==="POST"){
+   dropNext=false;
+   const capture={writeHead(status,headers){this.status=status;this.headers=headers;},
+    end(raw){dropped={status:this.status,body:JSON.parse(raw),cache:this.headers["cache-control"]};res.destroy();}};
+   handler(req,capture).then(()=>dropDone.resolve(),error=>{res.destroy();dropDone.reject(error);});
+   return;
+  }
+  handler(req,res).catch(()=>{res.destroy();});
+ });
  server.requestTimeout=10000;server.headersTimeout=10000;
  function token(){const value="fixture-"+randomUUID();refs.push(db.doc("_reflectAiPrivate/reflect-8fdc8/appCheckReplayTokens/"+createHash("sha256").update(value).digest("hex")));return value;}
  async function post(path,body,{appToken=token(),idToken="a".repeat(30),origin=ORIGIN}={}){
@@ -86,14 +98,28 @@ test("AD4.6 loopback HTTP and real SDK recover accepted intake without repeating
   assert.equal((await post(PATH,{confirmed:true,uid:foreign})).status,400);
   assert.equal((await post(PATH,{confirmed:true},{origin:"https://foreign.invalid"})).status,403);
   const firstToken=token();
-  const first=await post(PATH,{confirmed:true},{appToken:firstToken});
-  assert.deepEqual(first,{status:202,body:{status:"accepted"},cache:"no-store, private"});
-  const before=(await job.get()).data();
-  assert.equal((await marker.get()).exists,true);
+  const completion=new Promise((resolve,reject)=>{dropDone={resolve,reject};});
+  dropNext=true;
+  // Fetch sees a transport failure, not a 202. The capture proves the
+  // server reached its accepted response after the SDK transaction committed.
+  await Promise.all([assert.rejects(post(PATH,{confirmed:true},{appToken:firstToken}),TypeError),completion]);
+  assert.equal(dropNext,false);
+  assert.deepEqual(dropped,{status:202,body:{status:"accepted"},cache:"no-store, private"});
+  const beforeJob=await job.get(),beforeMarker=await marker.get();
+  assert.equal(beforeJob.exists,true);assert.equal(beforeMarker.exists,true);
+  const before=beforeJob.data();
+  assert.equal(before.status,"waiting-drain");
+  assert.equal(before.uid,uid);
+  assert.deepEqual(beforeMarker.data(),{schemaVersion:1,uid,revokedAtMs:now});
   assert.equal((await post(STATUS_PATH,{},{appToken:firstToken})).status,401);
   assert.deepEqual((await post(STATUS_PATH,{})).body,{status:"accepted"});
   assert.equal((await post(PATH,{confirmed:true})).status,202);
-  assert.deepEqual((await job.get()).data(),before);
+  const afterJob=await job.get(),afterMarker=await marker.get();
+  assert.deepEqual(afterJob.data(),before);
+  assert.deepEqual(afterMarker.data(),beforeMarker.data());
+  assert.equal(afterJob.updateTime.isEqual(beforeJob.updateTime),true);
+  assert.equal(afterMarker.updateTime.isEqual(beforeMarker.updateTime),true);
+  console.log("B1_LOST_RESPONSE_REAL_SDK_RECOVERY_PASS");
   assert.deepEqual((await post(STATUS_PATH,{},{idToken:"b".repeat(30)})).body,{status:"not-requested"});
   await flag.set({enabled:false});
   assert.equal((await post(PATH,{confirmed:true})).status,503);
