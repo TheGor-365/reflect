@@ -18,7 +18,8 @@ test("real demo concurrent repair creates exactly one job and preserves blocked 
  const live=id=>db.doc("artifacts/reflect-8fdc8/users/"+uid+"/sessions/"+id);
  const job=(id,owner=uid)=>db.doc(JOB_ROOT+"/"+jobId(owner,id));
  const row=(id,status="pending")=>({schemaVersion:1,uid,sessionId:id,status});
- const ids=["eligible","missing","live","conflict","progress","pending","complete","attention","badjob","stale"];
+ const accountMarker=db.doc("_reflectAiPrivate/reflect-8fdc8/accountRevocations/"+uid);
+ const ids=["eligible","missing","live","conflict","progress","pending","complete","attention","badjob","stale","account-race","account-revoked"];
  const entries=[
    [marker("eligible"),{provenanceRevoked:true}],
    [db.doc(marker("eligible").path+"/turns/t1"),{provenance:{synthetic:true},billedPossible:true}],
@@ -29,9 +30,11 @@ test("real demo concurrent repair creates exactly one job and preserves blocked 
    ...["pending","complete","attention"].flatMap(id=>[[marker(id),{provenanceRevoked:true}],[job(id),row(id,id)]]),
    [marker("badjob"),{provenanceRevoked:true}],[job("badjob"),{...row("badjob"),uid:foreign}],
    [marker("stale"),{provenanceRevoked:true}],
+   [marker("account-race"),{provenanceRevoked:true}],
+   [marker("account-revoked"),{provenanceRevoked:true}],
    [marker("eligible",foreign),{provenanceRevoked:true}]
  ];
- const refs=[...new Set([...entries.map(([r])=>r.path),...ids.flatMap(id=>[marker(id).path,live(id).path,job(id).path]),job("eligible",foreign).path])].map(path=>db.doc(path));
+ const refs=[...new Set([...entries.map(([r])=>r.path),...ids.flatMap(id=>[marker(id).path,live(id).path,job(id).path]),job("eligible",foreign).path,accountMarker.path])].map(path=>db.doc(path));
  try{
    assert.equal(db.projectId,"demo-reflect-r139");
    assert.throws(()=>createLegacyQueueRepair({db,projectId,locallyEnabled:true}),/unsafe-legacy-repair/);
@@ -60,6 +63,28 @@ test("real demo concurrent repair creates exactly one job and preserves blocked 
    assert.deepEqual((await capture()).filter(r=>!except.has(r.path)),before.filter(r=>!except.has(r.path)));
    assert.equal((await job("stale").get()).exists,false);
    assert.equal((await job("eligible",foreign).get()).exists,false);
+   const [race,revoke]=await Promise.allSettled([
+     run("account-race"),accountMarker.set({schemaVersion:1})
+   ]);
+   assert.equal(revoke.status,"fulfilled");
+   const revoked=await accountMarker.get(),racedJob=await job("account-race").get();
+   assert.equal(revoked.exists,true);
+   if(race.status==="fulfilled"){
+     assert.deepEqual(race.value,{status:"queued",created:true});
+     assert.equal(racedJob.exists,true);
+     const a=racedJob.updateTime,b=revoked.updateTime;
+     assert.ok(a.seconds<b.seconds||(a.seconds===b.seconds&&a.nanoseconds<b.nanoseconds));
+   }else{
+     assert.equal(race.reason.message,"legacy-repair-unavailable");
+     assert.equal(racedJob.exists,false);
+   }
+   console.log("AD5_23B_REPAIR_REVOCATION_CONTENTION_PASS");
+   const afterRevocation=await capture();
+   for(const id of ["account-revoked","account-race","eligible"])
+     await assert.rejects(run(id),{message:"legacy-repair-unavailable"});
+   assert.deepEqual(await capture(),afterRevocation);
+   assert.equal((await job("account-revoked").get()).exists,false);
+   console.log("AD5_23B_REPAIR_REVOKED_NO_WRITE_PASS");
    console.log("R139_LEGACY_QUEUE_REPAIR_EMULATOR_PASS");
  }finally{
    try{const cleanup=db.batch();for(const ref of refs)cleanup.delete(ref);await cleanup.commit();}
