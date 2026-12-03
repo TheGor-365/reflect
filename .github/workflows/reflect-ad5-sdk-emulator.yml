@@ -33,6 +33,7 @@ jobs:
           - legacyFirestorePageAdapter
           - ownerTreeAudit
           - ownerTreeAuditCheckpoint
+          - ownerTreeBoundReplay
           - ownerTreeDisposition
           - ownerTreePageAdapter
           - ownerTreeReviewPlan
@@ -160,6 +161,7 @@ jobs:
             legacyFirestorePageAdapter) expected=1 ;;
             ownerTreeAudit) expected=1 ;;
             ownerTreeAuditCheckpoint) expected=1 ;;
+            ownerTreeBoundReplay) expected=1 ;;
             ownerTreeDisposition) expected=1 ;;
             ownerTreePageAdapter) expected=1 ;;
             ownerTreeReviewPlan) expected=1 ;;
