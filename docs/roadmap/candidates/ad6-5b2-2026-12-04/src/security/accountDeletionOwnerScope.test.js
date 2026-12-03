@@ -1,0 +1,64 @@
+import { createOwnerDeletionScope } from './accountDeletionOwnerScope';
+
+const uid = 'synthetic-owner';
+test('AD6.5b.2 scope seals before detachment, notifies once and drains admitted draft work', async () => {
+  const scope = createOwnerDeletionScope(uid);
+  let resolve;
+  const running = scope.draftFence.run(uid, () => new Promise(r => { resolve = r; }));
+  const detached = vi.fn(() => expect(scope.isOpen(uid)).toBe(false));
+  const notify = vi.fn(() => expect(scope.getSnapshot()).toBe(true));
+  const release = scope.registerDetach(uid, detached);
+  scope.subscribe(notify);
+  const done = scope.sealAndDrain(uid);
+  expect(detached).toHaveBeenCalledWith(true);
+  expect(notify).toHaveBeenCalledOnce();
+  expect(scope.sealAndDrain(uid)).toBe(done);
+  await expect(scope.draftFence.run(uid, () => null)).rejects.toThrow();
+  release();
+  expect(detached).toHaveBeenCalledOnce();
+  let settled = false;
+  done.then(() => { settled = true; });
+  await Promise.resolve();
+  expect(settled).toBe(false);
+  resolve();
+  await running;
+  expect(await done).toEqual({ status: 'draft-drained-listeners-detached' });
+});
+test('AD6.5b.2 scope rejects foreign owner and never reopens', async () => {
+  const scope = createOwnerDeletionScope(uid);
+  const detach = vi.fn();
+  expect(scope.isOpen('foreign')).toBe(false);
+  expect(() => scope.registerDetach('foreign', detach)).toThrow('owner-scope-mismatch');
+  expect(() => scope.sealAndDrain('foreign')).toThrow('owner-scope-mismatch');
+  expect(scope.isOpen(uid)).toBe(true);
+  await scope.sealAndDrain(uid);
+  const release = scope.registerDetach(uid, detach);
+  expect(detach).toHaveBeenCalledWith(true);
+  release();
+  expect(detach).toHaveBeenCalledOnce();
+  expect(scope.isOpen(uid)).toBe(false);
+});
+test('AD6.5b.2 detach failure reports attention and still detaches other listeners', async () => {
+  const scope = createOwnerDeletionScope(uid);
+  const failure = vi.fn(() => { throw Error('synthetic'); });
+  const other = vi.fn();
+  scope.registerDetach(uid, failure);
+  scope.registerDetach(uid, other);
+  expect(await scope.sealAndDrain(uid)).toEqual({ status: 'attention' });
+  expect(failure).toHaveBeenCalledOnce();
+  expect(other).toHaveBeenCalledOnce();
+  expect(scope.isOpen(uid)).toBe(false);
+});
+test('AD6.5b.2 ordinary unsubscribe unregisters without duplicate detachment', async () => {
+  const scope = createOwnerDeletionScope(uid);
+  const detach = vi.fn();
+  const release = scope.registerDetach(uid, detach);
+  const notify = vi.fn();
+  const unsubscribe = scope.subscribe(notify);
+  release();
+  release();
+  unsubscribe();
+  await scope.sealAndDrain(uid);
+  expect(detach).toHaveBeenCalledExactlyOnceWith(false);
+  expect(notify).not.toHaveBeenCalled();
+});
