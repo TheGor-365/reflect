@@ -1,9 +1,9 @@
 # Release matrix
-Baseline checked 2026-12-04, refresh per release. Subsequent active HEAD e362867792418d0f31aee9b5212c00e2b0f52c09 (+1 over anchor), exact two coordinator files; CI rechecked 18 success, 1 scope skip, 0 failed; AD6.5c.2 closed. Relative to historical Firebase anchor +347; Railway +551/-11 by ancestry, pending refreshed deployment verification. Earlier rows below refer to original audit anchor.
+Baseline reconciled 2026-12-04. AD6.5c.2 e3628677 CLOSED, 18 successful CI/1 historical skip, AD5 24/24. Active code c252fe576 (+1 exact three replacements), local 25/25 and guarded non-force publication closed; last CI 17 success/1 scope skip, AD5 matrix 47399565287 queued (8/24 successful jobs observed), no observed failure. Governance PR141 reconciled docs-only, integration after this CI; no deployment. Historic distance counts below anchored to b14b60a4, not refreshed release claims.
 | Surface | Exact version/evidence | Status |
 |---|---|---|
-| Active GitHub | b14b60a4eb82d5c240c76acb2cd7df6b8e8eccab / PR140 draft, 18 successful CI/1 skipped/0 failed, AD5 24/24 | scoped CI, not runtime |
-| Local review | 7198fb859bd5f44bf9a9f26b62ba0fe683dfd704 | clean detached, 15 behind anchor |
+| Active GitHub | c252fe57652d4c3504a0997f37ab34af9cbad0ef / PR140 draft, local 25/25; CI pending AD5 47399565287 | published source; no runtime activation |
+| Local review | 7198fb859bd5f44bf9a9f26b62ba0fe683dfd704 | original worktree unchanged per owner publication postflight; no new clean-state claim |
 | Desktop main | b3a72c240bd193e89346a0a5655861cc726f4d61 | old local main, active +1768 relative to anchor |
 | Firebase Hosting staging | d5fad3c9dc8832db2f069b43b52abdd1a724a786 historical owner 24 Nov | exact current live artifact not independently verified, active +346 |
 | Railway staging API | 1c4c121e0e449f1a9360e4fb4588dcf58352e699, deployment eb4d9244-6d37-48ca-a56e-bc7c9e17492e, 17 Nov, online 1/1 | diverged +550/-11 active vs API |
