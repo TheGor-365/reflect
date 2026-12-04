@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { collection, doc, setDoc } from 'firebase/firestore';
+import { collection, doc, setDoc, runTransaction } from 'firebase/firestore';
 import Diary from './Diary';
 import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
 import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
@@ -14,12 +14,18 @@ vi.mock('firebase/firestore', () => {
     collection: vi.fn((_db, path) => ({ path })),
     doc: vi.fn((coll) => ({ path: coll.path, id: `draft-id-${++sequence}` })),
     setDoc: vi.fn(),
+    runTransaction: vi.fn(),
     serverTimestamp: vi.fn(() => ({ kind: 'serverTime' })),
     Timestamp: { now: vi.fn(() => ({ kind: 'clientTime' })) }
   };
 });
 vi.mock('./DiaryNarrativeCard', () => ({
-  default: ({ entry }) => <div data-testid="diary-timeline-event">{entry.eventKey}</div>
+  default: ({ entry,onEditNote }) => <div data-testid="diary-timeline-event">{entry.eventKey}
+    {entry.type==='note' && onEditNote && <button onClick={()=>onEditNote({
+      noteId:entry.sourceId,entryIndex:entry.entryIndex,title:'New title',text:'Edited',
+      expectedVersion:1,editId:'synthetic-edit-1'
+    }).catch(()=>{})}>Test edit</button>}
+  </div>
 }));
 
 const renderDiary = () => render(
@@ -31,6 +37,7 @@ const noteInput = () => screen.getByPlaceholderText('Что у вас на ум�
 beforeEach(() => {
   vi.clearAllMocks();
   setDoc.mockReset().mockResolvedValue(undefined);
+  runTransaction.mockReset();
 });
 
 test('successful new note uses one Firestore ID and shows confirmed save status', async () => {
@@ -436,4 +443,45 @@ test('AD6.5c.3 mood creation is admitted and returns confirmed status', async ()
   expect(await screen.findByText('Сохранено')).toBeInTheDocument();
   expect(tab.locks.request).toHaveBeenCalledOnce();
   expect(setDoc).toHaveBeenCalledOnce();
+});
+
+const revisionNote={id:'note1',title:'Original',entries:[{text:'Prior',version:1,createdAt:{seconds:1790000000}}]};
+function renderRevisionDiary(tab) {
+  return render(<OwnerDeletionBoundary scope={tab.admission.workspaceScope} ownerUid={tab.uid}>
+    <Diary userId={tab.uid} diaryNotes={[revisionNote]} isLoading={false}/>
+  </OwnerDeletionBoundary>);
+}
+test('C1 note edit preserves prior version and holds lock through transaction settlement',async()=>{
+  const tab=writerFixture();
+  const tx={get:vi.fn(async()=>({exists:()=>true,data:()=>revisionNote})),update:vi.fn()};
+  let release;const pending=new Promise(r=>{release=r;});
+  runTransaction.mockImplementationOnce(async(_db,cb)=>{expect(tab.held()).toBe(true);await cb(tx);await pending;});
+  renderRevisionDiary(tab);
+  fireEvent.click(screen.getByRole('button',{name:'Test edit'}));
+  await waitFor(()=>expect(tx.update).toHaveBeenCalledOnce());
+  expect(tx.update.mock.calls[0][1].entries[0]).toMatchObject({text:'Edited',version:2,versions:[{text:'Prior',version:1}]});
+  expect(tab.held()).toBe(true);
+  await act(async()=>release());
+  expect(tab.held()).toBe(false);
+});
+test('C1 queued note edit cannot start after recovery intent',async()=>{
+  let release; const tab=writerFixture(new Promise(r=>{release=r;}));
+  renderRevisionDiary(tab);
+  fireEvent.click(screen.getByRole('button',{name:'Test edit'}));
+  await waitFor(()=>expect(tab.locks.request).toHaveBeenCalledOnce());
+  tab.intent(); await act(async()=>release());
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(runTransaction).not.toHaveBeenCalled();
+});
+test('C1 note edit rechecks recovery after asynchronous read',async()=>{
+  const tab=writerFixture();
+  let release; const pending=new Promise(r=>{release=r;});
+  const tx={get:vi.fn(()=>pending),update:vi.fn()};
+  runTransaction.mockImplementationOnce(async(_db,cb)=>cb(tx));
+  renderRevisionDiary(tab);
+  fireEvent.click(screen.getByRole('button',{name:'Test edit'}));
+  await waitFor(()=>expect(tx.get).toHaveBeenCalledOnce());
+  tab.intent();await act(async()=>release({exists:()=>true,data:()=>revisionNote}));
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(tx.update).not.toHaveBeenCalled();
 });

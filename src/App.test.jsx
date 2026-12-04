@@ -1,6 +1,6 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { getDoc, setDoc } from 'firebase/firestore';
+import { getDoc, setDoc, runTransaction, arrayUnion } from 'firebase/firestore';
 import { useAuth } from './hooks/useAuth';
 import { useFirestore } from './hooks/useFirestore';
 import App from './App';
@@ -32,7 +32,11 @@ vi.mock('./features/AISettings/AISettings', () => ({
   default: () => <div data-testid="ai-settings-content">AI Settings</div>
 }));
 vi.mock('./features/Diary/Diary', () => ({
-  default: () => <div data-testid="diary-content">Diary</div>
+  default: ({onAppend,onRenameSession}) => <div data-testid="diary-content">Diary
+    <button onClick={()=>onAppend({type:'note',id:'note1',data:{id:'note1'}})}>Test append</button>
+    <button onClick={()=>onAppend({type:'goal',id:'goal1',data:{id:'goal1'}})}>Test goal reflection</button>
+    <button onClick={()=>onRenameSession('session1','  Renamed  ').catch(()=>{})}>Test rename</button>
+  </div>
 }));
 vi.mock('./features/Goals/Goals', () => ({
   default: ({ onOpenGoalReturn }) =>
@@ -67,13 +71,17 @@ vi.mock('./components/modals/ProfileModal', () => ({
   </div>
 }));
 vi.mock('./components/modals/ContentModal', () => ({ default: () => null }));
-vi.mock('./components/modals/ReflectionModal', () => ({ default: () => null }));
+vi.mock('./components/modals/ReflectionModal', () => ({
+  default: ({onSave}) => <button onClick={()=>onSave('Synthetic addition').catch(()=>{})}>Test reflection save</button>
+}));
 vi.mock('./components/modals/ChecklistFeedbackModal', () => ({ default: () => null }));
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/');
   vi.clearAllMocks();
   setDoc.mockReset().mockResolvedValue(undefined);
+  runTransaction.mockReset();
+  arrayUnion.mockImplementation(value=>({union:value}));
   useAuth.mockReturnValue({ user: { uid: 'existing-account' }, isAuthReady: true, authError: null });
   useFirestore.mockReturnValue({ data: [], loading: false, error: null });
 });
@@ -337,4 +345,63 @@ test('AD6.5c.3 queued profile write is denied after recovery intent', async () =
   await act(async()=>release());
   expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
   expect(setDoc).not.toHaveBeenCalled();
+});
+
+function transactionWorkspace(tab) {
+  getDoc.mockResolvedValue({exists:()=>true,data:()=>({name:'Synthetic'})});
+  useFirestore.mockImplementation(kind=>({data:kind==='sessions'?[{id:'session1'}]:[],loading:false,error:null}));
+  return render(<App ownerDeletionScope={tab?.admission.workspaceScope}/>);
+}
+test.each([['Test append','entries'],['Test goal reflection','reflections']])(
+  'C1 %s retains array update under shared admission', async (button,field) => {
+    const tab=writerFixture();
+    const tx={get:vi.fn(async()=>({exists:()=>true,data:()=>({})})),update:vi.fn()};
+    let finish;
+    const settlement=new Promise(r=>{finish=r;});
+    runTransaction.mockImplementationOnce(async(_db,cb)=>{
+      expect(tab.held()).toBe(true); await cb(tx); await settlement;
+    });
+    transactionWorkspace(tab);
+    fireEvent.click(await screen.findByRole('button',{name:button}));
+    fireEvent.click(screen.getByRole('button',{name:'Test reflection save'}));
+    await waitFor(()=>expect(tx.update).toHaveBeenCalledOnce());
+    expect(tx.update.mock.calls[0][1]).toEqual({[field]:{union:expect.objectContaining({text:'Synthetic addition'})}});
+    expect(tab.held()).toBe(true);
+    await act(async()=>finish());
+    await waitFor(()=>expect(screen.queryByRole('button',{name:'Test reflection save'})).toBeNull());
+    expect(tab.held()).toBe(false);
+});
+test('C1 queued append denied before transaction after recovery intent',async()=>{
+  let release; const tab=writerFixture(new Promise(r=>{release=r;}));
+  transactionWorkspace(tab);
+  fireEvent.click(await screen.findByRole('button',{name:'Test append'}));
+  fireEvent.click(screen.getByRole('button',{name:'Test reflection save'}));
+  await waitFor(()=>expect(tab.locks.request).toHaveBeenCalledOnce());
+  tab.intent(); await act(async()=>release());
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(runTransaction).not.toHaveBeenCalled();
+});
+test('C1 rename holds admission across transaction retries and changes only title',async()=>{
+  const tab=writerFixture();
+  const tx={get:vi.fn(async()=>({exists:()=>true,data:()=>({})})),update:vi.fn()};
+  runTransaction.mockImplementationOnce(async(_db,cb)=>{
+    expect(tab.held()).toBe(true); await cb(tx); expect(tab.held()).toBe(true); await cb(tx);
+  });
+  transactionWorkspace(tab);
+  fireEvent.click(await screen.findByRole('button',{name:'Test rename'}));
+  await waitFor(()=>expect(tx.update).toHaveBeenCalledTimes(2));
+  expect(tx.update.mock.calls[1][1]).toEqual({title:'Renamed',titleSource:'user'});
+  expect(tab.locks.request).toHaveBeenCalledOnce();
+});
+test('C1 rename rechecks recovery after transaction read before mutation',async()=>{
+  const tab=writerFixture();
+  let release; const pending=new Promise(r=>{release=r;});
+  const tx={get:vi.fn(()=>pending),update:vi.fn()};
+  runTransaction.mockImplementationOnce(async(_db,cb)=>cb(tx));
+  transactionWorkspace(tab);
+  fireEvent.click(await screen.findByRole('button',{name:'Test rename'}));
+  await waitFor(()=>expect(tx.get).toHaveBeenCalledOnce());
+  tab.intent(); await act(async()=>release({exists:()=>true,data:()=>({})}));
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(tx.update).not.toHaveBeenCalled();
 });

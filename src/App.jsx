@@ -250,10 +250,15 @@ function AppWorkspace({ authState }) {
     }
   };
 
+  const currentWorkspace = () => activeProfileBinding.current === profileBinding &&
+    ownerMutationOpen(ownerScope, userId);
+  const assertWorkspace = () => {
+    if (!currentWorkspace()) throw new Error('Контекст пользователя изменился. Запись не выполнена.');
+  };
   const handleSaveReflection = async (text) => {
     const targetEntry = reflectionGoal || editingNote;
     if (!targetEntry || !text.trim() || !db || !userId ||
-        targetEntry.editOwnerUid !== userId) {
+        targetEntry.editOwnerUid !== userId || targetEntry.editBinding !== profileBinding) {
       throw new Error('Контекст пользователя изменился. Запись не выполнена.');
     }
 
@@ -261,34 +266,32 @@ function AppWorkspace({ authState }) {
     const collectionName = isGoal ? 'goals' : 'diaryNotes';
     const fieldToUpdate = isGoal ? 'reflections' : 'entries';
     
-    const entryId = targetEntry.id || targetEntry.data.id;
+    const entryId = targetEntry.id || targetEntry.data?.id;
     if (!entryId) {
-      console.error("Cannot save reflection, entry ID is missing.");
-      return;
+      throw new Error('Исходная запись не найдена.');
     }
 
     const owner = userId;
-    const entryRef = doc(db, `artifacts/${appId}/users/${owner}/${collectionName}`, entryId);
-    const newSubEntry = { text, createdAt: Timestamp.now() };
-    
-    // Writing a reflection is NOT evidence that the entire goal was
-    // completed. Completion is an explicit action on the Goals board.
-    const updatePayload = { [fieldToUpdate]: arrayUnion(newSubEntry) };
-    await runTransaction(db, async tx => {
-      const snapshot = await tx.get(entryRef);
-      if (!snapshot.exists()) throw new Error('Исходная запись больше не существует.');
-      if (isArchivedRecord(snapshot.data())) {
-        throw new Error('Запись в архиве. Восстановите её перед дополнением.');
-      }
-      if (activeOwnerRef.current !== owner) {
-        throw new Error('Контекст пользователя изменился. Запись не выполнена.');
-      }
-      tx.update(entryRef, updatePayload);
+    await runOwnerMutation(ownerScope, owner, async () => {
+      assertWorkspace();
+      const entryRef = doc(db, `artifacts/${appId}/users/${owner}/${collectionName}`, entryId);
+      const newSubEntry = { text, createdAt: Timestamp.now() };
+      // A reflection does not complete a goal. Preserve the existing array update.
+      const updatePayload = { [fieldToUpdate]: arrayUnion(newSubEntry) };
+      await runTransaction(db, async tx => {
+        assertWorkspace();
+        const snapshot = await tx.get(entryRef);
+        assertWorkspace();
+        if (!snapshot.exists()) throw new Error('Исходная запись больше не существует.');
+        if (isArchivedRecord(snapshot.data())) {
+          throw new Error('Запись в архиве. Восстановите её перед дополнением.');
+        }
+        tx.update(entryRef, updatePayload);
+      });
     });
-    if (activeOwnerRef.current === owner) {
-      setReflectionGoal(null);
-      setEditingNote(null);
-    }
+    assertWorkspace();
+    setReflectionGoal(current => current === targetEntry ? null : current);
+    setEditingNote(current => current === targetEntry ? null : current);
   };
   
   const handleSaveFeedback = async feedback => {
@@ -308,9 +311,11 @@ function AppWorkspace({ authState }) {
 
   const handleAppendToEntry = (entry) => {
     if (entry.type === 'goal') {
-      setReflectionGoal({ ...entry, editOwnerUid: userId });
+      setEditingNote(null);
+      setReflectionGoal({ ...entry, editOwnerUid: userId, editBinding: profileBinding });
     } else if (entry.type === 'note') {
-      setEditingNote({ ...entry, editOwnerUid: userId });
+      setReflectionGoal(null);
+      setEditingNote({ ...entry, editOwnerUid: userId, editBinding: profileBinding });
     }
   };
 
@@ -325,18 +330,21 @@ function AppWorkspace({ authState }) {
     // Only the title field is updated; no transcript, event history or
     // user-authored journal content is modified.
     const owner = userId;
-    const ref = doc(db, `artifacts/${appId}/users/${owner}/sessions`, sessionId);
-    await runTransaction(db, async tx => {
-      const snapshot = await tx.get(ref);
-      if (!snapshot.exists()) throw new Error('Сеанс больше не существует.');
-      if (isArchivedRecord(snapshot.data())) {
-        throw new Error('Сеанс в архиве. Восстановите его перед переименованием.');
-      }
-      if (activeOwnerRef.current !== owner) {
-        throw new Error('Контекст пользователя изменился. Запись не выполнена.');
-      }
-      tx.update(ref, { title: cleaned, titleSource: 'user' });
+    await runOwnerMutation(ownerScope, owner, async () => {
+      assertWorkspace();
+      const ref = doc(db, `artifacts/${appId}/users/${owner}/sessions`, sessionId);
+      await runTransaction(db, async tx => {
+        assertWorkspace();
+        const snapshot = await tx.get(ref);
+        assertWorkspace();
+        if (!snapshot.exists()) throw new Error('Сеанс больше не существует.');
+        if (isArchivedRecord(snapshot.data())) {
+          throw new Error('Сеанс в архиве. Восстановите его перед переименованием.');
+        }
+        tx.update(ref, { title: cleaned, titleSource: 'user' });
+      });
     });
+    assertWorkspace();
   };
 
   const navigateToTab = (tab) => {
@@ -627,7 +635,7 @@ function AppWorkspace({ authState }) {
       <a className="reflect-skip-link" href="#reflect-main">Перейти к содержимому</a>
 
       {feedbackGoal?.feedbackOwnerUid === userId && <ChecklistFeedbackModal goal={feedbackGoal} onSave={handleSaveFeedback} onCancel={() => setFeedbackGoal(null)} />}
-      {(reflectionGoal || editingNote) && <ReflectionModal entry={reflectionGoal || editingNote} onSave={handleSaveReflection} onCancel={() => {setReflectionGoal(null); setEditingNote(null);}} />}
+      {(reflectionGoal || editingNote)?.editBinding === profileBinding && <ReflectionModal entry={reflectionGoal || editingNote} onSave={handleSaveReflection} onCancel={() => {setReflectionGoal(null); setEditingNote(null);}} />}
       {viewingContent && <ContentModal content={viewingContent} onClose={() => setViewingContent(null)} />}
 
       <Sidebar
