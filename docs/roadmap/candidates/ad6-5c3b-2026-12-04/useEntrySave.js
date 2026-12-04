@@ -35,7 +35,7 @@ export const useEntrySave = (collectionName, userId, onConfirmed) => {
     return () => { if (activeRef.current === binding) activeRef.current = null; };
   }, [binding]);
 
-  const save = useCallback(async (payload) => {
+  const save = useCallback(async (payload, finalizeConfirmed) => {
     const current = () => activeRef.current === binding && ownerMutationOpen(scope, userId);
     if (busyRef.current === binding) return false;
     if (!db || !current()) {
@@ -58,13 +58,24 @@ export const useEntrySave = (collectionName, userId, onConfirmed) => {
         await setDoc(entryRef, { ...payload, createdAt: serverTimestamp() }, { merge: true });
         if (!current()) return false;
         pendingRef.current = null;
-        setStatus('saved');
         try {
           onConfirmedRef.current?.({ ...payload, id: entryRef.id, createdAt: Timestamp.now() });
         } catch { /* UI projection errors cannot undo a confirmed Firestore write. */ }
         return true;
       });
-      return confirmed === true && current();
+      if (confirmed !== true || !current()) return false;
+      // The shared admission lock is released before finalizing the form.
+      // Local encrypted-draft discard may itself request a shared lock:
+      // never nest it behind a waiting exclusive deletion lock. Keep the
+      // submission busy until finalization, then publish "saved" together
+      // with the cleared form. A post-commit UI error cannot make an already
+      // confirmed write retryable or allocate a second document.
+      try {
+        await finalizeConfirmed?.(current);
+      } catch { /* The Firestore write has already been confirmed. */ }
+      if (!current()) return false;
+      setStatus('saved');
+      return true;
     } catch (error) {
       console.error(`Firestore ${collectionName} write failed:`, error?.code || 'unknown');
       if (current()) setStatus('error');

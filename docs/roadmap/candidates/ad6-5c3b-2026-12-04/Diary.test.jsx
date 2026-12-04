@@ -409,6 +409,7 @@ test('AD6.5c.3 journal holds shared admission through SDK settlement and retains
   expect(await screen.findByText('Сохранено')).toBeInTheDocument();
   expect(setDoc.mock.calls[1][0]).toBe(firstRef);
   expect(doc).toHaveBeenCalledOnce();
+  expect(noteInput()).toHaveValue('');
 });
 test('AD6.5c.3 queued journal write cannot allocate or write after recovery intent', async () => {
   let release;
