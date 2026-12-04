@@ -4,7 +4,7 @@ Repository TheGor-365/reflect. Source branch fix/reflect-goal-suggestion-eligibi
 Authoritative history: docs/roadmap/REFLECT_P0_MEANINGFUL_E2E_SCENARIO_2026-11-24.md. This compact execution plan supersedes scattered NEXT instructions for ordering only, not historical evidence or safety gates.
 
 ## 0. Resume exact checkpoint
-**Current next gate:** AD6.5c.2 — design and author isolated demo-only shared same-origin owner admission/drain coordinator reusing existing recovery and owner scope. AD6.5c.1 bounded client lexical census CLOSED (146/146 source files fetched and reviewed for direct paths at exact HEAD `b14b60a4eb82d5c240c76acb2cd7df6b8e8eccab`; evidence: [AD6.5c client writer census](evidence/AD6_5C_CLIENT_WRITER_CENSUS_2026-12-04.md)). No repeat of bounded scan on unchanged HEAD. Actual writer call-chain/SDK/Rules/server closure, cross-tab enforcement and cleanup composition OPEN. AD6.6 local 38/38, publication and exact-head CI 18 success/1 historical scope skip, AD5 Matrix 24/24 CLOSED; no rerun/repush. AD6.7 OPEN. Production identity mutation exclusion remains RELEASE BLOCKER; no merge/deploy/runtime activation.
+**Current next gate:** AD6.5c.2 local targeted validation — two-file isolated demo-only same-origin admission coordinator candidate authored (12 named tests, NOT executed) in [candidate directory](candidates/ad6-5c2-2026-12-04/README.md). AD6.5c.1 bounded client lexical census CLOSED; no repeat. Validate exact candidate in isolated archive of b14b60a4eb82d5c240c76acb2cd7df6b8e8eccab; then guarded publication and CI before actual writer wiring. AD6.5c.3 SDK/Rules/server closure, c.4 cleanup, c.5 integrated browser validation, AD6.7 OPEN. AD6.6 local/publication/CI CLOSED; no rerun. Production identity mutation exclusion RELEASE BLOCKER; no merge/deploy/runtime activation.
 
 ## 0.0. Active execution checklist — authoritative resume index (2026-12-03)
 
@@ -100,7 +100,8 @@ Read this checklist and Current next gate FIRST. Checked means verified within t
 - [x] AD6.5b.2 existing-log postflight and exact nine-file publication verified at `578490a1311d495d326e59e2e3eae9af71cfc7bf`; no repush.
 - [x] AD6.5b.2 exact-head Cloud CI on `578490a13`: 18 success/1 scope skip; AD5 matrix 24/24.
 - [x] AD6.5c.1 bounded client direct-call lexical census: all 146 JS/JSX/MJS/TS/TSX source files in exact non-truncated src tree fetched; high-risk paths and selected server/Rules inspected, inventory persisted; no repeat on unchanged HEAD. Not full call-graph or deployed-policy verification.
-- [ ] **CURRENT: AD6.5c.2** author isolated demo-only cooperating same-origin admission/drain coordinator; reuse recovery and owner scope, fail closed on missing lock/storage.
+- [x] AD6.5c.2 isolated demo-only same-origin coordinator and 12 named test candidate authored (docs-only; not execution).
+- [ ] **CURRENT: AD6.5c.2** targeted candidate Vitest 12/12, exact blob/postflight validation, guarded publication and exact-head CI. No runtime wiring or claims of native browser enforcement.
 - [ ] AD6.5c.3 integrate actual writer boundaries and reconcile indirect calls, SDK/offline queues, server handler/fence and Rules coverage; no false drain acknowledgement.
 - [ ] AD6.5c.4 actual correlated accepted-owner cleanup composition and recovery handoff prerequisites.
 - [ ] AD6.5c.5 targeted isolated validation, real browser multi-tab evidence, guarded publication and exact-head CI; overall AD6.5 OPEN.
