@@ -4,7 +4,7 @@ Repository TheGor-365/reflect. Source branch fix/reflect-goal-suggestion-eligibi
 Authoritative history: docs/roadmap/REFLECT_P0_MEANINGFUL_E2E_SCENARIO_2026-11-24.md. This compact execution plan supersedes scattered NEXT instructions for ordering only, not historical evidence or safety gates.
 
 ## 0. Resume exact checkpoint
-**Current next gate:** AD6.5c.3a targeted validation of isolated encrypted-draft writer integration candidate (3 replacement files, 4 new component tests; 25 tests total = 4 new + 21 affected regression; NOT executed). Source HEAD e362867792418d0f31aee9b5212c00e2b0f52c09; AD6.5c.2 local 12/12 and guarded exact two-file publication CLOSED; Cloud CI OPEN ({"queued":1,"skipped":1,"success":17}, AD5 matrix 47393888279 queued). No unrelated reruns. AD6.5c.3 broader writer/SDK/Rules/server closure, c.4 cleanup, c.5 real-browser validation, AD6.7 OPEN; AD6.3a identity exclusion RELEASE BLOCKER. No runtime activation, merge or deploy.
+**Current next gate:** AD6.5c.3a guarded non-force publication of exactly three locally tested encrypted-draft admission replacements, then exact-head CI. Owner AD6_5C3A_TARGETED_VITEST_PASS on e362867792418d0f31aee9b5212c00e2b0f52c09, candidate aac3c22ec38d571a9df39a7f5fb54374ae76e04b: 2/2 suites, 25/25 (4 new +21 affected regressions), exact nine baseline and three candidate blobs, postflight PASS. AD6.5c.2 exact-head Cloud CI CLOSED: 18 success/1 historical scope skip, AD5 matrix 47393888279 24/24; no rerun. AD6.5c.3a authoring/local validation CLOSED; no rerun. AD6.5c.3 broader writer/SDK/Rules/server closure, c.4 cleanup, c.5 native browser validation and AD6.7 OPEN; AD6.3a production identity exclusion RELEASE BLOCKER. No merge/deploy/runtime activation.
 
 ## 0.0. Active execution checklist — authoritative resume index (2026-12-03)
 
@@ -103,9 +103,11 @@ Read this checklist and Current next gate FIRST. Checked means verified within t
 - [x] AD6.5c.2 isolated demo-only same-origin coordinator and 12 named test candidate authored (docs-only; not execution).
 - [x] AD6.5c.2 targeted local Vitest and postflight: 1/1 suite, 12/12 tests; exact five baseline and two candidate blobs, original worktree unchanged; no rerun.
 - [x] AD6.5c.2 guarded non-force publication of exact two tested files at `e362867792418d0f31aee9b5212c00e2b0f52c09`; owner postflight and GitHub readback verified; no repush.
-- [ ] AD6.5c.2 exact-head Cloud CI: {"queued":1,"skipped":1,"success":17}, AD5 matrix 47393888279 queued. No runtime wiring or claim of native browser enforcement.
+- [x] AD6.5c.2 exact-head Cloud CI: 18 success/1 historical scope skip, 0 pending/failure; AD5 matrix 47393888279 completed success, 24/24 jobs. No rerun.
 - [x] AD6.5c.3a encrypted-draft control admission candidate authored in [candidate directory](candidates/ad6-5c3a-2026-12-04/README.md); exact three replacements, 4 new tests, not executed.
-- [ ] **CURRENT: AD6.5c.3a** local targeted 2 suites/25 tests, postflight, guarded publication after preceding CI and exact-head CI.
+- [x] AD6.5c.3a local targeted Vitest: 2/2 suites, 25/25 tests (4 new +21 regression), nine baseline and three candidate blobs matched, strict result/postflight PASS; no rerun.
+- [ ] **CURRENT: AD6.5c.3a** guarded non-force publication of exact three tested replacements; verify parent/delta/remote blobs.
+- [ ] AD6.5c.3a exact-head Cloud CI following publication.
 - [ ] AD6.5c.3 remaining actual writer boundaries, browser event adapter, SDK/offline queues, server handler/fence and Rules coverage; no false drain acknowledgement.
 - [ ] AD6.5c.4 actual correlated accepted-owner cleanup composition and recovery handoff prerequisites.
 - [ ] AD6.5c.5 targeted isolated validation, real browser multi-tab evidence, guarded publication and exact-head CI; overall AD6.5 OPEN.
