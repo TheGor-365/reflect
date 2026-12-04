@@ -1,10 +1,12 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { getDoc } from 'firebase/firestore';
+import { getDoc, setDoc } from 'firebase/firestore';
 import { useAuth } from './hooks/useAuth';
 import { useFirestore } from './hooks/useFirestore';
 import App from './App';
 import { createOwnerDeletionScope } from './security/accountDeletionOwnerScope';
+import { createDemoOwnerAdmission } from './security/accountDeletionAdmission';
+import { createAccountDeletionRecovery } from './security/accountDeletionRecovery.mjs';
 
 vi.mock('./firebase/config', () => ({ db: {}, appId: 'reflect-8fdc8' }));
 vi.mock('firebase/firestore', () => ({
@@ -60,7 +62,9 @@ vi.mock('./components/modals/AccountAccess', () => ({
   </div>
 }));
 vi.mock('./components/modals/ProfileModal', () => ({
-  default: () => <div data-testid="profile-modal">Profile</div>
+  default: ({onSave}) => <div data-testid="profile-modal">Profile
+    <button type="button" onClick={()=>onSave({name:'Synthetic profile'})}>Test profile save</button>
+  </div>
 }));
 vi.mock('./components/modals/ContentModal', () => ({ default: () => null }));
 vi.mock('./components/modals/ReflectionModal', () => ({ default: () => null }));
@@ -69,6 +73,7 @@ vi.mock('./components/modals/ChecklistFeedbackModal', () => ({ default: () => nu
 beforeEach(() => {
   window.history.replaceState(null, '', '/');
   vi.clearAllMocks();
+  setDoc.mockReset().mockResolvedValue(undefined);
   useAuth.mockReturnValue({ user: { uid: 'existing-account' }, isAuthReady: true, authError: null });
   useFirestore.mockReturnValue({ data: [], loading: false, error: null });
 });
@@ -273,4 +278,63 @@ test('AD6.6 recovery-blocked Auth gate renders no guest or owner workspace', () 
   expect(screen.queryByTestId('diary-content')).toBeNull();
   expect(useFirestore).not.toHaveBeenCalled();
   expect(getDoc).not.toHaveBeenCalled();
+});
+
+// Real coordinator, deterministic injected LockManager callback. Native
+// browser/remote SDK drain is not established by this component test.
+function writerFixture(waiting = Promise.resolve()) {
+  const uid = 'existing-account';
+  const scope = createOwnerDeletionScope(uid);
+  const rows = new Map();
+  const storage = {getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v)};
+  const recovery = createAccountDeletionRecovery({storage});
+  let held = false;
+  const locks = {request:vi.fn(async(name,{mode,signal},callback)=>{
+    expect(mode).toBe('shared');
+    await waiting;
+    if (signal.aborted) throw Error('queued-aborted');
+    held = true;
+    try { return await callback({name,mode}); }
+    finally { held = false; }
+  })};
+  const admission = createDemoOwnerAdmission({enabled:true,origin:'http://127.0.0.1:18081',
+    ownerUid:uid,auth:{currentUser:{uid}},storage,locks,scope,
+    transport:{start:vi.fn(),retry:vi.fn(),checkStatus:vi.fn()},waitMs:3000});
+  return {uid,scope,admission,recovery,locks,held:()=>held,
+    intent:()=>recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true})};
+}
+
+test('AD6.5c.3 profile retains default save behavior and merge semantics', async () => {
+  getDoc.mockResolvedValue({exists:()=>false});
+  render(<App/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Test profile save'}));
+  expect(await screen.findByTestId('diary-content')).toBeInTheDocument();
+  expect(setDoc).toHaveBeenCalledExactlyOnceWith(expect.anything(),{name:'Synthetic profile'},{merge:true});
+});
+test('AD6.5c.3 profile holds shared admission until actual write settles', async () => {
+  const tab = writerFixture();
+  let resolve;
+  setDoc.mockImplementationOnce(()=>{expect(tab.held()).toBe(true);return new Promise(r=>{resolve=r;});});
+  getDoc.mockResolvedValue({exists:()=>false});
+  render(<App ownerDeletionScope={tab.admission.workspaceScope}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Test profile save'}));
+  await waitFor(()=>expect(setDoc).toHaveBeenCalledOnce());
+  expect(tab.held()).toBe(true);
+  expect(screen.getByTestId('profile-modal')).toBeInTheDocument();
+  await act(async()=>resolve());
+  expect(await screen.findByTestId('diary-content')).toBeInTheDocument();
+  expect(tab.held()).toBe(false);
+});
+test('AD6.5c.3 queued profile write is denied after recovery intent', async () => {
+  let release;
+  const tab = writerFixture(new Promise(r=>{release=r;}));
+  getDoc.mockResolvedValue({exists:()=>false});
+  render(<App ownerDeletionScope={tab.admission.workspaceScope}/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Test profile save'}));
+  await waitFor(()=>expect(tab.locks.request).toHaveBeenCalledOnce());
+  expect(setDoc).not.toHaveBeenCalled();
+  tab.intent();
+  await act(async()=>release());
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(setDoc).not.toHaveBeenCalled();
 });

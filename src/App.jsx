@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { doc, getDoc, setDoc, runTransaction, arrayUnion, Timestamp } from 'firebase/firestore';
 import { db, appId } from './firebase/config';
 import { useAuth } from './hooks/useAuth';
 import { useFirestore } from './hooks/useFirestore';
-import { OwnerDeletionBoundary } from './security/OwnerDeletionContext';
+import { OwnerDeletionBoundary, useOwnerDeletionScope } from './security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from './security/ownerMutationAdmission';
 
 import Sidebar from './components/layout/Sidebar';
 import Header from './components/layout/Header';
@@ -55,6 +56,11 @@ function AppWorkspace({ authState }) {
   const userId = user?.uid;
   const activeOwnerRef = useRef(userId);
   activeOwnerRef.current = userId;
+  const ownerScope = useOwnerDeletionScope();
+  const profileBinding = useMemo(() => ({userId, ownerScope}), [userId, ownerScope]);
+  const activeProfileBinding = useRef(profileBinding);
+  activeProfileBinding.current = profileBinding;
+  const profileBusyRef = useRef(null);
 
   const { data: sessions, loading: sessionsLoading, error: sessionsError } = useFirestore('sessions', userId);
   const { data: goals, loading: goalsLoading, error: goalsError } = useFirestore('goals', userId);
@@ -73,6 +79,14 @@ function AppWorkspace({ authState }) {
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [allowGuestProfile, setAllowGuestProfile] = useState(false);
   const profile = profileState.uid === userId ? profileState.data : null;
+  useEffect(() => {
+    activeProfileBinding.current = profileBinding;
+    profileBusyRef.current = null;
+    setProfileSaving(false);
+    return () => {
+      if (activeProfileBinding.current === profileBinding) activeProfileBinding.current = null;
+    };
+  }, [profileBinding]);
 
   useEffect(() => {
     // Never inherit account portal choices from the previous signed-in UID.
@@ -206,23 +220,33 @@ function AppWorkspace({ authState }) {
 
   // --- Handlers ---
   const handleSaveProfile = async (profileData) => {
-    if (!userId || !db || profileSaving) return;
-    const profileRef = doc(db, `artifacts/${appId}/users/${userId}/profiles`, 'userProfile');
+    const current = () => activeProfileBinding.current === profileBinding &&
+      ownerMutationOpen(ownerScope, userId);
+    if (!db || !current() || profileBusyRef.current === profileBinding) return;
+    profileBusyRef.current = profileBinding;
     setProfileSaving(true);
     setProfileSaveError(null);
     try {
-      // Preserve any existing profile fields not handled by this simple modal.
-      await setDoc(profileRef, profileData, { merge: true });
-      setProfileState({
-        uid: userId, status: 'ready',
-        data: { ...(profile || {}), ...profileData }, error: null
+      await runOwnerMutation(ownerScope, userId, async () => {
+        if (!current()) throw Error('account-admission-blocked');
+        const profileRef = doc(db, `artifacts/${appId}/users/${userId}/profiles`, 'userProfile');
+        // Preserve any existing profile fields not handled by this modal.
+        await setDoc(profileRef, profileData, { merge: true });
+        if (!current()) return;
+        setProfileState({
+          uid: userId, status: 'ready',
+          data: { ...(profile || {}), ...profileData }, error: null
+        });
+        setShowProfileModal(false);
       });
-      setShowProfileModal(false);
     } catch (error) {
       console.error('Profile save failed:', error?.code || 'unknown');
-      setProfileSaveError('Не удалось сохранить профиль. Проверьте соединение и повторите попытку.');
+      if (current()) setProfileSaveError('Не удалось сохранить профиль. Проверьте соединение и повторите попытку.');
     } finally {
-      setProfileSaving(false);
+      if (profileBusyRef.current === profileBinding) {
+        profileBusyRef.current = null;
+        if (current()) setProfileSaving(false);
+      }
     }
   };
 

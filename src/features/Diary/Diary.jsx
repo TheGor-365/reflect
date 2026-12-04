@@ -214,14 +214,19 @@ const Diary = ({
     const content = newDiaryNote.text.trim();
     if (!content) return;
     const title = newDiaryNote.title.trim();
-    const confirmed = await noteSave.save({
+    await noteSave.save({
       title, entries: [{ text: content, createdAt: Timestamp.now() }]
+    }, async isCurrent => {
+      try {
+        await noteDraftRef.current?.clearAfterCommit();
+      } finally {
+        // The owner or scope can change while local discard is queued.
+        if (isCurrent()) {
+          setNewDiaryNote({ title: '', text: '' });
+          setShowTitle(false);
+        }
+      }
     });
-    if (confirmed) {
-      await noteDraftRef.current?.clearAfterCommit();
-      setNewDiaryNote({ title: '', text: '' });
-      setShowTitle(false);
-    }
   };
 
   const handleEditNote = async ({ noteId, entryIndex, title, text, expectedVersion, editId }) => {
@@ -245,15 +250,15 @@ const Diary = ({
   const handleSaveMood = async event => {
     event.preventDefault();
     if (!selectedMood.type) return;
-    const confirmed = await moodSave.save({
+    await moodSave.save({
       mood: selectedMood.type, intensity: selectedMood.intensity,
       comment: moodComment.trim()
-    });
-    if (confirmed) {
+    }, isCurrent => {
+      if (!isCurrent()) return;
       setSelectedMood({ type: null, intensity: 3 });
       setMoodComment('');
       setMoodOpen(false);
-    }
+    });
   };
 
   return (
