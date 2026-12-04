@@ -4,7 +4,7 @@ Repository TheGor-365/reflect. Source branch fix/reflect-goal-suggestion-eligibi
 Authoritative history: docs/roadmap/REFLECT_P0_MEANINGFUL_E2E_SCENARIO_2026-11-24.md. This compact execution plan supersedes scattered NEXT instructions for ordering only, not historical evidence or safety gates.
 
 ## 0. Resume exact checkpoint
-**Current next gate:** AD6.5c.3a guarded non-force publication of exactly three locally tested encrypted-draft admission replacements, then exact-head CI. Owner AD6_5C3A_TARGETED_VITEST_PASS on e362867792418d0f31aee9b5212c00e2b0f52c09, candidate aac3c22ec38d571a9df39a7f5fb54374ae76e04b: 2/2 suites, 25/25 (4 new +21 affected regressions), exact nine baseline and three candidate blobs, postflight PASS. AD6.5c.2 exact-head Cloud CI CLOSED: 18 success/1 historical scope skip, AD5 matrix 47393888279 24/24; no rerun. AD6.5c.3a authoring/local validation CLOSED; no rerun. AD6.5c.3 broader writer/SDK/Rules/server closure, c.4 cleanup, c.5 native browser validation and AD6.7 OPEN; AD6.3a production identity exclusion RELEASE BLOCKER. No merge/deploy/runtime activation.
+**Historical checkpoint — superseded for ordering by [CURRENT.md](https://github.com/TheGor-365/reflect/blob/f29aa505e7c9678cf253e96d033f5ac82dc301c7/docs/release_control/CURRENT.md).** Governance PR141 integrated in active PR140 at f29aa505, exact eight Markdown additions, no code/config/workflow changes. AD6.5c.3a publication c252fe576 and exact-head CI CLOSED; preserve historic gates, do not rerun. Continue one C1 work item via CURRENT, not this historical queue.
 
 ## 0.0. Active execution checklist — authoritative resume index (2026-12-03)
 
@@ -106,8 +106,8 @@ Read this checklist and Current next gate FIRST. Checked means verified within t
 - [x] AD6.5c.2 exact-head Cloud CI: 18 success/1 historical scope skip, 0 pending/failure; AD5 matrix 47393888279 completed success, 24/24 jobs. No rerun.
 - [x] AD6.5c.3a encrypted-draft control admission candidate authored in [candidate directory](candidates/ad6-5c3a-2026-12-04/README.md); exact three replacements, 4 new tests, not executed.
 - [x] AD6.5c.3a local targeted Vitest: 2/2 suites, 25/25 tests (4 new +21 regression), nine baseline and three candidate blobs matched, strict result/postflight PASS; no rerun.
-- [ ] **CURRENT: AD6.5c.3a** guarded non-force publication of exact three tested replacements; verify parent/delta/remote blobs.
-- [ ] AD6.5c.3a exact-head Cloud CI following publication.
+- [x] AD6.5c.3a guarded non-force publication of exact three tested replacements at c252fe57652d4c3504a0997f37ab34af9cbad0ef; exact parent/delta/remote blobs and unchanged worktree confirmed.
+- [x] AD6.5c.3a exact-head Cloud CI on c252fe576: 18 success, 1 scope skip, AD5 47399565287 24/24; no rerun.
 - [ ] AD6.5c.3 remaining actual writer boundaries, browser event adapter, SDK/offline queues, server handler/fence and Rules coverage; no false drain acknowledgement.
 - [ ] AD6.5c.4 actual correlated accepted-owner cleanup composition and recovery handoff prerequisites.
 - [ ] AD6.5c.5 targeted isolated validation, real browser multi-tab evidence, guarded publication and exact-head CI; overall AD6.5 OPEN.
