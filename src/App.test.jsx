@@ -17,6 +17,7 @@ vi.mock('firebase/firestore', () => ({
   runTransaction: vi.fn(),
   arrayUnion: vi.fn(),
   serverTimestamp: vi.fn(()=>({kind:'serverTime'})),
+  deleteField: vi.fn(()=>({kind:'deleteField'})),
   Timestamp: { now: vi.fn() }
 }));
 vi.mock('./hooks/useAuth', () => ({ useAuth: vi.fn() }));
@@ -26,6 +27,8 @@ vi.mock('./components/layout/Sidebar', () => ({
     <button type="button" onClick={() => changeTab('aiSettings')}>AI Settings nav</button>
     <button type="button" onClick={() => changeTab('diary')}>Diary nav</button>
     <button type="button" onClick={() => changeTab('goals')}>Goals nav</button>
+    <button type="button" onClick={() => changeTab('sessions')}>Sessions nav</button>
+    <button type="button" onClick={() => changeTab('recommendations')}>Recommendations nav</button>
   </nav>
 }));
 vi.mock('./components/layout/Header', () => ({ default: () => null }));
@@ -40,18 +43,25 @@ vi.mock('./features/Diary/Diary', () => ({
   </div>
 }));
 vi.mock('./features/Goals/Goals', () => ({
-  default: ({ onOpenGoalReturn,onFeedback }) => <>
+  default: ({ onOpenGoalReturn,onFeedback,onSetArchived }) => <>
     <button type="button" onClick={() => onOpenGoalReturn?.('linked-goal')}>
       Test direct return
     </button>
     <button type="button" onClick={()=>onFeedback({id:'goal1',text:'Synthetic',status:'completed'})}>Test feedback</button>
+    <button type="button" onClick={()=>onSetArchived('goal1',true).catch(()=>{})}>Test archive goal</button>
   </>
 }));
 vi.mock('./features/Sessions/Sessions', () => ({
-  default: ({ returnGoalIntent, currentSessionId }) =>
+  default: ({ returnGoalIntent, currentSessionId,onSetArchived }) =>
     <div data-testid="session-intent">
       {currentSessionId}|{returnGoalIntent?.goalId || 'none'}
+      <button type="button" onClick={()=>onSetArchived('session1',false).catch(()=>{})}>Test restore session</button>
     </div>
+}));
+vi.mock('./features/Recommendations/Recommendations', () => ({
+  default: ({onSetArchived}) => <button type="button" onClick={()=>onSetArchived({
+    sessionId:'session1',assistantMessageId:'a1',index:0
+  },true).catch(()=>{})}>Test archive recommendation</button>
 }));
 vi.mock('./features/SessionSchema/SessionSchema', () => ({ default: () => null }));
 vi.mock('./components/common/Loader', () => ({
@@ -432,6 +442,45 @@ test('C1 queued goal feedback cannot dispatch after recovery intent',async()=>{
   fireEvent.click(await screen.findByRole('button',{name:'Goals nav'}));
   fireEvent.click(await screen.findByRole('button',{name:'Test feedback'}));
   fireEvent.click(screen.getByRole('button',{name:'Test feedback save'}));
+  await waitFor(()=>expect(tab.locks.request).toHaveBeenCalledOnce());
+  tab.intent();await act(async()=>release());
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(runTransaction).not.toHaveBeenCalled();
+});
+
+const archiveRecommendationSource={
+  chatHistory:[{id:'u1',role:'user',content:'Synthetic'},
+    {id:'a1',role:'assistant',interaction:{version:'reflect.interaction.v1',
+      recommendationCandidates:[{title:'Action',rationale:'Reason',sourceRefs:['current-message']}]}}],
+  recommendationDecisions:{'r-a1-0':{status:'accepted',goalId:'goal1'}}
+};
+test.each([
+  ['Goals nav','Test archive goal',{status:'completed'}, {archivedAt:{kind:'serverTime'}}],
+  ['Sessions nav','Test restore session',{archivedAt:{seconds:42}}, {archivedAt:{kind:'deleteField'}}],
+  ['Recommendations nav','Test archive recommendation',archiveRecommendationSource,
+    {recommendationDecisions:{'r-a1-0':{status:'accepted',goalId:'goal1',archivedAt:{kind:'serverTime'}}}}]
+])('C1 %s archive callback holds admission through settlement and preserves patch',async(nav,button,record,patch)=>{
+  const tab=writerFixture();let finish;
+  const settlement=new Promise(r=>{finish=r;});
+  const tx={get:vi.fn(async()=>({exists:()=>true,data:()=>record})),update:vi.fn()};
+  runTransaction.mockImplementationOnce(async(_db,cb)=>{
+    expect(tab.held()).toBe(true);const result=await cb(tx);await settlement;return result;
+  });
+  transactionWorkspace(tab);
+  fireEvent.click(await screen.findByRole('button',{name:nav}));
+  fireEvent.click(await screen.findByRole('button',{name:button}));
+  await waitFor(()=>expect(tx.update).toHaveBeenCalledOnce());
+  expect(tx.update.mock.calls[0][1]).toEqual(patch);
+  expect(tab.held()).toBe(true);
+  await act(async()=>finish());
+  expect(tab.held()).toBe(false);
+  expect(tab.locks.request).toHaveBeenCalledOnce();
+});
+test('C1 queued archive cannot dispatch after recovery intent',async()=>{
+  let release;const tab=writerFixture(new Promise(r=>{release=r;}));
+  transactionWorkspace(tab);
+  fireEvent.click(await screen.findByRole('button',{name:'Goals nav'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Test archive goal'}));
   await waitFor(()=>expect(tab.locks.request).toHaveBeenCalledOnce());
   tab.intent();await act(async()=>release());
   expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');

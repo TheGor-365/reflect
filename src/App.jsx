@@ -255,6 +255,28 @@ function AppWorkspace({ authState }) {
   const assertWorkspace = () => {
     if (!currentWorkspace()) throw new Error('Контекст пользователя изменился. Запись не выполнена.');
   };
+  // Archive/restore keeps the original operation and its return value.
+  // Hold the outer admission through the complete transaction, including SDK
+  // retries; an internal recheck never acquires another Web Lock.
+  const archiveOwnerRecord = async (kind, recordId, archived) => {
+    const result = await runOwnerMutation(ownerScope, userId, () => {
+      assertWorkspace();
+      return setOwnerDocumentArchived({userId, kind, recordId, archived, assertCurrent: assertWorkspace});
+    });
+    assertWorkspace();
+    return result;
+  };
+  const archiveOwnerRecommendation = async (item, archived) => {
+    const result = await runOwnerMutation(ownerScope, userId, () => {
+      assertWorkspace();
+      return setOwnerRecommendationArchived({
+        userId, sessionId: item.sessionId, assistantMessageId: item.assistantMessageId,
+        candidateIndex: item.index, archived, assertCurrent: assertWorkspace
+      });
+    });
+    assertWorkspace();
+    return result;
+  };
   const handleSaveReflection = async (text) => {
     const targetEntry = reflectionGoal || editingNote;
     if (!targetEntry || !text.trim() || !db || !userId ||
@@ -566,11 +588,7 @@ function AppWorkspace({ authState }) {
       case 'recommendations':
         return <Recommendations key={userId} sessions={sessions} userId={userId}
           onNewGoalId={() => newGoalId(userId)}
-          onSetArchived={(item, archived) => setOwnerRecommendationArchived({
-            userId, sessionId: item.sessionId,
-            assistantMessageId: item.assistantMessageId,
-            candidateIndex: item.index, archived
-          })}
+          onSetArchived={archiveOwnerRecommendation}
           onOpenSession={selectSession}
           onOpenGoals={() => navigateToTab('goals')} />;
       case 'aiSettings':
@@ -584,9 +602,7 @@ function AppWorkspace({ authState }) {
             userId={userId}
             onAppend={handleAppendToEntry}
             onFeedback={goal => setFeedbackGoal({ ...goal, feedbackOwnerUid: userId, feedbackBinding: profileBinding })}
-            onSetArchived={(recordId, archived) => setOwnerDocumentArchived({
-              userId, kind: 'goals', recordId, archived
-            })}
+            onSetArchived={(recordId, archived) => archiveOwnerRecord('goals', recordId, archived)}
             onOpenSession={selectSession}
             onOpenGoalReturn={openGoalReturn}
             focusGoalId={focusGoalId}
@@ -616,9 +632,7 @@ function AppWorkspace({ authState }) {
             navigateToTab('goals');
           }}
           onOpenRecommendations={() => navigateToTab('recommendations')}
-          onSetArchived={(recordId, archived) => setOwnerDocumentArchived({
-            userId, kind: 'sessions', recordId, archived
-          })}
+          onSetArchived={(recordId, archived) => archiveOwnerRecord('sessions', recordId, archived)}
           libraryRequested={sessionLibraryRequested}
           onCloseLibrary={() => setSessionLibraryRequested(false)}
           onOpenLibrary={() => setSessionLibraryRequested(true)}
