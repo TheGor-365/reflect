@@ -129,5 +129,11 @@ export function createDemoOwnerAdmission({
   // Initial observation quarantines a new instance when recovery is pending.
   // A future browser event adapter must call recheck on storage/focus changes.
   recheck();
-  return Object.freeze({ assertOpen, recheck, runWriter, runDeletion });
+  // Bound facade for explicit OwnerDeletionBoundary injection. Keep the raw
+  // local draft fence inside the admitted operation: reacquiring a browser
+  // shared lock from a nested helper can deadlock behind a queued exclusive.
+  const workspaceScope = Object.freeze({
+    ...scope, runWriter, recheckAdmission: recheck
+  });
+  return Object.freeze({ assertOpen, recheck, runWriter, runDeletion, workspaceScope });
 }

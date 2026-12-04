@@ -33,7 +33,19 @@ const ProtectedDraftControls = forwardRef(function ProtectedDraftControls({
   const current = (generation, owner = userId, area = surface) =>
     generationRef.current === generation && scopeRef.current.userId === owner &&
     scopeRef.current.surface === area && scopeRef.current.scope === scope &&
-    (!scope || scope.isOpen(owner));
+    (!scope || (scope.isOpen(owner) &&
+      (scope.recheckAdmission === undefined || scope.recheckAdmission())));
+
+  // Only the explicitly bound coordinator facade adds browser admission.
+  // Revalidate the component generation AFTER waiting for the shared lock.
+  // The inner encrypted-draft API retains its existing same-context fence.
+  const admit = (generation, operation, owner = userId, area = surface) => {
+    const guarded = () => {
+      if (!current(generation, owner, area)) throw Error('account-admission-blocked');
+      return operation();
+    };
+    return scope?.runWriter === undefined ? guarded() : scope.runWriter(owner, guarded);
+  };
 
   useEffect(() => {
     generationRef.current++;
@@ -70,13 +82,16 @@ const ProtectedDraftControls = forwardRef(function ProtectedDraftControls({
       // result cannot win over a newer edit in the same tab.
       queueRef.current = queueRef.current.then(async () => {
         if (controllerRef.current !== active || !current(generation, uid, draftSurface)) return;
-        setStatus('saving');
-        await active.write({ title: value.title || '', text: value.text || '' });
-        if (current(generation, uid, draftSurface) && controllerRef.current === active && revisionRef.current === revision) {
-          setStatus('saved');
-          setAvailable(true);
-          setError('');
-        }
+        await admit(generation, async () => {
+          if (controllerRef.current !== active || revisionRef.current !== revision) return;
+          setStatus('saving');
+          await active.write({ title: value.title || '', text: value.text || '' });
+          if (current(generation, uid, draftSurface) && controllerRef.current === active && revisionRef.current === revision) {
+            setStatus('saved');
+            setAvailable(true);
+            setError('');
+          }
+        }, uid, draftSurface);
       }).catch(failure => {
         if (current(generation, uid, draftSurface) && controllerRef.current === active) {
           setStatus('error');
@@ -101,14 +116,18 @@ const ProtectedDraftControls = forwardRef(function ProtectedDraftControls({
       await queueRef.current.catch(() => undefined);
       if (!current(generation)) return;
       try {
-        old.discard();
-        setAvailable(false);
-        setError('');
+        await admit(generation, () => {
+          old.discard();
+          setAvailable(false);
+          setError('');
+        });
       } catch (failure) {
         // Firestore save already succeeded. Keep encrypted copy if another
         // tab has changed it; never silently delete the other tab's draft.
-        setAvailable(true);
-        setError(failure?.message || 'Локальный черновик не удалён.');
+        if (current(generation)) {
+          setAvailable(true);
+          setError(failure?.message || 'Локальный черновик не удалён.');
+        }
       }
     }
   }), [userId, surface, scope]);
@@ -121,26 +140,28 @@ const ProtectedDraftControls = forwardRef(function ProtectedDraftControls({
     setError('');
     try {
       const { userId: owner, surface: area } = scopeRef.current;
-      const handle = await openProtectedDraft({
-        uid: owner, surface: area, passphrase: phrase,
-        ...(scope ? { draftFence: scope.draftFence } : {})
-      });
-      if (!current(generation, owner, area)) return;
-      if (handle.recovered) {
-        if ((value.text || value.title) &&
-            !window.confirm('В форме есть текст. Заменить его восстановленным черновиком?')) {
-          return;
+      await admit(generation, async () => {
+        const handle = await openProtectedDraft({
+          uid: owner, surface: area, passphrase: phrase,
+          ...(scope ? { draftFence: scope.draftFence } : {})
+        });
+        if (!current(generation, owner, area)) return;
+        if (handle.recovered) {
+          if ((value.text || value.title) &&
+              !window.confirm('В форме есть текст. Заменить его восстановленным черновиком?')) {
+            return;
+          }
+          if (!current(generation, owner, area)) return;
+          onRestore(handle.recovered);
         }
         if (!current(generation, owner, area)) return;
-        onRestore(handle.recovered);
-      }
-      if (!current(generation, owner, area)) return;
-      controllerRef.current = handle;
-      queueRef.current = Promise.resolve();
-      setEnabled(true);
-      setEditingPhrase(false);
-      setPhrase('');
-      setStatus('pending');
+        controllerRef.current = handle;
+        queueRef.current = Promise.resolve();
+        setEnabled(true);
+        setEditingPhrase(false);
+        setPhrase('');
+        setStatus('pending');
+      }, owner, area);
     } catch (failure) {
       if (current(generation)) setError(failure?.message || 'Не удалось открыть защищённый черновик.');
     } finally {
@@ -163,14 +184,18 @@ const ProtectedDraftControls = forwardRef(function ProtectedDraftControls({
     await queueRef.current.catch(() => undefined);
     if (!current(generation)) return;
     try {
-      if (previous) previous.discard();
-      else if (scope) discardProtectedDraft(userId, surface, undefined, scope.draftFence);
-      else discardProtectedDraft(userId, surface);
-      setAvailable(false);
-      setError('');
+      await admit(generation, () => {
+        if (previous) previous.discard();
+        else if (scope) discardProtectedDraft(userId, surface, undefined, scope.draftFence);
+        else discardProtectedDraft(userId, surface);
+        setAvailable(false);
+        setError('');
+      });
     } catch (failure) {
-      setAvailable(true);
-      setError(failure?.message || 'Не удалось удалить локальную копию.');
+      if (current(generation)) {
+        setAvailable(true);
+        setError(failure?.message || 'Не удалось удалить локальную копию.');
+      }
     }
   };
 
