@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { collection, query, onSnapshot } from 'firebase/firestore';
 import { db, appId } from '../firebase/config';
+import { useOwnerDeletionScope } from '../security/OwnerDeletionContext';
 
 // Scope every snapshot to the active UID; never show cached records from another user.
 export const useFirestore = (collectionName, userId) => {
+  const scope = useOwnerDeletionScope();
   const [state, setState] = useState({
     userId: null,
     data: [],
@@ -12,7 +14,7 @@ export const useFirestore = (collectionName, userId) => {
   });
 
   useEffect(() => {
-    if (!userId) {
+    if (!userId || (scope && !scope.isOpen(userId))) {
       setState({ userId: null, data: [], loading: false, error: null });
       return undefined;
     }
@@ -26,7 +28,7 @@ export const useFirestore = (collectionName, userId) => {
     const unsubscribe = onSnapshot(
       q,
       (snapshot) => {
-        if (!active) return;
+        if (!active || (scope && !scope.isOpen(userId))) return;
         setState({
           userId,
           data: snapshot.docs.map((document) => ({ id: document.id, ...document.data() })),
@@ -35,7 +37,7 @@ export const useFirestore = (collectionName, userId) => {
         });
       },
       (error) => {
-        if (!active) return;
+        if (!active || (scope && !scope.isOpen(userId))) return;
         console.error(`Firestore ${collectionName} read failed:`, error?.code || 'unknown');
         setState({
           userId,
@@ -46,12 +48,21 @@ export const useFirestore = (collectionName, userId) => {
       }
     );
 
-    return () => {
+    const stop = (quarantined = false) => {
+      if (!active) return;
       active = false;
-      unsubscribe();
+      try { unsubscribe(); }
+      finally {
+        if (quarantined) setState({ userId: null, data: [], loading: false, error: null });
+      }
     };
-  }, [collectionName, userId]);
+    if (scope) return scope.registerDetach(userId, stop);
+    return () => stop();
+  }, [collectionName, userId, scope]);
 
+  if (scope && !scope.isOpen(userId)) {
+    return { data: [], loading: false, error: null };
+  }
   if (state.userId !== userId) {
     return { data: [], loading: Boolean(userId), error: null };
   }

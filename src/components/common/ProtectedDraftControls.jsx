@@ -5,6 +5,7 @@ import { CheckCircle2, KeyRound, LockKeyhole, ShieldAlert, Trash2 } from 'lucide
 import {
   discardProtectedDraft, openProtectedDraft, protectedDraftExists
 } from '../../security/protectedDraft';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
 
 /**
  * Optional encrypted draft; not a substitute for server-confirmed persistence.
@@ -14,6 +15,7 @@ import {
 const ProtectedDraftControls = forwardRef(function ProtectedDraftControls({
   userId, surface, value, onRestore, compact = false
 }, ref) {
+  const scope = useOwnerDeletionScope();
   const [available, setAvailable] = useState(false);
   const [enabled, setEnabled] = useState(false);
   const [editingPhrase, setEditingPhrase] = useState(false);
@@ -25,29 +27,38 @@ const ProtectedDraftControls = forwardRef(function ProtectedDraftControls({
   const queueRef = useRef(Promise.resolve());
   const timerRef = useRef(null);
   const revisionRef = useRef(0);
-  const scopeRef = useRef({ userId, surface });
-  scopeRef.current = { userId, surface };
+  const generationRef = useRef(0);
+  const scopeRef = useRef({ userId, surface, scope });
+  scopeRef.current = { userId, surface, scope };
+  const current = (generation, owner = userId, area = surface) =>
+    generationRef.current === generation && scopeRef.current.userId === owner &&
+    scopeRef.current.surface === area && scopeRef.current.scope === scope &&
+    (!scope || scope.isOpen(owner));
 
   useEffect(() => {
+    generationRef.current++;
     revisionRef.current++;
     clearTimeout(timerRef.current);
     controllerRef.current = null;
     queueRef.current = Promise.resolve();
     setEnabled(false);
+    setBusy(false);
     setEditingPhrase(false);
     setPhrase('');
     setError('');
     setStatus('off');
-    try { setAvailable(protectedDraftExists(userId, surface)); }
+    try { setAvailable((!scope || scope.isOpen(userId)) && protectedDraftExists(userId, surface)); }
     catch { setAvailable(false); }
     return () => {
+      generationRef.current++;
       clearTimeout(timerRef.current);
       controllerRef.current = null;
     };
-  }, [userId, surface]);
+  }, [userId, surface, scope]);
 
   useEffect(() => {
-    if (!enabled || !controllerRef.current) return;
+    if (!enabled || !controllerRef.current || (scope && !scope.isOpen(userId))) return;
+    const generation = generationRef.current;
     const active = controllerRef.current;
     const uid = userId;
     const draftSurface = surface;
@@ -58,28 +69,28 @@ const ProtectedDraftControls = forwardRef(function ProtectedDraftControls({
       // A previous write may be encrypting; serialize updates so an older
       // result cannot win over a newer edit in the same tab.
       queueRef.current = queueRef.current.then(async () => {
-        if (controllerRef.current !== active ||
-            scopeRef.current.userId !== uid ||
-            scopeRef.current.surface !== draftSurface) return;
+        if (controllerRef.current !== active || !current(generation, uid, draftSurface)) return;
         setStatus('saving');
         await active.write({ title: value.title || '', text: value.text || '' });
-        if (controllerRef.current === active && revisionRef.current === revision) {
+        if (current(generation, uid, draftSurface) && controllerRef.current === active && revisionRef.current === revision) {
           setStatus('saved');
           setAvailable(true);
           setError('');
         }
       }).catch(failure => {
-        if (controllerRef.current === active) {
+        if (current(generation, uid, draftSurface) && controllerRef.current === active) {
           setStatus('error');
           setError(failure?.message || 'Не удалось зашифровать локальный черновик.');
         }
       });
     }, 350);
     return () => clearTimeout(timerRef.current);
-  }, [value?.title, value?.text, enabled, userId, surface]);
+  }, [value?.title, value?.text, enabled, userId, surface, scope]);
 
   useImperativeHandle(ref, () => ({
     async clearAfterCommit() {
+      const generation = generationRef.current;
+      if (!current(generation)) return;
       revisionRef.current++;
       clearTimeout(timerRef.current);
       const old = controllerRef.current;
@@ -88,6 +99,7 @@ const ProtectedDraftControls = forwardRef(function ProtectedDraftControls({
       setStatus('off');
       if (!old) return;
       await queueRef.current.catch(() => undefined);
+      if (!current(generation)) return;
       try {
         old.discard();
         setAvailable(false);
@@ -99,26 +111,30 @@ const ProtectedDraftControls = forwardRef(function ProtectedDraftControls({
         setError(failure?.message || 'Локальный черновик не удалён.');
       }
     }
-  }), []);
+  }), [userId, surface, scope]);
 
   const unlock = async event => {
     event.preventDefault();
-    if (busy) return;
+    const generation = generationRef.current;
+    if (busy || !current(generation)) return;
     setBusy(true);
     setError('');
     try {
       const { userId: owner, surface: area } = scopeRef.current;
       const handle = await openProtectedDraft({
-        uid: owner, surface: area, passphrase: phrase
+        uid: owner, surface: area, passphrase: phrase,
+        ...(scope ? { draftFence: scope.draftFence } : {})
       });
-      if (scopeRef.current.userId !== owner || scopeRef.current.surface !== area) return;
+      if (!current(generation, owner, area)) return;
       if (handle.recovered) {
         if ((value.text || value.title) &&
             !window.confirm('В форме есть текст. Заменить его восстановленным черновиком?')) {
           return;
         }
+        if (!current(generation, owner, area)) return;
         onRestore(handle.recovered);
       }
+      if (!current(generation, owner, area)) return;
       controllerRef.current = handle;
       queueRef.current = Promise.resolve();
       setEnabled(true);
@@ -126,13 +142,15 @@ const ProtectedDraftControls = forwardRef(function ProtectedDraftControls({
       setPhrase('');
       setStatus('pending');
     } catch (failure) {
-      setError(failure?.message || 'Не удалось открыть защищённый черновик.');
+      if (current(generation)) setError(failure?.message || 'Не удалось открыть защищённый черновик.');
     } finally {
-      setBusy(false);
+      if (current(generation)) setBusy(false);
     }
   };
 
   const deleteLocal = async () => {
+    const generation = generationRef.current;
+    if (!current(generation)) return;
     if (!window.confirm('Удалить только локальную зашифрованную копию? Текст в форме останется.')) return;
     revisionRef.current++;
     clearTimeout(timerRef.current);
@@ -143,8 +161,10 @@ const ProtectedDraftControls = forwardRef(function ProtectedDraftControls({
     // The in-flight WebCrypto write must finish before deleting a copy;
     // otherwise it could reappear after the user's explicit deletion.
     await queueRef.current.catch(() => undefined);
+    if (!current(generation)) return;
     try {
       if (previous) previous.discard();
+      else if (scope) discardProtectedDraft(userId, surface, undefined, scope.draftFence);
       else discardProtectedDraft(userId, surface);
       setAvailable(false);
       setError('');

@@ -3,6 +3,7 @@ import { doc, getDoc, setDoc, runTransaction, arrayUnion, Timestamp } from 'fire
 import { db, appId } from './firebase/config';
 import { useAuth } from './hooks/useAuth';
 import { useFirestore } from './hooks/useFirestore';
+import { OwnerDeletionBoundary } from './security/OwnerDeletionContext';
 
 import Sidebar from './components/layout/Sidebar';
 import Header from './components/layout/Header';
@@ -35,9 +36,19 @@ function LoadErrorView({ message }) {
   return <AppFailureView code={503} message={message} />;
 }
 
-export default function App() {
+export default function App({ ownerDeletionScope } = {}) {
+  // Keep Auth alive outside the optional owner workspace. No production
+  // caller passes this capability; AD6.6/6.7 own Auth and intake integration.
+  const authState = useAuth();
+  if (ownerDeletionScope === undefined) return <AppWorkspace authState={authState}/>;
+  return <OwnerDeletionBoundary scope={ownerDeletionScope} ownerUid={authState.user?.uid}>
+    <AppWorkspace authState={authState}/>
+  </OwnerDeletionBoundary>;
+}
+
+function AppWorkspace({ authState }) {
   // --- Auth & Core Data ---
-  const { user, isAuthReady, authError, signedOut, refreshUser, startGuestSession } = useAuth();
+  const { user, isAuthReady, authError, signedOut, refreshUser, startGuestSession } = authState;
   const userId = user?.uid;
   const activeOwnerRef = useRef(userId);
   activeOwnerRef.current = userId;

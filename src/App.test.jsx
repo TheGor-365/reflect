@@ -4,6 +4,7 @@ import { getDoc } from 'firebase/firestore';
 import { useAuth } from './hooks/useAuth';
 import { useFirestore } from './hooks/useFirestore';
 import App from './App';
+import { createOwnerDeletionScope } from './security/accountDeletionOwnerScope';
 
 vi.mock('./firebase/config', () => ({ db: {}, appId: 'reflect-8fdc8' }));
 vi.mock('firebase/firestore', () => ({
@@ -235,3 +236,28 @@ test.each(['session','goal'])(
     expect(window.location.search).not.toContain('linked-goal');
   }
 );
+
+test('AD6.5b.2 explicit scope unmounts owner workspace and retains Auth hook outside it', async () => {
+  getDoc.mockResolvedValue({ exists: () => true, data: () => ({ name: 'Synthetic' }) });
+  const scope = createOwnerDeletionScope('existing-account');
+  const view = render(<App ownerDeletionScope={scope}/>);
+  await screen.findByTestId('diary-content');
+  await act(async () => { await scope.sealAndDrain('existing-account'); });
+  expect(screen.queryByTestId('diary-content')).toBeNull();
+  expect(screen.getByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  const reads = getDoc.mock.calls.length;
+  view.rerender(<App ownerDeletionScope={scope}/>);
+  expect(getDoc).toHaveBeenCalledTimes(reads);
+  expect(useAuth).toHaveBeenCalled();
+  expect(screen.queryByTestId('profile-modal')).toBeNull();
+});
+test('AD6.5b.2 mismatched or explicitly invalid scope never loads owner workspace', () => {
+  const scope = createOwnerDeletionScope('foreign-owner');
+  const view = render(<App ownerDeletionScope={scope}/>);
+  expect(screen.getByRole('status')).toBeInTheDocument();
+  expect(useFirestore).not.toHaveBeenCalled();
+  expect(getDoc).not.toHaveBeenCalled();
+  view.rerender(<App ownerDeletionScope={null}/>);
+  expect(screen.getByRole('status')).toBeInTheDocument();
+  expect(useFirestore).not.toHaveBeenCalled();
+});
