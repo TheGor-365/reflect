@@ -1,0 +1,98 @@
+{
+  "base": "ef048345e38a20731c7c1dc16eba3c3ab5ee0418",
+  "scope": "C1 AD6.5c.3 recommendation decision writers",
+  "status": "candidate only; NOT executed or active-source published",
+  "files": [
+    {
+      "path": "src/features/Sessions/recommendationDecisions.js",
+      "base": "9bc28fd7d34da8543a1aeec9df521c2c59b6e798",
+      "candidate": "b32216574fc0bcb380df18f1ff3d4259226dfcf5",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-recommendation-decisions-2026-12-05/recommendationDecisions.js"
+    },
+    {
+      "path": "src/features/Memory/memoryLedgerOperations.js",
+      "base": "8b86ae58fcd1bc33bc244ac611ea7beb1875e2c8",
+      "candidate": "af4fbf439253c89c5bdebf822db0aa44b71ba4d0",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-recommendation-decisions-2026-12-05/memoryLedgerOperations.js"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.jsx",
+      "base": "84def8d6e38d397f99773d7dfe5a3c0a37859403",
+      "candidate": "f84cb0fe867013d287c23074ffa31865c999aa69",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-recommendation-decisions-2026-12-05/Sessions.jsx"
+    },
+    {
+      "path": "src/features/Recommendations/Recommendations.jsx",
+      "base": "0e785d2c02cd851c320e41462433d633b0302a6f",
+      "candidate": "8f378c3f9ab47db2bc49663179d370469d87a3f6",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-recommendation-decisions-2026-12-05/Recommendations.jsx"
+    },
+    {
+      "path": "src/features/Sessions/recommendationDecisions.test.js",
+      "base": "9c58b55749b5587b6dcdfaf084d5a70f08028f67",
+      "candidate": "547ae1617e5f74d7d7076361b09f45e7a7404a97",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-recommendation-decisions-2026-12-05/recommendationDecisions.test.js"
+    },
+    {
+      "path": "src/features/Memory/memoryLedgerOperations.r101.test.js",
+      "base": "2e0b95f3768c32457d8fae322f3e9f920de88757",
+      "candidate": "7b8f015c21ba81d777a6c778c32543738aa136f5",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-recommendation-decisions-2026-12-05/memoryLedgerOperations.r101.test.js"
+    },
+    {
+      "path": "src/features/Recommendations/Recommendations.inlineDecisions.r9.test.jsx",
+      "base": "ce8a913fe554e96470b2d37001729de9fb7c66d3",
+      "candidate": "b069097e9e50f73dec3e3e945822f43cd8a47036",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-recommendation-decisions-2026-12-05/Recommendations.inlineDecisions.r9.test.jsx"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.test.jsx",
+      "base": "361b4bea0176af94cd0b75b862a8b415fe870c3b",
+      "candidate": "3ed610c28671b657f80d4db2e393bd4830bae2d8",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-recommendation-decisions-2026-12-05/Sessions.test.jsx"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/features/Memory/memoryErasureIsolation.r103c2b3b.test.js",
+      "base": "47aea40ebd76ce2641755ad2f2af2fce96d6d72c"
+    },
+    {
+      "path": "src/features/Recommendations/Recommendations.goalCreation.r9.test.jsx",
+      "base": "dfba861bb30163279e0a55db6ba9bba89c68b316"
+    },
+    {
+      "path": "src/features/Sessions/InteractionResult.actions.test.jsx",
+      "base": "ca576a820023f67cd0c3a919a26d773bb1fe77f0"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.historySend.test.jsx",
+      "base": "12465393637a483cd850eabad5ac301e8fc39c26"
+    },
+    {
+      "path": "src/security/ownerMutationAdmission.js",
+      "base": "87003b06d3cc9f446693221893c6aaf7444f6635"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/App.jsx",
+      "base": "7aebf6b962c0d05aea5a2918668e453bb352d6e9"
+    }
+  ],
+  "tests": [
+    "src/features/Sessions/recommendationDecisions.test.js",
+    "src/features/Memory/memoryLedgerOperations.r101.test.js",
+    "src/features/Recommendations/Recommendations.inlineDecisions.r9.test.jsx",
+    "src/features/Sessions/Sessions.test.jsx",
+    "src/features/Memory/memoryErasureIsolation.r103c2b3b.test.js",
+    "src/features/Recommendations/Recommendations.goalCreation.r9.test.jsx",
+    "src/features/Sessions/InteractionResult.actions.test.jsx",
+    "src/features/Sessions/Sessions.historySend.test.jsx"
+  ],
+  "expectedTestCount": 81,
+  "expectedNewTests": 7,
+  "notes": "Eight exact replacements (four runtime modules and four tests). Counts derived from source declarations including two it.each cases; verify actual Vitest result. Goal/source/ledger transaction atomicity preserved; default argument shapes retained; optional synchronous recheck after reads, callback retries and before writes; scope-bound owner admission around returned transaction. No claim of remote drainage or deploy. Existing hypothesis/return callers of shared memory helper retain default semantics. Scope only, not AD6.5c.3 closure."
+}
