@@ -4,7 +4,7 @@ Repository TheGor-365/reflect. Source branch fix/reflect-goal-suggestion-eligibi
 Authoritative history: docs/roadmap/REFLECT_P0_MEANINGFUL_E2E_SCENARIO_2026-11-24.md. This compact execution plan supersedes scattered NEXT instructions for ordering only, not historical evidence or safety gates.
 
 ## 0. Resume exact checkpoint
-**Current next gate:** AD6.5c.2 local targeted validation — two-file isolated demo-only same-origin admission coordinator candidate authored (12 named tests, NOT executed) in [candidate directory](candidates/ad6-5c2-2026-12-04/README.md). AD6.5c.1 bounded client lexical census CLOSED; no repeat. Validate exact candidate in isolated archive of b14b60a4eb82d5c240c76acb2cd7df6b8e8eccab; then guarded publication and CI before actual writer wiring. AD6.5c.3 SDK/Rules/server closure, c.4 cleanup, c.5 integrated browser validation, AD6.7 OPEN. AD6.6 local/publication/CI CLOSED; no rerun. Production identity mutation exclusion RELEASE BLOCKER; no merge/deploy/runtime activation. Owner precheck stopped before tests: shell Node v25.2.1/npm 11.6.2, required v22.23.4/10.9.9. Reuse previously installed pinned toolchain in isolated subprocess; no global changes, installs or candidate rewrite.
+**Current next gate:** AD6.5c.2 guarded non-force publication of exactly two locally tested coordinator files, then exact-head CI. Owner AD6_5C2_TARGETED_VITEST_PASS on b14b60a4eb82d5c240c76acb2cd7df6b8e8eccab: 1/1 suite, 12/12, exact five baseline and two candidate blobs, postflight PASS. Pinned toolchain recovered at $HOME/.asdf/installs/nodejs/22.23.4/bin (Node v22.23.4/npm 10.9.9); use directly in future child shells. AD6.5c.1 and AD6.5c.2 candidate authoring/local validation CLOSED; no rerun. AD6.5c.3 actual writers/SDK/Rules/server closure, c.4 cleanup, c.5 integrated real browser validation, AD6.7 OPEN. AD6.6 local/publication/CI CLOSED. Production identity mutation exclusion RELEASE BLOCKER; no merge/deploy/runtime activation.
 
 ## 0.0. Active execution checklist — authoritative resume index (2026-12-03)
 
@@ -101,7 +101,9 @@ Read this checklist and Current next gate FIRST. Checked means verified within t
 - [x] AD6.5b.2 exact-head Cloud CI on `578490a13`: 18 success/1 scope skip; AD5 matrix 24/24.
 - [x] AD6.5c.1 bounded client direct-call lexical census: all 146 JS/JSX/MJS/TS/TSX source files in exact non-truncated src tree fetched; high-risk paths and selected server/Rules inspected, inventory persisted; no repeat on unchanged HEAD. Not full call-graph or deployed-policy verification.
 - [x] AD6.5c.2 isolated demo-only same-origin coordinator and 12 named test candidate authored (docs-only; not execution).
-- [ ] **CURRENT: AD6.5c.2** targeted candidate Vitest 12/12, exact blob/postflight validation, guarded publication and exact-head CI. No runtime wiring or claims of native browser enforcement.
+- [x] AD6.5c.2 targeted local Vitest and postflight: 1/1 suite, 12/12 tests; exact five baseline and two candidate blobs, original worktree unchanged; no rerun.
+- [ ] **CURRENT: AD6.5c.2** guarded non-force publication of exact two tested files; verify parent, delta and remote blobs.
+- [ ] AD6.5c.2 exact-head Cloud CI following publication. No runtime wiring or claim of native browser enforcement.
 - [ ] AD6.5c.3 integrate actual writer boundaries and reconcile indirect calls, SDK/offline queues, server handler/fence and Rules coverage; no false drain acknowledgement.
 - [ ] AD6.5c.4 actual correlated accepted-owner cleanup composition and recovery handoff prerequisites.
 - [ ] AD6.5c.5 targeted isolated validation, real browser multi-tab evidence, guarded publication and exact-head CI; overall AD6.5 OPEN.
