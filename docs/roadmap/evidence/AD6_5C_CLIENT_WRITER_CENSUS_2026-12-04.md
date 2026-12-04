@@ -1,0 +1,48 @@
+# AD6.5c.1 — Client writer/storage/listener/Auth lexical census
+Date: 2026-12-04. Exact source HEAD: `b14b60a4eb82d5c240c76acb2cd7df6b8e8eccab`. PR #140 open, draft, unmerged. Read-only connector review; no owner terminal execution, no runtime or production access.
+ 
+## Scope and evidence quality
+GitHub recursive tree returned truncated=false; 146 src/ JS/JSX/MJS/TS/TSX blobs excluding .test., .spec., .node. and __tests__ paths (includes setupTests.js). All 146 file contents were fetched at the pinned SHA in bounded batches. Direct lexical matches were inspected for Firestore write/transaction calls, browser storage, listener and Auth operations, HTTP/token and selected wrapper calls; patterns varied by batch. High-risk files and selected Rules/server modules were subsequently reopened for targeted review. This closes the bounded client direct-call discovery pass, NOT a full semantic call graph or proof of writer closure. No assertion that zero matches means no indirect writer. No local census rerun is required for this bounded pass. Remaining server entrypoint-to-fence and Rules coverage, SDK/offline behavior and call-chain/admission integration must be reconciled before cleanup. Do not infer deployed Rules from repository files.
+
+## Discovered writer surface (file paths relative to src/)
+| Surface | Source evidence at pinned HEAD | Required closure |
+|---|---|---|
+| Profile, edits, session title | App.jsx 215 setDoc; 253–262 and 305–314 transactions | Owner admission, drain, stale callback suppression |
+| Journal entry creation | hooks/useEntrySave.js 50 setDoc | Track pending stable-ID save; reject new work |
+| Note revisions | features/Diary/noteVersions.js 122–135 transaction | Track full transaction including retry |
+| Archive and recommendations | features/Archive/archiveOperations.js 26–34,55–96 transactions | Same shared owner admission |
+| Goals, checklist, delete | features/Goals/goalOperations.js 58–248 set/update/delete in transactions | Same admission, track entire transaction |
+| Mindspace | features/Mindspace/mindspaceOperations.js 30–148 transactions | Same admission |
+| Session creation/append | features/Sessions/sessionPersistence.js 27,39 setDoc/updateDoc | Track in-flight writes, not just UI |
+| Mode/readiness | features/Sessions/sessionModePersistence.js 19 updateDoc; readinessPersistence.js 21–27,53–57 transactions | Same admission |
+| Hypothesis, recommendation decision, return | features/Sessions/hypothesisReviews.js 31–78; recommendationDecisions.js 52–162; sessionReturn.js 31–82 | Same admission |
+| Session delete | features/Sessions/sessionDeletion.js 19 secure API or 26–32 direct demo transaction | Both branches; server revocation separately |
+| Memory | features/Memory/memoryLedgerOperations.js 111,197–206 nested transaction writer (hosted-disabled gate); topicMemoryCheckpoint.js 96–157 transaction | Include outer transaction and gate; avoid double accounting nested work |
+| AI preferences | features/AISettings/AISettings.jsx 102 setDoc | Same admission |
+| Owner restore | security/ownerDataRecovery.js 250–273 runTransaction/set | Same admission including imported data |
+| Server-facing paths | api/contextConsentService.js 48; api/sessionDeletionService.js 47; api/reflectRailwayService.js 43,107,151,199,254; api/sessionMemoryReplyService.js 87; api/reflectAssistantService.js 51 httpsCallable; preview endpoints and staging audit clients separately | Classify mutation, provider call, quota/status/read side effects and actual handler; browser cancellation not proof server settled |
+| Diagnostic/dev | api/stagingConsentEndpointAudit.js, stagingPreviewGate5Audit.js, stagingSecurityAudit.js, features/Sessions/XaiDevSmoke.jsx 89 | Identify enablement and endpoint effects, never activate live in test |
+
+## Local storage, scope, Auth and cleanup
+- App.jsx 96/106 theme preference; i18n/authEmailLocale.js 33 locale read; hooks/accountSession.js 12/20/26 sign-out marker. These are not permission to clear storage globally.
+- security/protectedDraft.js 165/172/181 scoped storage mutations. security/accountDeletionLocalDrafts.js 13/51 bounded owner-prefix cleanup, checks accepted local recovery and caller boolean. Boolean is NOT proof of writer quiescence; partial failures possible; never clear all storage.
+- security/accountDeletionRecovery.mjs 36 recovery slot write; begin reads/writes without cross-context lock, observeResponse accepts correlated 202 intake or 200 status. Local recovery record is not trusted server evidence, unconfirmed must not trigger destructive cleanup; one slot may not be overwritten by another UID. Preserve recovery evidence and unrelated owners.
+- security/accountDeletionOwnerScope.js 7a4c0512610ce97fbd487c9f22803a23a3af3e77 lines 21–51 seals one in-memory draft fence and detaches registered listeners only. hooks/useFirestore.js 28/59 optional scope registration; App.jsx 39–47 optional injected owner scope/recovery; default main path remains unactivated. React unmount is not a guarantee of memory erasure.
+- hooks/useAuth.js 12 anonymous SDK mutation, 40 recovery guard, 67 storage listener, 75 Auth listener; guard can suppress publication but not cancel already dispatched SDK calls. Same-tab explicit recheck is required; notifications alone do not establish mutual exclusion.
+- hooks/accountAccess.js 58 link, 75 verification delivery, 91 sign-in, 105 sign-out, 125 reset delivery, 135 verification delivery, 157 verifyBeforeUpdateEmail, 182 reauth, 208 password reset, 215 applyActionCode. hooks/accountDeletionReauth.js 27 same-owner reauth. AuthActionPage.jsx 54 getIdToken. Existing AD6.3a real identity-linking late race is still a release blocker; no browser lock can solve out-of-band provider-level identity mutations.
+- firebase/config.js 69–71 getAuth/getFirestore/getFunctions; SDK-managed state not covered by literal localStorage census; no evidence of safe universal SDK cache purge, offline queue drain or remote account exclusion.
+- api/accountDeletionTransport.mjs 24–79 in-instance duplicate guard, same owner check, persisted intent before intake, response correlation. No cross-tab lock. AccountDeletionPanel.jsx 55 reauth. Need compose seal/drain with confirmed intent and correlated acceptance, retain status/recovery UI outside quarantined workspace. Avoid blocking deletion's own reauth/status/settlement with a general mutation lock.
+
+## Selected server/Rules boundary check
+- server/privacy/accountRevocationFence.cjs blob 79f980e1d1caf06d7284cbbd36e71992a8624008 requireActive reads marker in protected transaction; demo-gated primitive.
+- providerAdmission.cjs blob 95fbc2ae5f2e93b5ac4f7bb1fd0270ae18b5c71e tracks durable admission, release remains possible after revoke, requireDrained checks revoked marker and no active tickets; timeout is not proof of drain.
+- accountDrainCoordinator.cjs blob 5bf63454ee617f7184869bbbd79d10576e5acee2 advances waiting-drain only after requireDrained. No claim every server writer uses this primitive.
+- server/hosted/firestore.rules blob 2cc47d40020e349edc6617a2f9e03578efe39799 lines 13–15 allows owner path by UID without account-revocation predicate. tests/staging/firestore.ad3.account.candidate.rules blob b9694938df67c9e687a8f67a5eec445e251fa3c2 contains owner account-revocation check; tests/staging/firestore.r139.deletion.candidate.rules blob 95fd018995064866a0f1a9b3d894e2bb1f0f7220 session-only candidate is not interchangeable. These are source files, not deployed configuration evidence. A3/A4 and production deployment gate remain OPEN.
+
+## Next implementation sequence (not yet implemented or tested)
+1. AD6.5c.2: one stable demo-only owner admission coordinator for cooperating same-origin tabs. Design shared/exclusive browser lock capability (proposed Web Locks, verify platform and fallback policy before implementation), persistent non-idle recovery reread inside lock, one-way seal, drain of admitted promises, bounded failure -> attention, no unsafe fallback when lock/storage unavailable. Explicit injection only. No new independent deletion state machine; reuse existing recovery slot/owner scope/draft fence. Prevent self-deadlock by specifying nested and settlement/recovery paths. Same-origin coordination is not cross-device or provider enforcement.
+2. AD6.5c.3: wire actual discovered writers into shared gate at mutation boundaries, not only click handlers, track transactions and awaited HTTP; register listener detach, classify server side effects and verify actual server fences / Rules coverage. Fail closed for unresolved in-flight/queued operations; no arbitrary timeout-as-success. Keep A3/A4 and AD6.3a release blockers independent.
+3. AD6.5c.4: compose explicit confirmed intent, quarantine, drain, correlated accepted response and owner-only cleanup; preserve unconfirmed state, other owners and generic preferences. No destructive cleanup based only on local boolean or an untrusted slot.
+4. AD6.5c.5: isolated deterministic tests incl. two independently created tab coordinators, delayed writer, lock unavailable, owner mismatch, acceptance/unconfirmed, late callbacks, failed cleanup, nested writes, offline/SDK limitation; actual browser multi-tab validation before claiming real cross-tab enforcement. Guarded publication after targeted validation; exact-head CI. AD6.7 actual recovery handoff follows. No repeat of closed AD6.5a/b or AD6.6 gates.
+
+Status: bounded client lexical census CLOSED; full AD6.5c, cross-tab implementation, broad writer closure, server/Rules mapping, cleanup composition and AD6.7 OPEN. Production identity exclusion remains RELEASE BLOCKER. No source changes, merge, deploy, actual user deletion or runtime activation.
