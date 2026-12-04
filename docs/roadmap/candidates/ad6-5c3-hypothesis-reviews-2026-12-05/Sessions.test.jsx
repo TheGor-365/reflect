@@ -1,0 +1,266 @@
+import React from 'react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
+import { applyRecommendationDecision } from './recommendationDecisions';
+import { saveHypothesisReview } from './hypothesisReviews';
+vi.mock('./hypothesisReviews', () => ({saveHypothesisReview: vi.fn()}));
+vi.mock('./recommendationDecisions', () => ({applyRecommendationDecision: vi.fn()}));
+import Sessions from './Sessions';
+
+const mocks = vi.hoisted(() => ({
+  save: vi.fn(),
+  clearFeedback: vi.fn(),
+  ai: vi.fn()
+}));
+// This suite verifies local session persistence/reply behavior, not signed
+// Railway recovery. Transport authorization is exercised in dedicated tests.
+vi.mock('../../api/reflectRailwayService', () => ({
+  railwayAiRecoveryEnabled: false,
+  readRailwayTurnStatus: vi.fn()
+}));
+vi.mock('../../firebase/config', () => ({ db: {}, appId: 'reflect-8fdc8' }));
+vi.mock('../../api/reflectAssistantService', () => ({
+  AI_SESSION_ENABLED: false,
+  getAnalysisFromAI: mocks.ai
+}));
+vi.mock('../../hooks/useEntrySave', () => ({
+  useEntrySave: () => ({
+    status: 'idle',
+    save: mocks.save,
+    clearFeedback: mocks.clearFeedback
+  })
+}));
+
+const defaults = {
+  sessions: [],
+  profile: { name: 'Demo' },
+  userId: 'demo-owner',
+  currentSessionId: 'new',
+  setCurrentSessionId: vi.fn(),
+  onStartNewSession: vi.fn()
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.save.mockResolvedValue(true);
+});
+
+test('new session renders full chat with bottom textarea and no fabricated assistant or context cards', () => {
+  const { container } = render(<Sessions {...defaults} />);
+  expect(screen.getByRole('heading', { name: 'Новый сеанс' })).toBeInTheDocument();
+  expect(screen.getByRole('textbox', { name: 'Сообщение для сеанса' }).tagName).toBe('TEXTAREA');
+  expect(container.querySelector('.reflect-session-compose-dock')).toContainElement(
+    screen.getByRole('textbox', { name: 'Сообщение для сеанса' })
+  );
+  expect(screen.queryByText('Начните диалог...')).not.toBeInTheDocument();
+  expect(screen.queryByText('Как это работает?')).not.toBeInTheDocument();
+  expect(screen.queryByText(/Здравствуйте, Demo/)).not.toBeInTheDocument();
+  expect(screen.getByText(/Пока ИИ недоступен/)).toBeInTheDocument();
+  const composer = container.querySelector('.reflect-session-composer');
+  expect(container.querySelector('.reflect-session-compose-dock').lastElementChild).toBe(composer);
+  expect(container.querySelector('details.reflect-session-draft-settings')).not.toHaveAttribute('open');
+  expect(screen.getByRole('button', { name: 'Отправить сообщение' })).toBeDisabled();
+});
+
+test('empty sessions state offers explicit start action', () => {
+  const onStartNewSession = vi.fn();
+  render(<Sessions {...defaults} currentSessionId={null} onStartNewSession={onStartNewSession} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Начать новый сеанс' }));
+  expect(onStartNewSession).toHaveBeenCalledOnce();
+});
+
+test('Save to Diary persists via existing retry-safe hook, does not attempt AI, and clears on confirmation', async () => {
+  render(<Sessions {...defaults} />);
+  fireEvent.change(screen.getByRole('textbox', { name: 'Сообщение для сеанса' }), {
+    target: { value: 'Первый абзац\n\nВторой абзац' }
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить текст в дневник' }));
+  await waitFor(() => expect(mocks.save).toHaveBeenCalledOnce());
+  const payload = mocks.save.mock.calls[0][0];
+  expect(payload.title).toMatch(/Запись из размышления/);
+  expect(payload.entries[0].text).toBe('Первый абзац\n\nВторой абзац');
+  expect(mocks.ai).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.getByRole('textbox', { name: 'Сообщение для сеанса' })).toHaveValue(''));
+});
+
+test('failed diary save retains full text in editable textarea', async () => {
+  mocks.save.mockResolvedValueOnce(false);
+  render(<Sessions {...defaults} />);
+  const textbox = screen.getByRole('textbox', { name: 'Сообщение для сеанса' });
+  fireEvent.change(textbox, { target: { value: 'Конфиденциальная синтетическая запись' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Сохранить текст в дневник' }));
+  await waitFor(() => expect(mocks.save).toHaveBeenCalledOnce());
+  expect(textbox).toHaveValue('Конфиденциальная синтетическая запись');
+});
+
+test('historical sessions show stored messages but omit empty recommendations panels', () => {
+  const session = {
+    id: 'history-1',
+    title: 'Исторический сеанс',
+    chatHistory: [{ id: 'a1', role: 'user', content: 'Синтетическая запись' }],
+    recommendations: [],
+    exercises: []
+  };
+  render(<Sessions {...defaults} sessions={[session]} currentSessionId="history-1" />);
+  expect(screen.getByText('Синтетическая запись')).toBeInTheDocument();
+  expect(screen.queryByRole('complementary', { name: 'Результаты сеанса' })).not.toBeInTheDocument();
+});
+
+
+test('Sessions navigation opens the actual saved library rather than empty chat', () => {
+  const session = { id: 'saved-1', title: 'Разговор о выборе',
+    chatHistory: [{ role: 'user', content: 'Найти направление' }] };
+  const onCloseLibrary = vi.fn(), setCurrentSessionId = vi.fn();
+  render(<Sessions {...defaults} sessions={[session]} currentSessionId="saved-1"
+    libraryRequested onCloseLibrary={onCloseLibrary} setCurrentSessionId={setCurrentSessionId}/>);
+  expect(screen.getByRole('heading', { name: 'История размышлений' })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: 'Разговор о выборе' })).toBeInTheDocument();
+  expect(screen.queryByText('Личное пространство')).not.toBeInTheDocument();
+  // The selected saved session is already active, so the card correctly says "return".
+  fireEvent.click(screen.getByRole('button', { name: 'Вернуться к разговору' }));
+  expect(setCurrentSessionId).toHaveBeenCalledExactlyOnceWith('saved-1');
+  expect(onCloseLibrary).toHaveBeenCalledOnce();
+});
+
+test('library navigation preserves an unsaved new-session draft and blocks accidental switch', () => {
+  const session = { id: 'saved-1', title: 'Прошлый диалог', chatHistory: [
+    { role: 'user', content: 'Старый вопрос' }
+  ] };
+  const setCurrentSessionId = vi.fn();
+  render(<Sessions {...defaults} sessions={[session]} currentSessionId="new"
+    setCurrentSessionId={setCurrentSessionId}/>);
+  const input = screen.getByRole('textbox', { name: 'Сообщение для сеанса' });
+  fireEvent.change(input, { target: { value: 'Не терять введённое сообщение' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Показать все сеансы' }));
+  expect(screen.getByRole('heading', { name: 'История размышлений' })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Открыть беседу' }));
+  expect(screen.getByRole('alert')).toHaveTextContent('Есть неотправленный текст');
+  expect(setCurrentSessionId).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'К беседе' }));
+  expect(screen.getByRole('textbox', { name: 'Сообщение для сеанса' }))
+    .toHaveValue('Не терять введённое сообщение');
+});
+
+test('opened chat contains a single owner-space label in global header, not a duplicate', () => {
+  const session = { id: 'saved-1', title: 'Прошлый диалог', chatHistory: [] };
+  render(<Sessions {...defaults} sessions={[session]} currentSessionId="saved-1"/>);
+  expect(screen.queryByText('Личное пространство')).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Показать все сеансы' })).toBeInTheDocument();
+});
+
+test('Journey focuses the actual saved turn in an existing owner session without AI calls', () => {
+  const session={
+    id:'saved-from-map', title:'Исходный сеанс',
+    chatHistory:[
+      { id:'u-map-1', role:'user', content:'Моя первоначальная мысль' },
+      { id:'a-map-1', role:'assistant', content:'Ответ Reflect из прошлого' }
+    ]
+  };
+  const { container }=render(<Sessions {...defaults}
+    sessions={[session]} currentSessionId="saved-from-map"
+    focusTurnId="a-map-1"/>);
+  const target=container.querySelector('[data-reflect-turn-id="a-map-1"]');
+  expect(target).toBeInTheDocument();
+  expect(target).toHaveClass('reflect-chat-message--source-focus');
+  expect(container.querySelector('[data-reflect-turn-id="u-map-1"]'))
+    .not.toHaveClass('reflect-chat-message--source-focus');
+  expect(mocks.ai).not.toHaveBeenCalled();
+});
+
+
+test('session updates scroll only the messages pane when an authored turn is appended', () => {
+  const baseSession = {
+    id: 'scroll-qa-1', title: 'Разговор',
+    chatHistory: [{ id: 'user-one', role: 'user', content: 'Первый вопрос' }],
+    recommendations: [], exercises: []
+  };
+  const props = { ...defaults, currentSessionId: 'scroll-qa-1' };
+  const { container, rerender } = render(
+    <Sessions {...props} sessions={[baseSession]} />
+  );
+  const pane = container.querySelector('.reflect-session-messages');
+  expect(pane).toBeInTheDocument();
+  Object.defineProperty(pane, 'scrollHeight', { configurable: true, value: 500 });
+  pane.scrollTop = 7;
+
+  // Rating a hypothesis changes the Firestore snapshot, not the turn list.
+  rerender(<Sessions {...props} sessions={[{
+    ...baseSession, hypothesisReviews: { 'assistant-one-0': { grade: 0 } }
+  }]} />);
+  expect(pane.scrollTop).toBe(7);
+
+  // A new confirmed turn is the only event that advances the local viewport.
+  rerender(<Sessions {...props} sessions={[{
+    ...baseSession, chatHistory: [...baseSession.chatHistory, {
+      id: 'assistant-one', role: 'assistant', content: 'Уточняющий вопрос'
+    }]
+  }]} />);
+  expect(pane.scrollTop).toBe(500);
+});
+
+test('C1 session decision holds the owner fence and rejects stale completion after seal', async () => {
+  const scope=createOwnerDeletionScope(defaults.userId);
+  const session={id:'decision-session',title:'Сохранённый сеанс',chatHistory:[
+    {id:'user-turn',role:'user',content:'Нужно начать'},
+    {id:'assistant-turn',role:'assistant',content:'Предлагаю шаг',interaction:{
+      version:'reflect.interaction.v1',stage:'synthesize',clarifyingQuestion:'',
+      unknowns:[],insights:[],recommendationCandidates:[{
+        title:'Начать с одного шага',rationale:'Проверяемый первый шаг',sourceRefs:['current-message']
+      }]
+    }}
+  ]};
+  let finish, check, drained=false, drain;
+  vi.mocked(applyRecommendationDecision).mockImplementationOnce(args=>{
+    check=args.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={defaults.userId}>
+    <Sessions {...defaults} sessions={[session]} currentSessionId={session.id}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить идею'}));
+  await waitFor(()=>expect(applyRecommendationDecision).toHaveBeenCalledOnce());
+  expect(check).toEqual(expect.any(Function));
+  await act(async()=>{drain=scope.sealAndDrain(defaults.userId).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({status:'saved'});await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByText('Идея сохранена.')).not.toBeInTheDocument();
+});
+
+test('C1 hypothesis review holds the owner fence and rejects stale completion after seal', async () => {
+  const scope=createOwnerDeletionScope(defaults.userId);
+  const session={id:'review-session',title:'Сохранённый сеанс',chatHistory:[
+    {id:'user-turn',role:'user',content:'Нужно начать'},
+    {id:'assistant-turn',role:'assistant',content:'Возможное объяснение',interaction:{
+      version:'reflect.interaction.v1',stage:'clarify',clarifyingQuestion:'Что мешает?',
+      unknowns:[],insights:['Возможно, мешает неопределённость'],recommendationCandidates:[]
+    }}
+  ]};
+  let finish,check,drained=false,drain;
+  vi.mocked(saveHypothesisReview).mockImplementationOnce(args=>{
+    check=args.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={defaults.userId}>
+    <Sessions {...defaults} sessions={[session]} currentSessionId={session.id}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('button',{name:'Оценить гипотезу'}));
+  fireEvent.click(screen.getByRole('button',{name:'Совсем мимо'}));
+  fireEvent.change(screen.getByRole('textbox',{name:/Комментарий/}),
+    {target:{value:'Не соответствует фактам'}});
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить оценку'}));
+  await waitFor(()=>expect(saveHypothesisReview).toHaveBeenCalledOnce());
+  expect(check).toEqual(expect.any(Function));
+  expect(saveHypothesisReview).toHaveBeenCalledWith(expect.objectContaining({
+    userId:defaults.userId,sessionId:session.id,assistantMessageId:'assistant-turn',
+    hypothesisIndex:0,grade:0,comment:'Не соответствует фактам'
+  }));
+  await act(async()=>{drain=scope.sealAndDrain(defaults.userId).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({grade:0,comment:'Не соответствует фактам'});await drain;});
+  expect(drained).toBe(true);
+  expect(document.querySelector('.reflect-hypothesis-saved-grade')).toBeNull();
+});
