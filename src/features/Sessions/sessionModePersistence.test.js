@@ -73,3 +73,11 @@ test('M4.2 rejects forged IDs, unknown modes and unconfirmed readback', async ()
     userId: 'eric', sessionId: 'session-1', mode: 'support'
   })).rejects.toThrow('session-mode-unconfirmed');
 });
+
+test('C1 mode write settlement after closure cannot start server readback',async()=>{
+  let current=true;
+  mocks.update.mockImplementationOnce(async()=>{current=false;});
+  await expect(saveSessionMode({userId:'synthetic-eric',sessionId:'session-owner-1',mode:'coach',
+    assertCurrent:()=>{if(!current)throw Error('blocked');}})).rejects.toThrow('blocked');
+  expect(mocks.update).toHaveBeenCalledOnce();expect(mocks.read).not.toHaveBeenCalled();
+});

@@ -3,6 +3,8 @@ import { readOwnerInteractionMode } from '../../api/ownerContextLevel';
 import { READINESS_SLOTS, exactOwnerSource, isReadinessApplicable,
   validatedReadiness } from './readinessEvidence';
 import { saveReadinessEvidence, clearReadinessEvidence } from './readinessPersistence';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 
 const NAMES = {
   missing: 'Не подтверждено',
@@ -30,8 +32,24 @@ export default function SessionReadinessPanel({
   const [ack, setAck] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
-  const scopeRef = useRef({ userId, sessionId: session?.id });
-  scopeRef.current = { userId, sessionId: session?.id };
+  const sessionId = session?.id;
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, sessionId, ownerScope}), [userId, sessionId, ownerScope]);
+  const active = useRef(binding);
+  active.current = binding;
+  const pendingBinding = useRef(null);
+  useEffect(() => {
+    active.current = binding;
+    return () => { if (active.current === binding) active.current = null; };
+  }, [binding]);
+  const current = () => active.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
+  const run = (operation, args) => runOwnerMutation(ownerScope, userId, () => {
+    assertCurrent();
+    return operation(ownerScope === undefined ? args : {...args, assertCurrent});
+  });
   useEffect(() => {
     let active = true;
     setAccountMode(null);
@@ -48,7 +66,7 @@ export default function SessionReadinessPanel({
     setSlot('situation'); setSourceTurnId('');
     setQuote(''); setStatus('confirmed'); setAck(false);
     setBusy(false); setNotice('');
-  }, [userId, session?.id]);
+  }, [binding]);
   const reviewed = useMemo(() => validatedReadiness(session), [session]);
   const saved = reviewed.slots.find(item => item.id === slot);
   const ownerTurns = (Array.isArray(session?.chatHistory)
@@ -68,43 +86,41 @@ export default function SessionReadinessPanel({
     setSourceTurnId(''); setQuote(''); setStatus('confirmed'); setNotice('');
   };
   const save = async () => {
-    if (!applicable || busy || !ack || !validQuote || !userId || !session?.id) return;
+    if (!applicable || busy || pendingBinding.current === binding || !current() || !ack || !validQuote || !userId || !session?.id) return;
     const snapshot = { userId, sessionId: session.id };
+    pendingBinding.current = binding;
     setBusy(true); setNotice('');
     try {
-      await saveReadinessEvidence({
+      await run(saveReadinessEvidence, {
         ...snapshot, slot, sourceTurnId, quote, status, confirmed: true
       });
-      if (scopeRef.current.userId !== snapshot.userId ||
-          scopeRef.current.sessionId !== snapshot.sessionId) return;
+      if (!current()) return;
       setAck(false);
       setNotice('Подтверждение записано в Firebase. Обновление индикатора происходит по данным сеанса.');
     } catch {
-      if (scopeRef.current.userId === snapshot.userId &&
-          scopeRef.current.sessionId === snapshot.sessionId)
+      if (current())
         setNotice('Не удалось подтвердить источник и сохранение. Индикатор не изменён.');
     } finally {
-      if (scopeRef.current.userId === snapshot.userId &&
-          scopeRef.current.sessionId === snapshot.sessionId) setBusy(false);
+      if (pendingBinding.current === binding) pendingBinding.current = null;
+      if (current()) setBusy(false);
     }
   };
   const clear = async () => {
-    if (!applicable || busy || !userId || !session?.id) return;
+    if (!applicable || busy || pendingBinding.current === binding || !current() || !userId || !session?.id) return;
     const snapshot = { userId, sessionId: session.id };
+    pendingBinding.current = binding;
     setBusy(true); setNotice('');
     try {
-      await clearReadinessEvidence({ ...snapshot, slot });
-      if (scopeRef.current.userId !== snapshot.userId ||
-          scopeRef.current.sessionId !== snapshot.sessionId) return;
+      await run(clearReadinessEvidence, { ...snapshot, slot });
+      if (!current()) return;
       setAck(false);
       setNotice('Отметка удалена из Firebase. Индикатор обновится из сеанса.');
     } catch {
-      if (scopeRef.current.userId === snapshot.userId &&
-          scopeRef.current.sessionId === snapshot.sessionId)
+      if (current())
         setNotice('Не удалось подтвердить удаление. Проверьте соединение.');
     } finally {
-      if (scopeRef.current.userId === snapshot.userId &&
-          scopeRef.current.sessionId === snapshot.sessionId) setBusy(false);
+      if (pendingBinding.current === binding) pendingBinding.current = null;
+      if (current()) setBusy(false);
     }
   };
   if (!session?.id || !applicable) return null;
