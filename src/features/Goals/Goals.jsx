@@ -7,6 +7,33 @@ import {
 } from 'lucide-react';
 import { dateLabel, dueDayOf, dueState, progressOf, statusOf } from './goalDomain';
 import { createGoal, newGoalId, newSubtaskId, removeGoal, updateGoal } from './goalOperations';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
+
+// One admission per outer UI operation. The transaction gets only a
+// synchronous recheck, never another Web Lock.
+function useGoalWriter(userId) {
+  const scope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, scope}), [userId, scope]);
+  const active = useRef(binding);
+  active.current = binding;
+  useEffect(() => {
+    active.current = binding;
+    return () => { if (active.current === binding) active.current = null; };
+  }, [binding]);
+  const current = () => active.current === binding && ownerMutationOpen(scope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('Контекст пользователя изменился. Запись не подтверждена.');
+  };
+  const run = operation => runOwnerMutation(scope, userId, () => {
+    assertCurrent();
+    return operation();
+  });
+  // Existing default path keeps its signature; injected scope adds a
+  // recheck inside SDK retries, not another asynchronous admission.
+  const guardArgs = scope === undefined ? [] : [assertCurrent];
+  return {binding, current, assertCurrent, run, guardArgs};
+}
 
 const STATUS = [
   ['active', 'В работе'],
@@ -27,6 +54,7 @@ function GoalCard({
   goal, userId, onAppend, onFeedback, onOpenSession, onSetArchived,
   onOpenGoalReturn, returnEntries = [], focused = false
 }) {
+  const writer = useGoalWriter(userId);
   const status = statusOf(goal);
   const progress = progressOf(goal);
   const dueDay = dueDayOf(goal);
@@ -55,7 +83,8 @@ function GoalCard({
     setNotice('');
     setError('');
     try {
-      await updateGoal(userId, goal.id, action);
+      await writer.run(() => updateGoal(userId, goal.id, action, ...writer.guardArgs));
+      writer.assertCurrent();
       setNotice('Сохранено');
       after?.();
       return true;
@@ -98,7 +127,8 @@ function GoalCard({
     setBusy(true);
     setError('');
     try {
-      await removeGoal(userId, goal.id);
+      await writer.run(() => removeGoal(userId, goal.id, ...writer.guardArgs));
+      writer.assertCurrent();
       setNotice('Цель удалена');
     } catch (failure) {
       setError(failure?.message || 'Удаление не выполнено. Повторите попытку.');
@@ -337,6 +367,7 @@ export default function Goals({
   goals = [], sessions = [], userId, onAppend, onFeedback,
   onOpenSession, onOpenGoalReturn, onSetArchived, focusGoalId = null
 }) {
+  const writer = useGoalWriter(userId);
   const [draft, setDraft] = useState(DEFAULT_DRAFT);
   const [newStep, setNewStep] = useState('');
   const [advanced, setAdvanced] = useState(false);
@@ -412,10 +443,13 @@ export default function Goals({
       subItems: draft.subItems.map(item => ({ ...item }))
     };
     try {
-      pendingId.current ||= newGoalId(owner);
-      const id = pendingId.current;
-      await createGoal(owner, id, savedDraft);
-      if (currentUserRef.current !== owner) return;
+      let id;
+      await writer.run(() => {
+        pendingId.current ||= newGoalId(owner);
+        id = pendingId.current;
+        return createGoal(owner, id, savedDraft, ...writer.guardArgs);
+      });
+      if (currentUserRef.current !== owner || !writer.current()) return;
       setConfirmedGoals(current => [
         ...current.filter(entry => entry.id !== id),
         {
@@ -431,12 +465,12 @@ export default function Goals({
       pendingId.current = null;
       setCreateNotice('Цель сохранена');
     } catch (failure) {
-      if (currentUserRef.current === owner) {
+      if (currentUserRef.current === owner && writer.current()) {
         setCreateError(failure?.message || 'Цель не сохранилась. Проверьте соединение и повторите.');
       }
     } finally {
       busyRef.current = false;
-      if (currentUserRef.current === owner) setCreating(false);
+      if (currentUserRef.current === owner && writer.current()) setCreating(false);
     }
   };
 

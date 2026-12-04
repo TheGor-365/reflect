@@ -16,6 +16,7 @@ vi.mock('firebase/firestore', () => ({
   updateDoc: vi.fn(),
   runTransaction: vi.fn(),
   arrayUnion: vi.fn(),
+  serverTimestamp: vi.fn(()=>({kind:'serverTime'})),
   Timestamp: { now: vi.fn() }
 }));
 vi.mock('./hooks/useAuth', () => ({ useAuth: vi.fn() }));
@@ -39,10 +40,12 @@ vi.mock('./features/Diary/Diary', () => ({
   </div>
 }));
 vi.mock('./features/Goals/Goals', () => ({
-  default: ({ onOpenGoalReturn }) =>
+  default: ({ onOpenGoalReturn,onFeedback }) => <>
     <button type="button" onClick={() => onOpenGoalReturn?.('linked-goal')}>
       Test direct return
     </button>
+    <button type="button" onClick={()=>onFeedback({id:'goal1',text:'Synthetic',status:'completed'})}>Test feedback</button>
+  </>
 }));
 vi.mock('./features/Sessions/Sessions', () => ({
   default: ({ returnGoalIntent, currentSessionId }) =>
@@ -74,7 +77,9 @@ vi.mock('./components/modals/ContentModal', () => ({ default: () => null }));
 vi.mock('./components/modals/ReflectionModal', () => ({
   default: ({onSave}) => <button onClick={()=>onSave('Synthetic addition').catch(()=>{})}>Test reflection save</button>
 }));
-vi.mock('./components/modals/ChecklistFeedbackModal', () => ({ default: () => null }));
+vi.mock('./components/modals/ChecklistFeedbackModal', () => ({
+  default: ({onSave}) => <button onClick={()=>onSave({rating:4,comment:'Synthetic feedback'}).catch(()=>{})}>Test feedback save</button>
+}));
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/');
@@ -404,4 +409,31 @@ test('C1 rename rechecks recovery after transaction read before mutation',async(
   tab.intent(); await act(async()=>release({exists:()=>true,data:()=>({})}));
   expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
   expect(tx.update).not.toHaveBeenCalled();
+});
+
+test('C1 feedback saves only completed goal under shared admission',async()=>{
+  const tab=writerFixture();
+  let finish;const settlement=new Promise(r=>{finish=r;});
+  const tx={get:vi.fn(async()=>({exists:()=>true,data:()=>({status:'completed',completed:true})})),update:vi.fn()};
+  runTransaction.mockImplementationOnce(async(_db,cb)=>{expect(tab.held()).toBe(true);await cb(tx);await settlement;});
+  transactionWorkspace(tab);
+  fireEvent.click(await screen.findByRole('button',{name:'Goals nav'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Test feedback'}));
+  fireEvent.click(screen.getByRole('button',{name:'Test feedback save'}));
+  await waitFor(()=>expect(tx.update).toHaveBeenCalledOnce());
+  expect(tx.update.mock.calls[0][1].checklistFeedback).toMatchObject({rating:4,comment:'Synthetic feedback'});
+  expect(tab.held()).toBe(true);
+  await act(async()=>finish());
+  await waitFor(()=>expect(screen.queryByRole('button',{name:'Test feedback save'})).toBeNull());
+});
+test('C1 queued goal feedback cannot dispatch after recovery intent',async()=>{
+  let release;const tab=writerFixture(new Promise(r=>{release=r;}));
+  transactionWorkspace(tab);
+  fireEvent.click(await screen.findByRole('button',{name:'Goals nav'}));
+  fireEvent.click(await screen.findByRole('button',{name:'Test feedback'}));
+  fireEvent.click(screen.getByRole('button',{name:'Test feedback save'}));
+  await waitFor(()=>expect(tab.locks.request).toHaveBeenCalledOnce());
+  tab.intent();await act(async()=>release());
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(runTransaction).not.toHaveBeenCalled();
 });

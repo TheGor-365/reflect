@@ -297,7 +297,7 @@ function AppWorkspace({ authState }) {
   const handleSaveFeedback = async feedback => {
     // UID-scoped on both sides: transaction reads live owner goal and checks
     // the last visible feedback before writing. Never save a stale modal.
-    if (!userId || !feedbackGoal || feedbackGoal.feedbackOwnerUid !== userId) {
+    if (!userId || !feedbackGoal || feedbackGoal.feedbackOwnerUid !== userId || feedbackGoal.feedbackBinding !== profileBinding) {
       throw new Error('Контекст пользователя изменился. Итог не сохранён.');
     }
     const source = feedbackGoal.checklistFeedback;
@@ -305,8 +305,13 @@ function AppWorkspace({ authState }) {
       rating: Number.isInteger(source.rating) ? source.rating : 0,
       comment: typeof source.comment === 'string' ? source.comment : ''
     } : null;
-    await saveGoalCompletionFeedback(userId, feedbackGoal.id, feedback, expected);
-    setFeedbackGoal(null);
+    const target = feedbackGoal;
+    await runOwnerMutation(ownerScope, userId, () => {
+      assertWorkspace();
+      return saveGoalCompletionFeedback(userId, target.id, feedback, expected, assertWorkspace);
+    });
+    assertWorkspace();
+    setFeedbackGoal(current => current === target ? null : current);
   };
 
   const handleAppendToEntry = (entry) => {
@@ -573,12 +578,12 @@ function AppWorkspace({ authState }) {
       case 'goals':
         return <>
           <GoalSuggestions sessions={sessions} onOpenSession={selectSession}/>
-          <Goals
+          <Goals key={userId}
             goals={goals}
             sessions={sessions}
             userId={userId}
             onAppend={handleAppendToEntry}
-            onFeedback={goal => setFeedbackGoal({ ...goal, feedbackOwnerUid: userId })}
+            onFeedback={goal => setFeedbackGoal({ ...goal, feedbackOwnerUid: userId, feedbackBinding: profileBinding })}
             onSetArchived={(recordId, archived) => setOwnerDocumentArchived({
               userId, kind: 'goals', recordId, archived
             })}
@@ -634,7 +639,7 @@ function AppWorkspace({ authState }) {
       )}
       <a className="reflect-skip-link" href="#reflect-main">Перейти к содержимому</a>
 
-      {feedbackGoal?.feedbackOwnerUid === userId && <ChecklistFeedbackModal goal={feedbackGoal} onSave={handleSaveFeedback} onCancel={() => setFeedbackGoal(null)} />}
+      {feedbackGoal?.feedbackBinding === profileBinding && <ChecklistFeedbackModal goal={feedbackGoal} onSave={handleSaveFeedback} onCancel={() => setFeedbackGoal(null)} />}
       {(reflectionGoal || editingNote)?.editBinding === profileBinding && <ReflectionModal entry={reflectionGoal || editingNote} onSave={handleSaveReflection} onCancel={() => {setReflectionGoal(null); setEditingNote(null);}} />}
       {viewingContent && <ContentModal content={viewingContent} onClose={() => setViewingContent(null)} />}
 
