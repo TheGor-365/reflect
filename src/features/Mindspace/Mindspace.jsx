@@ -8,6 +8,8 @@ import { buildMindspace, layoutMindspace, RELATIONS,
   filterMindspace, mindspaceEvidence } from './mindspaceModel';
 import ReflectSelect from '../../components/ReflectSelect';
 import { removeMindLink, saveMindLink, renameMindTopic, saveMindZone } from './mindspaceOperations';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import { MINDSPACE_ZONES, mindZoneLabel } from './mindspaceZones';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
@@ -69,6 +71,29 @@ export default function Mindspace({
   const [editingTitle,setEditingTitle]=useState(false);
   const [titleDraft,setTitleDraft]=useState('');
   const [zoneDraft,setZoneDraft]=useState('other');
+  const ownerScope=useOwnerDeletionScope();
+  const binding=useMemo(()=>({userId,ownerScope}),[userId,ownerScope]);
+  const activeBinding=useRef(binding);
+  activeBinding.current=binding;
+  const busyBinding=useRef(null);
+  const current=()=>activeBinding.current===binding && ownerMutationOpen(ownerScope,userId);
+  const assertCurrent=()=>{
+    if(!current())throw Error('Контекст пользователя изменился. Запись не подтверждена.');
+  };
+  const write=(operation,args)=>runOwnerMutation(ownerScope,userId,()=>{
+    assertCurrent();
+    return operation(ownerScope===undefined?args:{...args,assertCurrent});
+  });
+  const beginWrite=()=>{
+    if(busyBinding.current===binding||!current())return false;
+    busyBinding.current=binding;setBusy(true);return true;
+  };
+  const endWrite=()=>{
+    if(busyBinding.current===binding){
+      busyBinding.current=null;
+      if(current())setBusy(false);
+    }
+  };
   const canvasRef=useRef(null);
   const selectedScopeRef=useRef({userId,selectedId});
   selectedScopeRef.current={userId,selectedId};
@@ -103,7 +128,10 @@ export default function Mindspace({
     setError('');setNotice('');setEditLinkId(null);
     setEditingTitle(false);setTitleDraft('');
     setShowArchived(false);setBusy(false);
-  },[userId]);
+    setRelation('related');setNote('');setConfirmRemoval(false);
+    activeBinding.current=binding;busyBinding.current=null;
+    return ()=>{if(activeBinding.current===binding)activeBinding.current=null;};
+  },[binding]);
   useEffect(()=>{
     if(selectedId&&!allNodes.some(node=>node.id===selectedId))setSelectedId(null);
   },[allNodes,selectedId]);
@@ -154,38 +182,36 @@ export default function Mindspace({
   const onSave=async event=>{
     event.preventDefault();
     if(busy||!source||!target||!userId||source.archived||target.archived)return;
-    const ownerAtStart=userId;
-    setBusy(true);setError('');setNotice('');
+    if(!beginWrite())return;setError('');setNotice('');
     try{
-      await saveMindLink({userId,sourceSessionId:source.refId,
+      await write(saveMindLink,{userId,sourceSessionId:source.refId,
         targetKind:target.kind,targetId:target.refId,
         relation,note});
-      if(selectedScopeRef.current.userId!==ownerAtStart)return;
+      if(!current())return;
       setNotice(editLinkId?'Связь изменена и подтверждена.':
         'Вы подтвердили смысловую связь. Она сохранена в вашей теме.');
       setSourceNodeId(null);setTargetNodeId(null);
       setEditLinkId(null);setConfirmRemoval(false);
     }catch(err){
-      if(selectedScopeRef.current.userId===ownerAtStart)
+      if(current())
         setError(err?.message||'Не удалось сохранить связь. Текст остался на экране.');
     }finally{
-      if(selectedScopeRef.current.userId===ownerAtStart)setBusy(false);
+      endWrite();
     }
   };
   const onRemove=async()=>{
     if(!confirmRemoval||busy||!source||!target||source.archived||target.archived)return;
-    const ownerAtStart=userId;
-    setBusy(true);setError('');
+    if(!beginWrite())return;setError('');
     try{
-      await removeMindLink({userId,sourceSessionId:source.refId,
+      await write(removeMindLink,{userId,sourceSessionId:source.refId,
         targetKind:target.kind,targetId:target.refId});
-      if(selectedScopeRef.current.userId!==ownerAtStart)return;
+      if(!current())return;
       reset();setNotice('Связь удалена. Исходные темы и цели остались без изменений.');
     }catch(err){
-      if(selectedScopeRef.current.userId===ownerAtStart)
+      if(current())
         setError(err?.message||'Удаление не подтверждено.');
     }finally{
-      if(selectedScopeRef.current.userId===ownerAtStart)setBusy(false);
+      endWrite();
     }
   };
   const chooseEdge=edge=>{
@@ -203,18 +229,17 @@ export default function Mindspace({
   const saveTitle=async event=>{
     event.preventDefault();
     if(!userId||selected?.kind!=='session'||selected.archived||busy||!titleDraft.trim())return;
-    const ownerAtStart=userId;
-    setBusy(true);setError('');setNotice('');
+    if(!beginWrite())return;setError('');setNotice('');
     try{
-      await renameMindTopic({userId,sourceSessionId:selected.refId,title:titleDraft});
-      if(selectedScopeRef.current.userId!==ownerAtStart)return;
+      await write(renameMindTopic,{userId,sourceSessionId:selected.refId,title:titleDraft});
+      if(!current())return;
       setEditingTitle(false);
       setNotice('Название на карте сохранено. Исходный сеанс не переименован.');
     }catch(err){
-      if(selectedScopeRef.current.userId===ownerAtStart)
+      if(current())
         setError(err?.message||'Не удалось изменить подпись темы.');
     }finally{
-      if(selectedScopeRef.current.userId===ownerAtStart)setBusy(false);
+      endWrite();
     }
   };
   const center=()=>{
@@ -236,19 +261,20 @@ export default function Mindspace({
     Math.max(.55,Math.min(1.6,Math.round((prev+delta)*100)/100)));
   const onSaveZone=async()=>{
     if(busy||!userId||selected?.kind!=='session'||selected.archived||!zoneDraft)return;
-    setBusy(true);setError('');setNotice('');
+    if(!beginWrite())return;
+    setError('');setNotice('');
     try{
-      await saveMindZone({userId,sourceSessionId:selected.refId,zoneId:zoneDraft});
-      if(selectedScopeRef.current.userId===userId &&
+      await write(saveMindZone,{userId,sourceSessionId:selected.refId,zoneId:zoneDraft});
+      if(current() &&
           selectedScopeRef.current.selectedId===selected.id) {
         setNotice('Расположение темы подтверждено. Карта обновится из вашего сеанса.');
       }
     }catch{
-      if(selectedScopeRef.current.userId===userId &&
+      if(current() &&
           selectedScopeRef.current.selectedId===selected.id)
         setError('Не удалось подтвердить зону. Выбранный вариант сохранён в форме.');
     }finally{
-      if(selectedScopeRef.current.userId===userId)setBusy(false);
+      endWrite();
     }
   };
   return (
