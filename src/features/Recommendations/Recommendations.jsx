@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ArchiveAction from '../Archive/ArchiveAction';
 import { isArchivedRecommendation } from '../Archive/archiveSelectors';
 import { ArrowUpRight, Lightbulb, MessageCircleQuestion } from 'lucide-react';
@@ -7,6 +7,8 @@ import ReflectContentIcon from '../../components/common/ReflectContentIcon';
 import { buildRecommendationInbox } from './recommendationInbox';
 import { applyRecommendationDecision } from '../Sessions/recommendationDecisions';
 import { recommendationGoalGate } from '../Sessions/recommendationGoalGate';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 
 const statusText = {
   pending: 'Ожидает вашего решения',
@@ -40,7 +42,13 @@ function SourceContext({ item }) {
  * No optimistic persistence and no implicit retry after ambiguous writes.
  */
 function RecommendationDecisionControls({ item, session, userId, onNewGoalId, onOpenGoals }) {
-  const lock = useRef(false);
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, ownerScope, sessionId: item.sessionId,
+    assistantMessageId: item.assistantMessageId, index: item.index}),
+    [userId, ownerScope, item.sessionId, item.assistantMessageId, item.index]);
+  const active = useRef(binding);
+  active.current = binding;
+  const lock = useRef(null);
   const pendingGoalId = useRef(null);
   const [busy, setBusy] = useState(false);
   const [savedAction, setSavedAction] = useState(null);
@@ -50,6 +58,19 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
     title: item.title, purpose: '', step: '', dueDay: '', criteria: ''
   }));
   const [error, setError] = useState('');
+  useEffect(() => {
+    active.current = binding;
+    lock.current = null;
+    pendingGoalId.current = null;
+    setBusy(false); setSavedAction(null); setConfirmedGoalId(null);
+    setEditingGoal(false); setError('');
+    setGoalDraft({title: item.title, purpose: '', step: '', dueDay: '', criteria: ''});
+    return () => { if (active.current === binding) active.current = null; };
+  }, [binding]);
+  const current = () => active.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
   const message = session?.chatHistory?.find(turn =>
     turn?.id === item.assistantMessageId && turn.role === 'assistant');
   const gate = recommendationGoalGate({
@@ -63,9 +84,9 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
     dismissed: 'Идея отклонена', goal: 'Цель подтверждена и связана с сеансом'
   };
   const decide = async (action, draft = null) => {
-    if (!userId || lock.current || savedAction ||
+    if (!current() || lock.current === binding || savedAction ||
         (action === 'goal' && !canCreateGoal)) return;
-    lock.current = true;
+    lock.current = binding;
     setBusy(true);
     setError('');
     try {
@@ -76,7 +97,7 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
         pendingGoalId.current ||= onNewGoalId();
         goalId = pendingGoalId.current;
       }
-      const result = await applyRecommendationDecision({
+      const args = {
         userId, sessionId: item.sessionId,
         assistantMessageId: item.assistantMessageId,
         candidateIndex: item.index, action,
@@ -85,7 +106,12 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
           goalPurpose: draft.purpose.trim(), goalStep: draft.step.trim(),
           goalDueDay: draft.dueDay, goalCriteria: draft.criteria.trim()
         } : {})
+      };
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertCurrent();
+        return applyRecommendationDecision(ownerScope === undefined ? args : {...args, assertCurrent});
       });
+      if (!current()) return;
       if (action === 'goal') {
         if (result?.status !== 'accepted' ||
             typeof result.goalId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(result.goalId)) {
@@ -96,12 +122,13 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
       }
       setSavedAction(action);
     } catch {
+      if (!current()) return;
       setError(action === 'goal'
         ? 'Создание цели не подтверждено. Черновик сохранён здесь. Проверьте связь и повторите вручную.'
         : 'Решение не сохранено. Проверьте соединение и повторите.');
     } finally {
-      lock.current = false;
-      setBusy(false);
+      if (lock.current === binding) lock.current = null;
+      if (current()) setBusy(false);
     }
   };
   const isPending = item.status === 'pending';

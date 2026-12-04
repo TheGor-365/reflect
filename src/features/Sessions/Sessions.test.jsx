@@ -1,5 +1,9 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
+import { applyRecommendationDecision } from './recommendationDecisions';
+vi.mock('./recommendationDecisions', () => ({applyRecommendationDecision: vi.fn()}));
 import Sessions from './Sessions';
 
 const mocks = vi.hoisted(() => ({
@@ -191,4 +195,34 @@ test('session updates scroll only the messages pane when an authored turn is app
     }]
   }]} />);
   expect(pane.scrollTop).toBe(500);
+});
+
+test('C1 session decision holds the owner fence and rejects stale completion after seal', async () => {
+  const scope=createOwnerDeletionScope(defaults.userId);
+  const session={id:'decision-session',title:'Сохранённый сеанс',chatHistory:[
+    {id:'user-turn',role:'user',content:'Нужно начать'},
+    {id:'assistant-turn',role:'assistant',content:'Предлагаю шаг',interaction:{
+      version:'reflect.interaction.v1',stage:'synthesize',clarifyingQuestion:'',
+      unknowns:[],insights:[],recommendationCandidates:[{
+        title:'Начать с одного шага',rationale:'Проверяемый первый шаг',sourceRefs:['current-message']
+      }]
+    }}
+  ]};
+  let finish, check, drained=false, drain;
+  vi.mocked(applyRecommendationDecision).mockImplementationOnce(args=>{
+    check=args.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={defaults.userId}>
+    <Sessions {...defaults} sessions={[session]} currentSessionId={session.id}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить идею'}));
+  await waitFor(()=>expect(applyRecommendationDecision).toHaveBeenCalledOnce());
+  expect(check).toEqual(expect.any(Function));
+  await act(async()=>{drain=scope.sealAndDrain(defaults.userId).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({status:'saved'});await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByText('Идея сохранена.')).not.toBeInTheDocument();
 });

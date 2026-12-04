@@ -644,18 +644,25 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     )) {
       throw new Error('Сначала сохраните ответ Reflect в сеансе.');
     }
-    const echoKey = `${userId}:${activeSession.id}:r-${assistantMessageId}-${candidateIndex}`;
+    const sessionId = activeSession.id;
+    const assertDecision = () => { assertWriter(); requireSession(sessionId); };
+    assertDecision();
+    const echoKey = `${userId}:${sessionId}:r-${assistantMessageId}-${candidateIndex}`;
     let goalId;
     if (action === 'goal') {
       pendingRecommendationGoalIds.current[echoKey] ||= newGoalId(userId);
       goalId = pendingRecommendationGoalIds.current[echoKey];
     }
-    const result = await applyRecommendationDecision({
-      userId, sessionId: activeSession.id, assistantMessageId, candidateIndex,
+    const args = {
+      userId, sessionId, assistantMessageId, candidateIndex,
       action, goalId, goalTitle: draft?.title, goalPurpose: draft?.purpose || '',
       goalStep: draft?.step || '', goalDueDay: draft?.dueDay || '',
       goalCriteria: draft?.criteria || ''
-    });
+    };
+    const result = await runSessionEffect(() => applyRecommendationDecision(
+      ownerScope === undefined ? args : {...args, assertCurrent: assertDecision}
+    ), assertDecision);
+    assertDecision();
     setDecisionEcho(current => ({ ...current, [echoKey]: result }));
     delete pendingRecommendationGoalIds.current[echoKey];
     return result;

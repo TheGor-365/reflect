@@ -411,3 +411,44 @@ describe('R139 C1 reject ambiguous or mismatched source records before writes', 
     expect(writes.map(w => w.kind)).toEqual(['update']);
   });
 });
+
+describe('C1 recommendation owner admission during transaction', () => {
+  it('rejects before starting a Firestore transaction when admission is closed', async () => {
+    await expect(applyRecommendationDecision({...params, action:'saved',
+      assertCurrent:()=>{throw Error('account-admission-blocked');}}))
+      .rejects.toThrow('account-admission-blocked');
+    expect(runTransaction).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+  it.each(['session','goal'])('rejects after %s read before either write', async blockedRead => {
+    let open = true;
+    const assertCurrent = () => {if (!open) throw Error('account-admission-blocked');};
+    const tx = {get:vi.fn(async ref => {
+      const isSession = ref.path.includes('/sessions/');
+      if ((isSession ? 'session' : 'goal') === blockedRead) open = false;
+      return {exists:()=>isSession, data:()=>session};
+    }), set:vi.fn(), update:vi.fn()};
+    runTransaction.mockImplementationOnce(async (_db, callback)=>callback(tx));
+    await expect(applyRecommendationDecision({...params, action:'goal',
+      goalId:'guarded-goal', goalTitle:'Подтверждённая цель', assertCurrent}))
+      .rejects.toThrow('account-admission-blocked');
+    expect(tx.set).not.toHaveBeenCalled();
+    expect(tx.update).not.toHaveBeenCalled();
+  });
+  it('checks admission again on an SDK transaction retry', async () => {
+    let open = true;
+    const assertCurrent = () => {if (!open) throw Error('account-admission-blocked');};
+    const first = {get:vi.fn(async()=>({exists:()=>true,data:()=>session})),
+      set:vi.fn(),update:vi.fn()};
+    const second = {get:vi.fn(),set:vi.fn(),update:vi.fn()};
+    runTransaction.mockImplementationOnce(async (_db, callback)=>{
+      await callback(first); open = false; return callback(second);
+    });
+    await expect(applyRecommendationDecision({...params,action:'saved',assertCurrent}))
+      .rejects.toThrow('account-admission-blocked');
+    expect(first.update).toHaveBeenCalledOnce();
+    expect(second.get).not.toHaveBeenCalled();
+    expect(second.update).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+});
