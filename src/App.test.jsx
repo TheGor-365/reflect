@@ -261,3 +261,16 @@ test('AD6.5b.2 mismatched or explicitly invalid scope never loads owner workspac
   expect(screen.getByRole('status')).toBeInTheDocument();
   expect(useFirestore).not.toHaveBeenCalled();
 });
+
+test('AD6.6 recovery-blocked Auth gate renders no guest or owner workspace', () => {
+  const recovery = { inspect: vi.fn() };
+  useAuth.mockReturnValue({ user: null, isAuthReady: true, signedOut: true,
+    deletionRecoveryBlocked: true, startGuestSession: vi.fn() });
+  render(<App deletionRecovery={recovery}/>);
+  expect(useAuth).toHaveBeenCalledWith({ deletionRecovery: recovery });
+  expect(screen.getByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(screen.queryByTestId('welcome-link')).toBeNull();
+  expect(screen.queryByTestId('diary-content')).toBeNull();
+  expect(useFirestore).not.toHaveBeenCalled();
+  expect(getDoc).not.toHaveBeenCalled();
+});

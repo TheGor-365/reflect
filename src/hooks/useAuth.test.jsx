@@ -4,6 +4,7 @@ import { getIdToken, onAuthStateChanged, reload, signInAnonymously } from 'fireb
 import { auth } from '../firebase/config';
 import { useAuth } from './useAuth';
 import { clearExplicitlySignedOut, setExplicitlySignedOut } from './accountSession';
+import { ACCOUNT_DELETION_RECOVERY_KEY, createAccountDeletionRecovery } from '../security/accountDeletionRecovery.mjs';
 
 vi.mock('../firebase/config', () => ({ auth: { currentUser: null } }));
 vi.mock('firebase/auth', () => ({
@@ -161,5 +162,162 @@ test('automatic verification does nothing for anonymous guests and explicit sign
   act(() => onChange(null));
   await act(async () => window.dispatchEvent(new Event('focus')));
   expect(reload).not.toHaveBeenCalled();
+  expect(signInAnonymously).not.toHaveBeenCalled();
+});
+
+const owner = 'synthetic-owner';
+function recoveryFixture() {
+  const map = new Map();
+  const storage = { getItem: k => map.get(k) ?? null, setItem: (k,v) => map.set(k,v) };
+  const recovery = createAccountDeletionRecovery({ storage });
+  const begin = () => recovery.begin({ ownerUid: owner, currentUid: owner, confirmed: true });
+  const accept = () => recovery.observeResponse({ ownerUid: owner, operation: 'intake',
+    httpStatus: 202, body: { status: 'accepted' } });
+  return { map, storage, recovery, begin, accept };
+}
+function RecoveryHarness({ recovery, capture }) {
+  const state = useAuth({ deletionRecovery: recovery });
+  capture.current = state;
+  return <div>
+    <span data-testid="blocked">{state.deletionRecoveryBlocked ? 'yes' : 'no'}</span>
+    <span data-testid="recovery-uid">{state.user?.uid || 'none'}</span>
+    <span data-testid="recovery-ready">{state.isAuthReady ? 'yes' : 'no'}</span>
+  </div>;
+}
+function mountRecovery(recovery) {
+  const capture = {};
+  const view = render(<RecoveryHarness recovery={recovery} capture={capture}/>);
+  return { capture, view };
+}
+test.each(['unconfirmed', 'accepted', 'corrupt', 'unavailable'])(
+  'AD6.6 %s recovery blocks automatic and explicit guest admission on mount', async phase => {
+    const f = recoveryFixture();
+    if (phase === 'unconfirmed' || phase === 'accepted') f.begin();
+    if (phase === 'accepted') f.accept();
+    if (phase === 'corrupt') f.map.set(ACCOUNT_DELETION_RECOVERY_KEY, 'broken');
+    if (phase === 'unavailable') f.storage.getItem = () => { throw Error('storage unavailable'); };
+    const { capture } = mountRecovery(f.recovery);
+    act(() => onChange(null));
+    expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
+    expect(screen.getByTestId('recovery-ready')).toHaveTextContent('yes');
+    expect(screen.getByTestId('recovery-uid')).toHaveTextContent('none');
+    await act(async () => { await expect(capture.current.startGuestSession()).rejects.toThrow('account-deletion-recovery-blocked'); });
+    expect(signInAnonymously).not.toHaveBeenCalled();
+  }
+);
+test('AD6.6 idle injected recovery preserves ordinary automatic guest flow', async () => {
+  const f = recoveryFixture();
+  signInAnonymously.mockResolvedValueOnce({ user: { uid: 'synthetic-new-guest', isAnonymous: true } });
+  mountRecovery(f.recovery);
+  act(() => onChange(null));
+  await waitFor(() => expect(screen.getByTestId('recovery-uid')).toHaveTextContent('synthetic-new-guest'));
+  expect(screen.getByTestId('blocked')).toHaveTextContent('no');
+  expect(signInAnonymously).toHaveBeenCalledOnce();
+});
+test('AD6.6 same-tab explicit recheck latches before Auth null and preserves recovery/signout marker', async () => {
+  const f = recoveryFixture();
+  const { capture } = mountRecovery(f.recovery);
+  act(() => onChange({ uid: owner }));
+  expect(screen.getByTestId('recovery-uid')).toHaveTextContent(owner);
+  f.begin(); f.accept(); setExplicitlySignedOut();
+  act(() => capture.current.recheckDeletionRecovery());
+  act(() => onChange(null));
+  expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
+  expect(screen.getByTestId('recovery-uid')).toHaveTextContent('none');
+  expect(f.recovery.inspect(owner).status).toBe('accepted');
+  expect(window.localStorage.getItem('reflect-explicitly-signed-out')).toBe('1');
+  expect(signInAnonymously).not.toHaveBeenCalled();
+});
+test('AD6.6 storage notification seals mounted guard and removal cannot reopen it', async () => {
+  const f = recoveryFixture();
+  const { capture } = mountRecovery(f.recovery);
+  act(() => onChange({ uid: owner }));
+  f.begin();
+  act(() => window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_DELETION_RECOVERY_KEY })));
+  expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
+  f.map.delete(ACCOUNT_DELETION_RECOVERY_KEY);
+  act(() => window.dispatchEvent(new StorageEvent('storage', { key: null })));
+  act(() => onChange(null));
+  await act(async () => { await expect(capture.current.startGuestSession()).rejects.toThrow('account-deletion-recovery-blocked'); });
+  expect(signInAnonymously).not.toHaveBeenCalled();
+});
+test('AD6.6 late automatic guest result and Auth event are not published after recovery begins', async () => {
+  const f = recoveryFixture();
+  let resolve;
+  signInAnonymously.mockImplementationOnce(() => new Promise(r => { resolve = r; }));
+  mountRecovery(f.recovery);
+  act(() => onChange(null));
+  expect(signInAnonymously).toHaveBeenCalledOnce();
+  f.begin();
+  const late = { uid: 'synthetic-late-guest', isAnonymous: true };
+  auth.currentUser = late;
+  await act(async () => { onChange(late); resolve({ user: late }); });
+  expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
+  expect(screen.getByTestId('recovery-uid')).toHaveTextContent('none');
+  expect(auth.currentUser).toBe(late);
+  expect(signInAnonymously).toHaveBeenCalledOnce();
+  expect(f.recovery.inspect(owner).status).toBe('unconfirmed');
+});
+test('AD6.6 late explicit guest result is rejected without automatic retry', async () => {
+  const f = recoveryFixture();
+  let resolve;
+  signInAnonymously.mockImplementationOnce(() => new Promise(r => { resolve = r; }));
+  const { capture } = mountRecovery(f.recovery);
+  setExplicitlySignedOut();
+  act(() => onChange(null));
+  let result;
+  act(() => { result = capture.current.startGuestSession(); });
+  const rejection = expect(result).rejects.toThrow('account-deletion-recovery-blocked');
+  f.begin();
+  await act(async () => { resolve({ user: { uid: 'late-explicit', isAnonymous: true } }); await rejection; });
+  expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
+  expect(screen.getByTestId('recovery-uid')).toHaveTextContent('none');
+  expect(window.localStorage.getItem('reflect-explicitly-signed-out')).toBe('1');
+  expect(signInAnonymously).toHaveBeenCalledOnce();
+});
+test('AD6.6 pending recovery ignores restored foreign identity, refreshUser and focus verification', async () => {
+  const f = recoveryFixture(); f.begin();
+  const { capture } = mountRecovery(f.recovery);
+  const foreign = { uid: 'foreign', isAnonymous: false, email: 'synthetic@example.test', emailVerified: false };
+  auth.currentUser = foreign;
+  act(() => onChange(foreign));
+  act(() => capture.current.refreshUser(foreign));
+  await act(async () => window.dispatchEvent(new Event('focus')));
+  expect(screen.getByTestId('recovery-uid')).toHaveTextContent('none');
+  expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
+  expect(reload).not.toHaveBeenCalled();
+  expect(getIdToken).not.toHaveBeenCalled();
+  expect(auth.currentUser).toBe(foreign);
+});
+test('AD6.6 in-flight verification cannot republish identity after recovery begins', async () => {
+  const f = recoveryFixture();
+  const { capture } = mountRecovery(f.recovery);
+  const current = { uid: owner, isAnonymous: false, email: 'synthetic@example.test', emailVerified: false };
+  auth.currentUser = current;
+  let resolve;
+  reload.mockImplementationOnce(() => new Promise(r => { resolve = r; }));
+  act(() => onChange(current));
+  act(() => window.dispatchEvent(new Event('focus')));
+  expect(reload).toHaveBeenCalledOnce();
+  f.begin();
+  act(() => capture.current.recheckDeletionRecovery());
+  current.emailVerified = true;
+  await act(async () => resolve());
+  expect(getIdToken).not.toHaveBeenCalled();
+  expect(screen.getByTestId('recovery-uid')).toHaveTextContent('none');
+});
+test('AD6.6 changing or removing injected capability does not reopen admission', async () => {
+  const f = recoveryFixture();
+  const { capture, view } = mountRecovery(f.recovery);
+  view.rerender(<RecoveryHarness recovery={undefined} capture={capture}/>);
+  act(() => onChange(null));
+  await act(async () => { await expect(capture.current.startGuestSession()).rejects.toThrow('account-deletion-recovery-blocked'); });
+  expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
+  expect(signInAnonymously).not.toHaveBeenCalled();
+});
+test('AD6.6 malformed explicit capability fails closed', () => {
+  mountRecovery(null);
+  act(() => onChange(null));
+  expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
   expect(signInAnonymously).not.toHaveBeenCalled();
 });

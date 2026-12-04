@@ -36,10 +36,13 @@ function LoadErrorView({ message }) {
   return <AppFailureView code={503} message={message} />;
 }
 
-export default function App({ ownerDeletionScope } = {}) {
+export default function App({ ownerDeletionScope, deletionRecovery } = {}) {
   // Keep Auth alive outside the optional owner workspace. No production
   // caller passes this capability; AD6.6/6.7 own Auth and intake integration.
-  const authState = useAuth();
+  const authState = useAuth({ deletionRecovery });
+  if (authState.deletionRecoveryBlocked) return (
+    <div role="status">Доступ приостановлен. Завершение удаления не подтверждено.</div>
+  );
   if (ownerDeletionScope === undefined) return <AppWorkspace authState={authState}/>;
   return <OwnerDeletionBoundary scope={ownerDeletionScope} ownerUid={authState.user?.uid}>
     <AppWorkspace authState={authState}/>
