@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import Sessions from './Sessions';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
+import { createDemoOwnerAdmission } from '../../security/accountDeletionAdmission';
+import { createAccountDeletionRecovery } from '../../security/accountDeletionRecovery.mjs';
 
 const mocks = vi.hoisted(() => ({
   create: vi.fn(), append: vi.fn(), ai: vi.fn(), saveDiary: vi.fn(),
@@ -123,4 +127,64 @@ test('R139 B3 prepares a new clarification without replacing typed draft or send
   expect(mocks.ai).not.toHaveBeenCalled();
   expect(mocks.create).not.toHaveBeenCalled();
   expect(mocks.append).not.toHaveBeenCalled();
+});
+
+function admittedSession(waiting = Promise.resolve()) {
+  const uid='synthetic-eric',scope=createOwnerDeletionScope(uid),rows=new Map();
+  const storage={getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v)};
+  const recovery=createAccountDeletionRecovery({storage});
+  let held=false;
+  const locks={request:vi.fn(async(name,{mode,signal},cb)=>{
+    expect(mode).toBe('shared');await waiting;
+    if(signal.aborted)throw Error('queued-aborted');
+    held=true;try{return await cb({name,mode});}finally{held=false;}
+  })};
+  const admission=createDemoOwnerAdmission({enabled:true,origin:'http://127.0.0.1:18081',
+    ownerUid:uid,auth:{currentUser:{uid}},storage,locks,scope,
+    transport:{start:vi.fn(),retry:vi.fn(),checkStatus:vi.fn()},waitMs:3000});
+  return {uid,admission,locks,held:()=>held,intent:()=>recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true})};
+}
+
+function renderAdmitted(tab) {
+  return render(<OwnerDeletionBoundary scope={tab.admission.workspaceScope} ownerUid={tab.uid}>
+    <TestWorkspace/>
+  </OwnerDeletionBoundary>);
+}
+test('C1 session send admits user write, provider and assistant write separately',async()=>{
+  const tab=admittedSession(),events=[];
+  mocks.create.mockImplementationOnce(async()=>{expect(tab.held()).toBe(true);events.push('user');return {id:'session-abc',title:'Сеанс'};});
+  mocks.ai.mockImplementationOnce(async()=>{expect(tab.held()).toBe(true);events.push('provider');return {response:'Synthetic answer'};});
+  mocks.append.mockImplementationOnce(async(_uid,_sid,turn)=>{expect(tab.held()).toBe(true);events.push(turn.role);});
+  renderAdmitted(tab);send();
+  await waitFor(()=>expect(mocks.append).toHaveBeenCalledOnce());
+  expect(events).toEqual(['user','provider','assistant']);
+  expect(tab.locks.request).toHaveBeenCalledTimes(3);
+});
+test('C1 queued initial turn does not allocate or call provider after recovery intent',async()=>{
+  let release;const tab=admittedSession(new Promise(r=>{release=r;}));
+  renderAdmitted(tab);send();
+  await waitFor(()=>expect(tab.locks.request).toHaveBeenCalledOnce());
+  tab.intent();await act(async()=>release());
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(mocks.create).not.toHaveBeenCalled();expect(mocks.ai).not.toHaveBeenCalled();
+});
+test('C1 settled initial write after recovery intent cannot dispatch provider',async()=>{
+  const tab=admittedSession();let finish;
+  mocks.create.mockImplementationOnce(()=>{expect(tab.held()).toBe(true);return new Promise(r=>{finish=r;});});
+  renderAdmitted(tab);send();
+  await waitFor(()=>expect(mocks.create).toHaveBeenCalledOnce());
+  expect(tab.held()).toBe(true);
+  tab.intent();await act(async()=>finish({id:'session-abc',title:'Сеанс'}));
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(mocks.ai).not.toHaveBeenCalled();expect(mocks.append).not.toHaveBeenCalled();
+});
+test('C1 provider promise holds admission; late reply cannot append after recovery intent',async()=>{
+  const tab=admittedSession();let finish;
+  mocks.ai.mockImplementationOnce(()=>{expect(tab.held()).toBe(true);return new Promise(r=>{finish=r;});});
+  renderAdmitted(tab);send();
+  await waitFor(()=>expect(mocks.ai).toHaveBeenCalledOnce());
+  expect(tab.held()).toBe(true);
+  tab.intent();await act(async()=>finish({response:'Synthetic late reply'}));
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(mocks.append).not.toHaveBeenCalled();expect(mocks.ai).toHaveBeenCalledOnce();
 });
