@@ -1,5 +1,5 @@
 # Release matrix
-Baseline checked 2026-12-04, refresh per release. Subsequent active HEAD e362867792418d0f31aee9b5212c00e2b0f52c09 (+1 over anchor), exact two coordinator files; CI observed 17 success, 1 scope skip, 1 queued, 0 failed. Relative to historical Firebase anchor +347; Railway +551/-11 by ancestry, pending refreshed deployment verification. Earlier rows below refer to original audit anchor.
+Baseline checked 2026-12-04, refresh per release. Subsequent active HEAD e362867792418d0f31aee9b5212c00e2b0f52c09 (+1 over anchor), exact two coordinator files; CI rechecked 18 success, 1 scope skip, 0 failed; AD6.5c.2 closed. Relative to historical Firebase anchor +347; Railway +551/-11 by ancestry, pending refreshed deployment verification. Earlier rows below refer to original audit anchor.
 | Surface | Exact version/evidence | Status |
 |---|---|---|
 | Active GitHub | b14b60a4eb82d5c240c76acb2cd7df6b8e8eccab / PR140 draft, 18 successful CI/1 skipped/0 failed, AD5 24/24 | scoped CI, not runtime |
