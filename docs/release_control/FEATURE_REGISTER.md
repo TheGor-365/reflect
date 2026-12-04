@@ -2,14 +2,14 @@
 Update rows on evidence, do not conflate source with running deployment. States: specification; local candidate; published source; scoped CI; integrated browser; owner accepted; deployed exact SHA; public; commercial; actual paid. Multiple dimensions may differ. Historical baseline source observations refer to b14b60a4 unless indicated; changed evidence below reconciled on 2026-12-04 to c252fe576. No percentages.
 | ID | Capability | Current evidence and next acceptance |
 |---|---|---|
-| F01 | Auth/account/recovery | App/useAuth, AccountAccess and AD6.6 candidate; actual lifecycle integration and identity race open C1 |
-| F02 | Diary/moods/timeline | Existing CRUD, useFirestore, diaryNotes/moods. ProtectedDraftControls admission published c252fe576; local 25/25 across 2 suites, CI closed 18 success/1 skip. Explicit facade only; actual native/browser persistence and journal/mood write admission open. Preserve search/filter/export. |
+| F01 | Auth/account/recovery | App/useAuth, AccountAccess and AD6.6 candidate; profile setDoc admission candidate a58e1e41, tests not executed. Actual lifecycle integration and identity race open C1. |
+| F02 | Diary/moods/timeline | Existing CRUD, useFirestore, diaryNotes/moods. ProtectedDraftControls admission published c252fe576; local 25/25 across 2 suites, CI closed 18 success/1 skip. Explicit facade only; journal/mood writer candidate authored in a58e1e41, targeted 37 tests not run; actual native/browser persistence open. Preserve search/filter/export. |
 | F03 | Dashboard/Mindspace | imported by App; verify actual browser and no regression |
 | F04 | Sessions/library/composer/modes | existing source; verify session save/recover and mode semantics with real provider separately |
 | F05 | Recommendations/goals | App, Recommendations, Goals, GoalSuggestions; #138/#139 same-turn question/stale eligibility defect; C2 full cycle |
 | F06 | SessionSchema/JourneyMap/Archive | existing source/history; browser verification and source links |
 | F07 | Consent/context/AI budget | providerSessionContext/contextLevels, scoped CI; actual writer/Rules/runtime closure C1 |
-| F08 | Owner export/recovery/delete | AD6.5c.2 published and CI closed e3628677 (18 success/1 skip, AD5 24/24). AD6.5c.3a exact three replacements published c252fe576, local 25/25; exact-head CI closed 18 success/1 skip, AD5 47399565287 24/24. No native/browser/runtime proof; broader writers, Auth identity exclusion, actual cleanup/recovery/AD7/AD8 open. |
+| F08 | Owner export/recovery/delete | AD6.5c.2 published and CI closed e3628677 (18 success/1 skip, AD5 24/24). AD6.5c.3a exact three replacements published c252fe576, local 25/25; exact-head CI closed 18 success/1 skip, AD5 47399565287 24/24. No native/browser/runtime proof; next journal/mood/profile candidate a58e1e41, broader writers, Auth identity exclusion, actual cleanup/recovery/AD7/AD8 open. |
 | F09 | Railway Grok API | deployment SHA 1c4c121, green service not product E2E; align runtime with source |
 | F10 | Durable memory | ownerEventCatalog pure offline transform; persistence/retrieval/revocation C3 not verified |
 | F11 | L0–L4 and preset engine | specification/presets SC-291–310; source inventory/reuse, actual engine C4 |
