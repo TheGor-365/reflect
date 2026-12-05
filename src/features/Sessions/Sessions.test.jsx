@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
 import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import { applyRecommendationDecision } from './recommendationDecisions';
+import { saveHypothesisReview } from './hypothesisReviews';
+vi.mock('./hypothesisReviews', () => ({saveHypothesisReview: vi.fn()}));
 vi.mock('./recommendationDecisions', () => ({applyRecommendationDecision: vi.fn()}));
 import Sessions from './Sessions';
 
@@ -225,4 +227,40 @@ test('C1 session decision holds the owner fence and rejects stale completion aft
   await act(async()=>{finish({status:'saved'});await drain;});
   expect(drained).toBe(true);
   expect(screen.queryByText('Идея сохранена.')).not.toBeInTheDocument();
+});
+
+test('C1 hypothesis review holds the owner fence and rejects stale completion after seal', async () => {
+  const scope=createOwnerDeletionScope(defaults.userId);
+  const session={id:'review-session',title:'Сохранённый сеанс',chatHistory:[
+    {id:'user-turn',role:'user',content:'Нужно начать'},
+    {id:'assistant-turn',role:'assistant',content:'Возможное объяснение',interaction:{
+      version:'reflect.interaction.v1',stage:'clarify',clarifyingQuestion:'Что мешает?',
+      unknowns:[],insights:['Возможно, мешает неопределённость'],recommendationCandidates:[]
+    }}
+  ]};
+  let finish,check,drained=false,drain;
+  vi.mocked(saveHypothesisReview).mockImplementationOnce(args=>{
+    check=args.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={defaults.userId}>
+    <Sessions {...defaults} sessions={[session]} currentSessionId={session.id}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('button',{name:'Оценить гипотезу'}));
+  fireEvent.click(screen.getByRole('button',{name:'Совсем мимо'}));
+  fireEvent.change(screen.getByRole('textbox',{name:/Комментарий/}),
+    {target:{value:'Не соответствует фактам'}});
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить оценку'}));
+  await waitFor(()=>expect(saveHypothesisReview).toHaveBeenCalledOnce());
+  expect(check).toEqual(expect.any(Function));
+  expect(saveHypothesisReview).toHaveBeenCalledWith(expect.objectContaining({
+    userId:defaults.userId,sessionId:session.id,assistantMessageId:'assistant-turn',
+    hypothesisIndex:0,grade:0,comment:'Не соответствует фактам'
+  }));
+  await act(async()=>{drain=scope.sealAndDrain(defaults.userId).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({grade:0,comment:'Не соответствует фактам'});await drain;});
+  expect(drained).toBe(true);
+  expect(document.querySelector('.reflect-hypothesis-saved-grade')).toBeNull();
 });

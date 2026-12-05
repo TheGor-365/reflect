@@ -92,3 +92,40 @@ it('M5c v2 explicit owner review retains same trusted assistant source',async()=
   expect(writes).toHaveLength(1);
   expect(session.hypothesisReviews['h-assistant-654321-0'].grade).toBe(0);
 });
+
+describe('C1 hypothesis review admission', () => {
+  it('rejects closed admission before starting a transaction', async () => {
+    await expect(saveHypothesisReview({...opts, assertCurrent:()=>{
+      throw Error('account-admission-blocked');
+    }})).rejects.toThrow('account-admission-blocked');
+    expect(runTransaction).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+  it('rejects after the session read before staging a review', async () => {
+    let open=true;
+    const assertCurrent=()=>{if(!open)throw Error('account-admission-blocked');};
+    const tx={get:vi.fn(async()=>{
+      open=false;return {exists:()=>true,data:()=>session};
+    }),update:vi.fn()};
+    runTransaction.mockImplementationOnce(async (_db,fn)=>fn(tx));
+    await expect(saveHypothesisReview({...opts,assertCurrent}))
+      .rejects.toThrow('account-admission-blocked');
+    expect(tx.update).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+  it('rechecks admission at every SDK transaction retry', async () => {
+    let open=true;
+    const assertCurrent=()=>{if(!open)throw Error('account-admission-blocked');};
+    const first={get:vi.fn(async()=>({exists:()=>true,data:()=>session})),update:vi.fn()};
+    const second={get:vi.fn(),update:vi.fn()};
+    runTransaction.mockImplementationOnce(async (_db,fn)=>{
+      await fn(first);open=false;return fn(second);
+    });
+    await expect(saveHypothesisReview({...opts,assertCurrent}))
+      .rejects.toThrow('account-admission-blocked');
+    expect(first.update).toHaveBeenCalledOnce();
+    expect(second.get).not.toHaveBeenCalled();
+    expect(second.update).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+});

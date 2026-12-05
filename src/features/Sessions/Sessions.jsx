@@ -626,16 +626,20 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     )) throw new Error('Сначала сохраните ответ Reflect в сеансе.');
     const savedOwner = userId;
     const sessionId = activeSession.id;
-    const result = await saveHypothesisReview({
+    const assertReview = () => { assertWriter(); requireSession(sessionId); };
+    assertReview();
+    const args = {
       userId: savedOwner, sessionId, assistantMessageId, hypothesisIndex: index,
       grade, comment
-    });
-    if (ownerRef.current === savedOwner) {
-      const key = hypothesisReviewKey(assistantMessageId, index);
-      setHypothesisReviewEcho(prev => ({
-        ...prev, [`${savedOwner}:${sessionId}:${key}`]: result
-      }));
-    }
+    };
+    const result = await runSessionEffect(() => saveHypothesisReview(
+      ownerScope === undefined ? args : {...args, assertCurrent: assertReview}
+    ), assertReview);
+    assertReview();
+    const key = hypothesisReviewKey(assistantMessageId, index);
+    setHypothesisReviewEcho(prev => ({
+      ...prev, [`${savedOwner}:${sessionId}:${key}`]: result
+    }));
     return result;
   };
   const handleRecommendationDecision = async (assistantMessageId, candidateIndex, action, draft) => {

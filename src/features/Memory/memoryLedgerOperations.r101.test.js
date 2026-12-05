@@ -210,3 +210,28 @@ it('C1 recommendation admission closes during ledger read before any staged writ
   expect(writes).toEqual([]);
   expect(memoryDocs()).toEqual([]);
 });
+
+it('C1 hypothesis correction closes during superseded event read without changing source or ledger', async () => {
+  const first=await saveHypothesisReview(review);
+  const previous=clone(store.get(sessionPath));
+  const oldEvents=memoryDocs();
+  const previousWrites=writes.length;
+  let open=true;
+  const assertCurrent=()=>{if(!open)throw Error('account-admission-blocked');};
+  const tx={
+    get:vi.fn(async ref=>{
+      const value=store.get(ref.path);
+      if(ref.path===memoryEvents+first.memoryEventId)open=false;
+      return {exists:()=>value!==undefined,data:()=>clone(value)};
+    }),
+    set:vi.fn(),update:vi.fn()
+  };
+  runTransaction.mockImplementationOnce(async (_db,fn)=>fn(tx));
+  await expect(saveHypothesisReview({...review,grade:3,comment:'Уточнение',assertCurrent}))
+    .rejects.toThrow('account-admission-blocked');
+  expect(tx.set).not.toHaveBeenCalled();
+  expect(tx.update).not.toHaveBeenCalled();
+  expect(writes).toHaveLength(previousWrites);
+  expect(store.get(sessionPath)).toEqual(previous);
+  expect(memoryDocs()).toEqual(oldEvents);
+});
