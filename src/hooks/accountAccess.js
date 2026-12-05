@@ -262,17 +262,21 @@ export async function refreshVerificationStatus(options) {
 }
 
 /** Testable SDK boundary; codes must never be logged or persisted by Reflect. */
-export async function completePasswordReset(code, nextPassword) {
+export async function completePasswordReset(code, nextPassword, {assertCurrent = () => {}} = {}) {
   if (typeof code !== 'string' || !code) throw new Error('Код восстановления отсутствует.');
   if (typeof nextPassword !== 'string' || nextPassword.length < 10) {
     throw new Error('Новый пароль должен содержать не менее 10 символов.');
   }
+  assertCurrent();
   await confirmPasswordReset(auth, code, nextPassword);
+  assertCurrent();
 }
 
 
 /** Used by a future verified action handler and synthetic emulator E2E. */
-export async function completeEmailVerification(code) {
+export async function completeEmailVerification(code, {assertCurrent = () => {}} = {}) {
   if (typeof code !== 'string' || !code) throw new Error('Код подтверждения отсутствует.');
+  assertCurrent();
   await applyActionCode(auth, code);
+  assertCurrent();
 }

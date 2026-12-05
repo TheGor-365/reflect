@@ -422,3 +422,26 @@ describe('C1 global signed-out Auth admission',()=>{
     expect(sendPasswordResetEmail).not.toHaveBeenCalled();
   });
 });
+
+
+describe('C1 external action SDK admission boundaries',()=>{
+  it('closed action admission blocks code consumption and password reset before SDK',async()=>{
+    const guard={assertCurrent:()=>{throw Error('account-admission-blocked');}};
+    await expect(completeEmailVerification('synthetic-code',guard)).rejects.toThrow('account-admission-blocked');
+    await expect(completePasswordReset('synthetic-code','synthetic-password',guard)).rejects.toThrow('account-admission-blocked');
+    expect(applyActionCode).not.toHaveBeenCalled();
+    expect(confirmPasswordReset).not.toHaveBeenCalled();
+  });
+  it('late code settlement after closure is ambiguous and not replayed',async()=>{
+    let open=true;
+    applyActionCode.mockImplementationOnce(async()=>{open=false;});
+    await expect(completeEmailVerification('synthetic-code',{assertCurrent:()=>{if(!open)throw Error('account-admission-blocked');}})).rejects.toThrow('account-admission-blocked');
+    expect(applyActionCode).toHaveBeenCalledOnce();
+  });
+  it('late password reset settlement after closure does not report success',async()=>{
+    let open=true;
+    confirmPasswordReset.mockImplementationOnce(async()=>{open=false;});
+    await expect(completePasswordReset('synthetic-code','synthetic-password',{assertCurrent:()=>{if(!open)throw Error('account-admission-blocked');}})).rejects.toThrow('account-admission-blocked');
+    expect(confirmPasswordReset).toHaveBeenCalledOnce();
+  });
+});
