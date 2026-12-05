@@ -1,0 +1,74 @@
+{
+  "base": "768d9952eb635bbc00141e86c1527bbda78b7aaa",
+  "scope": "C1 AD6.5c.3 external email actions",
+  "status": "candidate only; local validation pending",
+  "files": [
+    {
+      "path": "src/components/auth/AuthActionPage.jsx",
+      "base": "e5db4119ca6a9903141ed08b6c729acdb3cddbad",
+      "candidate": "0b254fb6e71b10aa258b15c2ce88121058502bd3",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-external-auth-2026-12-05/AuthActionPage.jsx"
+    },
+    {
+      "path": "src/hooks/accountAccess.js",
+      "base": "645fe093d9a0b8f4ce6f14e2569129569441485e",
+      "candidate": "10aba883cde185e1836ecc9905dab69d4b5b6594",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-external-auth-2026-12-05/accountAccess.js"
+    },
+    {
+      "path": "src/components/auth/AuthActionPage.test.jsx",
+      "base": "26de85bfacbbd70860df8c251e76fb1404910ebd",
+      "candidate": "1c68770e0dbdd4d696a2833a6457cf7042804556",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-external-auth-2026-12-05/AuthActionPage.test.jsx"
+    },
+    {
+      "path": "src/hooks/accountAccess.test.js",
+      "base": "f991aca1e7f5cf1701458926ae838075b766f544",
+      "candidate": "83645aa0d45a3d846855968f735733de5e222fa7",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-external-auth-2026-12-05/accountAccess.test.js"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/auth/actionIntent.js",
+      "base": "eb9ea89ea11bb8ad63e7e3ded3b98e3fb7afaa20"
+    },
+    {
+      "path": "src/auth/actionIntent.test.js",
+      "base": "a294fe80f5acd2c81c9bcbbae1d1e3a09f3f8077"
+    },
+    {
+      "path": "src/main.jsx",
+      "base": "a168009da3bc9c11a5843dc27c4c0354fd76c362"
+    },
+    {
+      "path": "src/security/accountDeletionAdmission.js",
+      "base": "7d35c7da6f01d3d6a2bb5a21b5fa957fda18bd99"
+    },
+    {
+      "path": "src/security/accountDeletionRecovery.mjs",
+      "base": "978a7b028439139f8bd7148f1cbea8f5f05b8491"
+    },
+    {
+      "path": "src/hooks/useAuth.js",
+      "base": "c7025d8e4de6c86a57bba2933d82ef485dcee772"
+    },
+    {
+      "path": "src/App.jsx",
+      "base": "68b56aa8899e88a56ba9cdb06283ff562ad4cc45"
+    }
+  ],
+  "tests": [
+    "src/components/auth/AuthActionPage.test.jsx",
+    "src/hooks/accountAccess.test.js",
+    "src/auth/actionIntent.test.js"
+  ],
+  "expectedPerSuite": [
+    16,
+    44,
+    11
+  ],
+  "expectedTestCount": 71,
+  "expectedNewTests": 9,
+  "notes": "Four exact replacements, two runtime and two test files. AuthActionPage accepts explicitly injected global recovery admission, not an owner scope; one admitted operation includes checkActionCode, code consumption or password reset, reconciliation reload and token refresh. Recheck before/after SDK calls, suppress stale success/navigation, strict principal comparison for verified account return, preserve StrictMode one-shot verification and unbound legacy behavior. Bound manual action not replayed after attempted dispatch. URL parsing/scrubbing untouched; code and password remain volatile. No inference of code owner from current browser UID, no provider-level exclusion claim, no main.jsx wiring, no real Auth actions or deployment. Next recovery event adapter and lifecycle composition; external browsers outside same storage/lock partition remain P0."
+}
