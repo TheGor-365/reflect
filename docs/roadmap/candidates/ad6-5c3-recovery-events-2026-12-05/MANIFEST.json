@@ -12,7 +12,7 @@
     {
       "path": "src/security/accountDeletionRecoveryEvents.js",
       "base": null,
-      "candidate": "59a7480b5c21ca89fc9c7e9399c67ea1a5e7fc33",
+      "candidate": "98458c63df40c9e98ee65bb32e46ea47f3b039ad",
       "artifact": "docs/roadmap/candidates/ad6-5c3-recovery-events-2026-12-05/accountDeletionRecoveryEvents.js"
     },
     {
@@ -30,13 +30,13 @@
     {
       "path": "src/security/accountDeletionAdmission.test.js",
       "base": "791873fb5710cec4dfa0cd0a5dadac64aba10be8",
-      "candidate": "a79b3b04ae2cbb345f307624dba87584697c8fe4",
+      "candidate": "5f18259c56dd41729b442806f52c870df523d3f2",
       "artifact": "docs/roadmap/candidates/ad6-5c3-recovery-events-2026-12-05/accountDeletionAdmission.test.js"
     },
     {
       "path": "tests/accountDeletionRecovery.node.cjs",
       "base": "1f8ea48b81eb074575a8b099fa7cb7a44de79490",
-      "candidate": "2e69f7a8bb2f6e138944f767f919dd8fd0542198",
+      "candidate": "6f29e8f197fda5bebbd32fdcf0dba876de3aee0c",
       "artifact": "docs/roadmap/candidates/ad6-5c3-recovery-events-2026-12-05/accountDeletionRecovery.node.cjs"
     }
   ],
@@ -111,5 +111,5 @@
   ],
   "expectedNodeTestCount": 23,
   "expectedNewTests": 9,
-  "notes": "Five replacements and one new adapter, 3 runtime and 3 test files. Same-realm storage-capability-scoped subscription after write attempt/readback, no payload; re-read durable state, do not treat events as authority or lock. Storage key/null, focus, pageshow, visible resume, initial check, idempotent detach. useAuth uses adapter only for existing injected recovery; explicit coordinator/global admission adapter test proves registered listener detachment and latch, no fetch. Existing tests that now receive synchronous notifications use act. Coordinator adapter hookup and owner scope handoff require explicit lifecycle composition next; no main.jsx activation, remote/native exclusion, no real Auth or HTTP operations."
+  "notes": "Five replacements and one new adapter, 3 runtime and 3 test files. Same-realm storage-capability-scoped subscription after write attempt/readback, no payload; re-read durable state, do not treat events as authority or lock. Storage key/null, focus, pageshow, visible resume, initial check, idempotent detach. useAuth uses adapter only for existing injected recovery; explicit coordinator/global admission adapter test proves registered listener detachment and latch, no fetch. Existing tests that now receive synchronous notifications use act. Coordinator adapter hookup and owner scope handoff require explicit lifecycle composition next; no main.jsx activation, remote/native exclusion, no real Auth or HTTP operations. Supersedes untested 90a8439b3ee7ad6b25f2f6a94af7cd2920152945; assert observer payload and foreign-storage count outside intentionally isolated callbacks, guard malformed unsubscribe on setup failure, accurately label no-network coordinator test. Counts unchanged."
 }

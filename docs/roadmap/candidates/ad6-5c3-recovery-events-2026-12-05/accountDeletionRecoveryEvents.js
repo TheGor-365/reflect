@@ -32,7 +32,7 @@ export function attachAccountRecoveryEvents({
     active = false;
     for (const [target, name, callback] of installed.reverse())
       target.removeEventListener(name, callback);
-    unsubscribe?.();
+    if (typeof unsubscribe === 'function') unsubscribe();
   };
   try {
     for (const [target, name, callback] of registrations) {

@@ -273,7 +273,7 @@ function eventFixture() {
   const storageEvent=key=>Object.assign(new Event('storage'),{key,newValue:'untrusted'});
   return {windowTarget,documentTarget,storageEvent};
 }
-test('C1 same-realm recovery notification seals actual coordinator and detaches registered listener before intake dispatch',async()=>{
+test('C1 same-realm durable intent seals actual coordinator and detaches registered listener without network',async()=>{
   const tab=fixture(), events=eventFixture(), detached=vi.fn();
   tab.scope.registerDetach(uid,detached);
   const gate=createDemoRecoveryAuthAdmission({enabled:true,origin,recovery:tab.recovery,locks:tab.locks});
