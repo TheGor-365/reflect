@@ -1,0 +1,90 @@
+{
+  "base": "b9f5a8f7f3b3e31f1388b8b0ae7aa15bee448741",
+  "scope": "C1 AD6.5c.3 Session Delete (second bounded sub-slice of Session Return / Delete)",
+  "status": "candidate only; not locally executed or active-source published",
+  "files": [
+    {
+      "path": "src/features/Sessions/Sessions.jsx",
+      "base": "47da34fd0a38dfe29a597bfb3f82500c57b66669",
+      "candidate": "2ea0a332e115bd4892e4fbc98121ff3fb727a428",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-session-delete-2026-12-05/Sessions.jsx"
+    },
+    {
+      "path": "src/features/Sessions/sessionDeletion.js",
+      "base": "64b7331c49a554467a1f0662eb6781eb4fecaa18",
+      "candidate": "f14dfbed32ed9591800cfc41439ed80a8b37a58a",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-session-delete-2026-12-05/sessionDeletion.js"
+    },
+    {
+      "path": "src/api/sessionDeletionService.js",
+      "base": "7e2f50c741ac595987a8e9f132cfd5b6896748fa",
+      "candidate": "bc6348a86180af2b96f84e5619385c47006e912a",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-session-delete-2026-12-05/sessionDeletionService.js"
+    },
+    {
+      "path": "src/features/Sessions/sessionDeletion.test.js",
+      "base": "ec6ee8eb999022ddf504d0cb8cb2f29702611d15",
+      "candidate": "dc1f6d52da6059c5f13d6b86b0bd9b53bdf26bfc",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-session-delete-2026-12-05/sessionDeletion.test.js"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.deletion.test.jsx",
+      "base": "3d33a05e5a90107ff7cbb5d2b372d0f434404482",
+      "candidate": "82fa7f8f4e160b91205a7506243f585d539c6819",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-session-delete-2026-12-05/Sessions.deletion.test.jsx"
+    },
+    {
+      "path": "src/api/sessionDeletionService.test.js",
+      "base": "3f2dd39285efe6f39ac8905c7b0b3ec85b5ded75",
+      "candidate": "8f959d521bbe5d5acc09a25b14b3562510adb886",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-session-delete-2026-12-05/sessionDeletionService.test.js"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/features/Sessions/Sessions.test.jsx",
+      "base": "ea35b6deb127501f9e13faf6ef5020d3a4ee11f3"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.historySend.test.jsx",
+      "base": "12465393637a483cd850eabad5ac301e8fc39c26"
+    },
+    {
+      "path": "src/security/ownerMutationAdmission.js",
+      "base": "87003b06d3cc9f446693221893c6aaf7444f6635"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/features/Sessions/SessionDeleteDialog.jsx",
+      "base": "e1c4db39edf32fe63beb6a1aca378f2068d057d8"
+    },
+    {
+      "path": "src/features/Sessions/SessionReturnCheckIn.jsx",
+      "base": "4ce0df9c954ddf6de19ab6b5bed61b164e20aef9"
+    },
+    {
+      "path": "src/features/Sessions/sessionReturn.js",
+      "base": "387b2cb9dd21dfdec18826903659a00a14432044"
+    }
+  ],
+  "tests": [
+    "src/features/Sessions/sessionDeletion.test.js",
+    "src/features/Sessions/Sessions.deletion.test.jsx",
+    "src/api/sessionDeletionService.test.js",
+    "src/features/Sessions/Sessions.test.jsx",
+    "src/features/Sessions/Sessions.historySend.test.jsx"
+  ],
+  "expectedPerSuite": [
+    14,
+    9,
+    18,
+    12,
+    8
+  ],
+  "expectedTestCount": 61,
+  "expectedNewTests": 7,
+  "notes": "3 runtime files and 3 test files. One outer owner admission covering confirmed delete promise; duplicate guard, owner binding and stale completion suppression, current navigation target. Recheck before/after dynamic import, transaction reads/retries and before deletion, before token requests and HTTP dispatch, after response. Preserve explicit confirmation, archive guard, linked goals and existing error classification, no fallback or automatic retry. After dispatch unknown does not prove remote non-deletion. No feature flag activation, network or deployment. Native/backend drainage still OPEN. Always postflight even if count differs; record actual test counts."
+}
