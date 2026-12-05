@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getIdToken, onAuthStateChanged, reload, signInAnonymously } from 'firebase/auth';
 import { auth } from '../firebase/config';
 import { clearExplicitlySignedOut, isExplicitlySignedOut } from './accountSession';
-import { ACCOUNT_DELETION_RECOVERY_KEY } from '../security/accountDeletionRecovery.mjs';
+import { attachAccountRecoveryEvents } from '../security/accountDeletionRecoveryEvents';
 
 // React StrictMode can mount/unmount effects twice during development.
 // Deduplicate one in-flight anonymous sign-in across those subscriptions.
@@ -88,22 +88,18 @@ export const useAuth = ({ deletionRecovery, authAdmission } = {}) => {
       }));
   }, [runGlobalAuth]);
 
-  // A changed injection is not a new admission authority. Same-tab composition
-  // must explicitly recheck after updating recovery; storage events are only
-  // notifications, not a cross-tab exclusion primitive.
+  // A changed injection is not a new admission authority. Recovery events
+  // notify the existing latch; they never establish admission or settlement.
   useEffect(() => {
     recheckDeletionRecovery();
   }, [deletionRecovery, authAdmission, recheckDeletionRecovery]);
 
   useEffect(() => {
     if (deletionRecovery === undefined) return undefined;
-    const onStorage = event => {
-      if (event.key === ACCOUNT_DELETION_RECOVERY_KEY || event.key === null) {
-        recheckDeletionRecovery();
-      }
-    };
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
+    return attachAccountRecoveryEvents({
+      recovery: deletionRecovery, recheck: recheckDeletionRecovery,
+      windowTarget: window, documentTarget: document
+    });
   }, [deletionRecovery, recheckDeletionRecovery]);
 
   useEffect(() => {

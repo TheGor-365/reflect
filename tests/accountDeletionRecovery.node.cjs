@@ -84,3 +84,29 @@ test("AD6.3b recovery persists minimal metadata and nothing from response errors
  assert.deepEqual(JSON.parse(f.data.get(f.key)),{schemaVersion:1,uid:owner,phase:"accepted"});
  assert.equal(f.data.get("unrelated-preference"),"keep");assert.equal(f.data.size,2);
 });
+
+
+test("C1 recovery notifies same-storage observers only after readback, without payload",async()=>{
+ const f=await fixture(), other=f.create(), phases=[], payloadSizes=[], unrelated=await fixture();
+ let foreignNotifications=0;
+ const off=other.subscribe((...args)=>{payloadSizes.push(args.length);phases.push(other.inspect().status);});
+ const unrelatedOff=unrelated.api.subscribe(()=>{foreignNotifications++;});
+ start(f.api);start(f.api);
+ observe(f.api,"status",200,{status:"not-requested"});
+ observe(f.api,"intake",202,{status:"accepted"});
+ observe(f.api,"status",200,{status:"accepted"});
+ assert.deepEqual(phases,["unconfirmed","accepted"]);
+ assert.deepEqual(payloadSizes,[0,0]);
+ assert.equal(foreignNotifications,0);
+ off();off();unrelatedOff();
+});
+test("C1 throwing observer cannot alter durable intent or suppress another observer",async()=>{
+ const f=await fixture(),phases=[];
+ const off=f.api.subscribe(()=>{throw Error("synthetic observer");});
+ const off2=f.create().subscribe(()=>phases.push(f.api.inspect().status));
+ assert.equal(start(f.api).mayDispatch,true);
+ assert.deepEqual(phases,["unconfirmed"]);
+ off();off2();
+ observe(f.api,"intake",202,{status:"accepted"});
+ assert.deepEqual(phases,["unconfirmed"]);
+});

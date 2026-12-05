@@ -1,5 +1,6 @@
 import { ACCOUNT_ADMISSION_LOCK, createDemoOwnerAdmission, createDemoRecoveryAuthAdmission } from './accountDeletionAdmission';
 import { createOwnerDeletionScope } from './accountDeletionOwnerScope';
+import { attachAccountRecoveryEvents } from './accountDeletionRecoveryEvents';
 import { ACCOUNT_DELETION_RECOVERY_KEY, createAccountDeletionRecovery } from './accountDeletionRecovery.mjs';
 import { createDemoAccountDeletionTransport } from '../api/accountDeletionTransport.mjs';
 
@@ -263,4 +264,71 @@ test('C1 recovery Auth times out only while queued',async()=>{
   expect(sdk).not.toHaveBeenCalled();
   expect(tab.locks.active()).toEqual({shared:1,exclusive:false});
   active.resolve();await writer;
+});
+
+
+function eventFixture() {
+  const windowTarget=new EventTarget(),documentTarget=new EventTarget();
+  documentTarget.visibilityState='hidden';
+  const storageEvent=key=>Object.assign(new Event('storage'),{key,newValue:'untrusted'});
+  return {windowTarget,documentTarget,storageEvent};
+}
+test('C1 same-realm durable intent seals actual coordinator and detaches registered listener without network',async()=>{
+  const tab=fixture(), events=eventFixture(), detached=vi.fn();
+  tab.scope.registerDetach(uid,detached);
+  const gate=createDemoRecoveryAuthAdmission({enabled:true,origin,recovery:tab.recovery,locks:tab.locks});
+  const detach=attachAccountRecoveryEvents({...events,recovery:tab.recovery,recheck:()=>{
+    tab.admission.recheck();gate.recheck();
+  }});
+  const other=createAccountDeletionRecovery({storage:tab.storage});
+  other.begin({ownerUid:uid,currentUid:uid,confirmed:true});
+  expect(tab.scope.isOpen(uid)).toBe(false);
+  expect(detached).toHaveBeenCalledExactlyOnceWith(true);
+  expect(gate.recheck()).toBe(false);
+  expect(tab.fetchImpl).not.toHaveBeenCalled();
+  tab.storage.removeItem(ACCOUNT_DELETION_RECOVERY_KEY);
+  events.windowTarget.dispatchEvent(events.storageEvent(null));
+  expect(tab.admission.recheck()).toBe(false);
+  expect(gate.recheck()).toBe(false);
+  detach();
+});
+test('C1 storage, focus, pageshow and visible resume recheck only durable evidence',()=>{
+  const tab=fixture(),events=eventFixture(),recheck=vi.fn(()=>tab.admission.recheck());
+  const detach=attachAccountRecoveryEvents({...events,recovery:tab.recovery,recheck});
+  expect(recheck).toHaveBeenCalledTimes(1);
+  events.windowTarget.dispatchEvent(events.storageEvent('unrelated'));
+  events.documentTarget.dispatchEvent(new Event('visibilitychange'));
+  expect(recheck).toHaveBeenCalledTimes(1);
+  events.windowTarget.dispatchEvent(events.storageEvent(ACCOUNT_DELETION_RECOVERY_KEY));
+  events.windowTarget.dispatchEvent(events.storageEvent(null));
+  events.windowTarget.dispatchEvent(new Event('focus'));
+  events.windowTarget.dispatchEvent(new Event('pageshow'));
+  expect(recheck).toHaveBeenCalledTimes(5);
+  expect(tab.scope.isOpen(uid)).toBe(true);
+  tab.storage.setItem(ACCOUNT_DELETION_RECOVERY_KEY,'corrupt');
+  events.documentTarget.visibilityState='visible';
+  events.documentTarget.dispatchEvent(new Event('visibilitychange'));
+  expect(recheck).toHaveBeenCalledTimes(6);
+  expect(tab.scope.isOpen(uid)).toBe(false);
+  detach();
+});
+test('C1 detached event adapter never rechecks a retired owner scope',()=>{
+  const tab=fixture(),events=eventFixture(),recheck=vi.fn(()=>tab.admission.recheck());
+  const detach=attachAccountRecoveryEvents({...events,recovery:tab.recovery,recheck});
+  detach();detach();
+  tab.recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true});
+  events.windowTarget.dispatchEvent(events.storageEvent(null));
+  events.windowTarget.dispatchEvent(new Event('focus'));
+  events.windowTarget.dispatchEvent(new Event('pageshow'));
+  events.documentTarget.visibilityState='visible';
+  events.documentTarget.dispatchEvent(new Event('visibilitychange'));
+  expect(recheck).toHaveBeenCalledOnce();
+  expect(tab.fetchImpl).not.toHaveBeenCalled();
+});
+test('C1 event adapter on setup failure releases registered listeners',()=>{
+  const tab=fixture(),events=eventFixture(),recheck=vi.fn(()=>{throw Error('synthetic');});
+  expect(()=>attachAccountRecoveryEvents({...events,recovery:tab.recovery,recheck})).toThrow('synthetic');
+  tab.recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true});
+  events.windowTarget.dispatchEvent(new Event('focus'));
+  expect(recheck).toHaveBeenCalledOnce();
 });

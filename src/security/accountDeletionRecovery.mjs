@@ -18,7 +18,29 @@ const view = (status, sameOwner = false) => Object.freeze({
   canCheckStatus: sameOwner && status === 'unconfirmed',
   canExplicitRetry: sameOwner && status === 'unconfirmed'
 });
+// Same-realm notifications only, scoped to the exact Storage capability.
+// Other tabs require storage events; neither notification is a lock.
+const subscribersByStorage = new WeakMap();
 export function createAccountDeletionRecovery({ storage } = {}) {
+  const shareable = storage !== null && (typeof storage === 'object' || typeof storage === 'function');
+  let subscribers = shareable ? subscribersByStorage.get(storage) : undefined;
+  if (!subscribers) {
+    subscribers = new Set();
+    if (shareable) subscribersByStorage.set(storage, subscribers);
+  }
+  function subscribe(notify) {
+    if (typeof notify !== 'function') throw attention();
+    subscribers.add(notify);
+    return () => subscribers.delete(notify);
+  }
+  function notifyChanged() {
+    for (const notify of [...subscribers]) {
+      if (!subscribers.has(notify)) continue;
+      // One observer must not suppress other observers or alter the outcome
+      // of the persisted intent. Observers always inspect durable state.
+      try { notify(); } catch { /* notification is not settlement evidence */ }
+    }
+  }
   function read() {
     if (typeof storage?.getItem !== 'function' || typeof storage?.setItem !== 'function') throw attention();
     try {
@@ -37,6 +59,7 @@ export function createAccountDeletionRecovery({ storage } = {}) {
       const persisted = read();
       if (!persisted || persisted.uid !== row.uid || persisted.phase !== row.phase) throw attention();
     } catch { throw attention(); }
+    finally { notifyChanged(); }
   }
   function inspect(currentUid = null) {
     try {
@@ -77,5 +100,5 @@ export function createAccountDeletionRecovery({ storage } = {}) {
     }
     return row.phase;
   }
-  return Object.freeze({ inspect, begin, observeResponse });
+  return Object.freeze({ inspect, begin, observeResponse, subscribe });
 }

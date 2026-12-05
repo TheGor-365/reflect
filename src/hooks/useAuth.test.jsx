@@ -219,7 +219,7 @@ test('AD6.6 same-tab explicit recheck latches before Auth null and preserves rec
   const { capture } = mountRecovery(f.recovery);
   act(() => onChange({ uid: owner }));
   expect(screen.getByTestId('recovery-uid')).toHaveTextContent(owner);
-  f.begin(); f.accept(); setExplicitlySignedOut();
+  act(() => { f.begin(); f.accept(); setExplicitlySignedOut(); });
   act(() => capture.current.recheckDeletionRecovery());
   act(() => onChange(null));
   expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
@@ -232,7 +232,7 @@ test('AD6.6 storage notification seals mounted guard and removal cannot reopen i
   const f = recoveryFixture();
   const { capture } = mountRecovery(f.recovery);
   act(() => onChange({ uid: owner }));
-  f.begin();
+  act(() => { f.begin(); });
   act(() => window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNT_DELETION_RECOVERY_KEY })));
   expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
   f.map.delete(ACCOUNT_DELETION_RECOVERY_KEY);
@@ -248,7 +248,7 @@ test('AD6.6 late automatic guest result and Auth event are not published after r
   mountRecovery(f.recovery);
   act(() => onChange(null));
   expect(signInAnonymously).toHaveBeenCalledOnce();
-  f.begin();
+  act(() => { f.begin(); });
   const late = { uid: 'synthetic-late-guest', isAnonymous: true };
   auth.currentUser = late;
   await act(async () => { onChange(late); resolve({ user: late }); });
@@ -268,7 +268,7 @@ test('AD6.6 late explicit guest result is rejected without automatic retry', asy
   let result;
   act(() => { result = capture.current.startGuestSession(); });
   const rejection = expect(result).rejects.toThrow('account-deletion-recovery-blocked');
-  f.begin();
+  act(() => { f.begin(); });
   await act(async () => { resolve({ user: { uid: 'late-explicit', isAnonymous: true } }); await rejection; });
   expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
   expect(screen.getByTestId('recovery-uid')).toHaveTextContent('none');
@@ -299,7 +299,7 @@ test('AD6.6 in-flight verification cannot republish identity after recovery begi
   act(() => onChange(current));
   act(() => window.dispatchEvent(new Event('focus')));
   expect(reload).toHaveBeenCalledOnce();
-  f.begin();
+  act(() => { f.begin(); });
   act(() => capture.current.recheckDeletionRecovery());
   current.emailVerified = true;
   await act(async () => resolve());
@@ -333,7 +333,7 @@ test('C1 queued automatic guest cannot dispatch after recovery starts',async()=>
   act(()=>onChange(null));
   expect(admission.run).toHaveBeenCalledOnce();
   expect(signInAnonymously).not.toHaveBeenCalled();
-  f.begin();
+  act(() => { f.begin(); });
   await act(async()=>release());
   expect(signInAnonymously).not.toHaveBeenCalled();
   expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
@@ -360,7 +360,7 @@ test('C1 queued signed-out operation is blocked by durable recovery before dispa
   let result;
   act(()=>{result=capture.current.runSignedOutAuth(sdk);});
   const rejected=expect(result).rejects.toThrow('account-deletion-recovery-blocked');
-  f.begin();
+  act(() => { f.begin(); });
   await act(async()=>{await release();await rejected;});
   expect(sdk).not.toHaveBeenCalled();
 });
@@ -382,4 +382,37 @@ test('C1 verification recheck does not refresh token for a replaced same-UID pri
   await act(async()=>window.dispatchEvent(new Event('focus')));
   expect(admission.run).toHaveBeenCalledOnce();
   expect(getIdToken).not.toHaveBeenCalled();
+});
+
+
+test('C1 same-tab durable intent quarantines Auth without manual recheck or storage event',()=>{
+  const f=recoveryFixture();
+  mountRecovery(f.recovery);
+  act(()=>onChange({uid:owner}));
+  expect(screen.getByTestId('recovery-uid')).toHaveTextContent(owner);
+  const other=createAccountDeletionRecovery({storage:f.storage});
+  act(()=>other.begin({ownerUid:owner,currentUid:owner,confirmed:true}));
+  expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
+  expect(screen.getByTestId('recovery-uid')).toHaveTextContent('none');
+  expect(signInAnonymously).not.toHaveBeenCalled();
+});
+test('C1 page restore rechecks durable state even when storage notification was missed',()=>{
+  const f=recoveryFixture();
+  mountRecovery(f.recovery);
+  act(()=>onChange({uid:owner}));
+  f.map.set(ACCOUNT_DELETION_RECOVERY_KEY,JSON.stringify({schemaVersion:1,uid:owner,phase:'unconfirmed'}));
+  act(()=>window.dispatchEvent(new Event('pageshow')));
+  expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
+  f.map.delete(ACCOUNT_DELETION_RECOVERY_KEY);
+  act(()=>window.dispatchEvent(new Event('focus')));
+  expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
+});
+test('C1 unrelated storage event cannot forge durable quarantine',()=>{
+  const f=recoveryFixture();
+  mountRecovery(f.recovery);
+  act(()=>onChange({uid:owner}));
+  act(()=>window.dispatchEvent(new StorageEvent('storage',{key:'unrelated',newValue:'accepted'})));
+  act(()=>window.dispatchEvent(new StorageEvent('storage',{key:ACCOUNT_DELETION_RECOVERY_KEY,newValue:'accepted'})));
+  expect(screen.getByTestId('blocked')).toHaveTextContent('no');
+  expect(screen.getByTestId('recovery-uid')).toHaveTextContent(owner);
 });
