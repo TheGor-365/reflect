@@ -106,3 +106,39 @@ describe('typed deletion outcomes', () => {
     expect(state.transaction).not.toHaveBeenCalled();
   });
 });
+
+describe('C1 secure deletion admission', () => {
+  it('closed admission requests neither tokens nor network', async () => {
+    const {deleteSessionSecurely}=await import('./sessionDeletionService');
+    await expect(deleteSessionSecurely('alice','s1',()=>{
+      throw Error('account-admission-blocked');
+    })).rejects.toMatchObject({outcome:'not-sent'});
+    expect(state.user.getIdToken).not.toHaveBeenCalled();
+    expect(state.token).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it('admission closing during token acquisition prevents dispatch and fallback', async () => {
+    let open=true;
+    state.token.mockImplementationOnce(async()=>{
+      open=false;return {token:'synthetic-app'};
+    });
+    const {deleteOwnerSession}=await import('../features/Sessions/sessionDeletion');
+    await expect(deleteOwnerSession('alice','s1',()=>{
+      if(!open)throw Error('account-admission-blocked');
+    })).rejects.toMatchObject({outcome:'not-sent'});
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(state.transaction).not.toHaveBeenCalled();
+  });
+  it('closure after dispatch preserves unknown outcome, no repeat or fallback', async () => {
+    let open=true;
+    fetchMock.mockResolvedValueOnce({status:200,json:async()=>{
+      open=false;return {status:'revoked'};
+    }});
+    const {deleteOwnerSession}=await import('../features/Sessions/sessionDeletion');
+    await expect(deleteOwnerSession('alice','s1',()=>{
+      if(!open)throw Error('account-admission-blocked');
+    })).rejects.toMatchObject({outcome:'unknown'});
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(state.transaction).not.toHaveBeenCalled();
+  });
+});

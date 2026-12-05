@@ -23,7 +23,7 @@ function deletionError(outcome, code = 'session-deletion-unavailable') {
   return Object.assign(new Error('session-deletion-unavailable'), { outcome, code });
 }
 
-export async function deleteSessionSecurely(ownerId, sessionId) {
+export async function deleteSessionSecurely(ownerId, sessionId, assertCurrent = () => {}) {
   if (!secureSessionDeletionEnabled || !appCheckClient)
     throw deletionError('not-sent');
   if (typeof ownerId !== 'string' || !ID.test(ownerId) ||
@@ -36,6 +36,7 @@ export async function deleteSessionSecurely(ownerId, sessionId) {
   let dispatched = false;
   let refusal = null;
   try {
+    assertCurrent();
     const [idToken, attestation] = await Promise.all([
       user.getIdToken(), getLimitedUseToken(appCheckClient)
     ]);
@@ -43,6 +44,8 @@ export async function deleteSessionSecurely(ownerId, sessionId) {
         typeof idToken !== 'string' || !idToken ||
         typeof attestation?.token !== 'string' || !attestation.token)
       throw Error('session-deletion-unavailable');
+    // Token acquisition is asynchronous; never dispatch after admission closes.
+    assertCurrent();
     dispatched = true;
     const response = await fetch(origin + '/v1/privacy/session-deletion', {
       method: 'POST', mode: 'cors', cache: 'no-store', credentials: 'omit',
@@ -52,6 +55,7 @@ export async function deleteSessionSecurely(ownerId, sessionId) {
       body: JSON.stringify({ confirmed: true, sessionId })
     });
     const data = await response.json().catch(() => null);
+    assertCurrent();
     if (auth.currentUser !== user || user.uid !== ownerId || controller.signal.aborted)
       throw deletionError('unknown');
     const exact = data && typeof data === 'object' && !Array.isArray(data) &&

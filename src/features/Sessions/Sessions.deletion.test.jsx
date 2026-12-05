@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import Sessions from './Sessions';
 
 const mocks = vi.hoisted(() => ({
@@ -172,5 +174,30 @@ test('R9.2.4C-D: archive arriving while confirm dialog is open prevents deletion
   fireEvent.click(screen.getByRole('button', { name: 'Удалить навсегда' }));
   expect(screen.getByRole('alert')).toHaveTextContent('Сеанс перемещён в архив');
   expect(mocks.deleted).not.toHaveBeenCalled();
+  expect(mocks.ai).not.toHaveBeenCalled();
+});
+
+test('C1 confirmed session delete holds owner fence and cannot report stale success after seal', async () => {
+  const scope=createOwnerDeletionScope('eric-owner');
+  let finish,check,drain,drained=false;
+  mocks.deleted.mockImplementationOnce((_owner,_target,guard)=>{
+    check=guard;check();return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid="eric-owner">
+    <Harness/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('button',{name:'Инструменты сеанса'}));
+  fireEvent.click(screen.getByRole('menuitem',{name:'Удалить сеанс'}));
+  expect(mocks.deleted).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button',{name:'Удалить навсегда'}));
+  await waitFor(()=>expect(mocks.deleted).toHaveBeenCalledOnce());
+  expect(mocks.deleted).toHaveBeenCalledWith('eric-owner',EXISTING.id,expect.any(Function));
+  await act(async()=>{drain=scope.sealAndDrain('eric-owner').then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish(EXISTING.id);await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByRole('heading',{name:'Новый сеанс'})).not.toBeInTheDocument();
+  expect(mocks.deleted).toHaveBeenCalledOnce();
   expect(mocks.ai).not.toHaveBeenCalled();
 });

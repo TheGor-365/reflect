@@ -84,3 +84,36 @@ test('commit failures are surfaced; not falsely marked as deletion success', asy
   vi.mocked(runTransaction).mockRejectedValueOnce(new Error('offline'));
   await expect(deleteOwnerSession('eric-uid', 'session-a')).rejects.toThrow('offline');
 });
+
+describe('C1 session deletion admission', () => {
+  test('closed admission prevents any Firestore transaction', async () => {
+    await expect(deleteOwnerSession('eric-uid','session-a',()=>{
+      throw Error('account-admission-blocked');
+    })).rejects.toThrow('account-admission-blocked');
+    expect(doc).not.toHaveBeenCalled();
+    expect(runTransaction).not.toHaveBeenCalled();
+  });
+  test('admission closing during authoritative read prevents deletion', async () => {
+    let open=true;
+    tx.get.mockImplementationOnce(async()=>{
+      open=false;return {exists:()=>true,data:()=>documentState};
+    });
+    await expect(deleteOwnerSession('eric-uid','session-a',()=>{
+      if(!open)throw Error('account-admission-blocked');
+    })).rejects.toThrow('account-admission-blocked');
+    expect(tx.delete).not.toHaveBeenCalled();
+  });
+  test('SDK retry cannot stage deletion after admission closes', async () => {
+    let open=true;
+    const first={get:tx.get,delete:vi.fn()};
+    runTransaction.mockImplementationOnce(async (_db,perform)=>{
+      await perform(first);open=false;return perform(tx);
+    });
+    await expect(deleteOwnerSession('eric-uid','session-a',()=>{
+      if(!open)throw Error('account-admission-blocked');
+    })).rejects.toThrow('account-admission-blocked');
+    expect(first.delete).toHaveBeenCalledOnce();
+    expect(tx.get).toHaveBeenCalledOnce();
+    expect(tx.delete).not.toHaveBeenCalled();
+  });
+});

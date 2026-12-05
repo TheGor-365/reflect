@@ -48,6 +48,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
   const [showLibrary, setShowLibrary] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const deletionPending = useRef(null);
   const [deleteError, setDeleteError] = useState('');
   const [navigationWarning, setNavigationWarning] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -110,6 +111,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     setSessionSaveError('');
     setDeleteTarget(null);
     setDeleteError('');
+    deletionPending.current = null;
     setIsDeleting(false);
     sendLock.current = false;
     setIsLoading(false);setSavingSession(false);
@@ -689,7 +691,8 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
   // A failed response does not prove that a remote deletion did not commit.
   const requestSessionDeletion = id => {
     const target = sessions.find(item => item.id === id);
-    if (!target || isArchivedRecord(target) || isDeleting) return;
+    if (!currentWriter() || !target || isArchivedRecord(target) || isDeleting ||
+        deletionPending.current === writerBinding) return;
     if (!canLeaveConversation()) {
       setSendError('Сначала отправьте или очистите черновик и завершите сохранение ответа. Сеанс не удалён.');
       return;
@@ -698,7 +701,8 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     setDeleteError('');
   };
   const confirmSessionDeletion = async () => {
-    if (!deleteTarget || isDeleting || deleteTarget.ownerId !== userId ||
+    if (!currentWriter() || !deleteTarget || isDeleting ||
+        deletionPending.current === writerBinding || deleteTarget.ownerId !== userId ||
         sendLock.current || isLoading || !canLeaveConversation()) return;
     const targetId = deleteTarget.id;
     // Subscription state can change after the confirmation dialog opened.
@@ -708,12 +712,15 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       return;
     }
     const owner = userId;
+    deletionPending.current = writerBinding;
     setIsDeleting(true);
     setDeleteError('');
     try {
-      await deleteOwnerSession(owner, targetId);
-      if (ownerRef.current !== owner) return;
-      if (currentSessionId === targetId) {
+      await runSessionEffect(() => ownerScope === undefined
+        ? deleteOwnerSession(owner, targetId)
+        : deleteOwnerSession(owner, targetId, assertWriter));
+      if (!currentWriter()) return;
+      if (sameSession(targetId)) {
         setCurrentSessionId('new');
         setOpeningSession(null);
         setLocalMessages([]);
@@ -723,7 +730,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       setDeleteTarget(null);
       setNavigationWarning('');
     } catch (error) {
-      if (ownerRef.current === owner) {
+      if (currentWriter()) {
         const rejected = {
           'invalid-argument': 'Запрос удаления отклонён. Проверьте выбранный сеанс.',
           'unauthenticated': 'Запрос отклонён. Проверьте вход в аккаунт.',
@@ -740,7 +747,8 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
         setDeleteError(message);
       }
     } finally {
-      if (ownerRef.current === owner) setIsDeleting(false);
+      if (deletionPending.current === writerBinding) deletionPending.current = null;
+      if (currentWriter()) setIsDeleting(false);
     }
   };
   const deletionDialog = deleteTarget?.ownerId === userId ? (
