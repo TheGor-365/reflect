@@ -464,6 +464,9 @@ async function runBrowserSuite() {
     await thirdContext.close();
     console.log("PASS: linked account signs in from another browser and restores journal");
 
+    // S5 additional four-way visual matrix; reuse the already prepared synthetic journal.
+    await require('./visual-s5.cjs').runVisualS5(first);
+
     // Real mobile UI behavior, entirely against synthetic Firebase emulators.
     await first.setViewportSize({ width: 390, height: 844 });
     const dock = first.getByRole("navigation", { name: "Нижняя навигация" });
