@@ -1,0 +1,109 @@
+{
+  "base": "a67b4dd429b6211054489b32bce05dd615925f65",
+  "scope": "C1 AD6.5c.4a correlated acceptance / owner draft cleanup composition",
+  "status": "candidate only; local validation pending",
+  "files": [
+    {
+      "path": "src/security/accountDeletionAdmission.js",
+      "base": "7d35c7da6f01d3d6a2bb5a21b5fa957fda18bd99",
+      "candidate": "9f7ad7a1037c6aae1ed877102349caf311ae42ad",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-cleanup-composition-2026-12-05/accountDeletionAdmission.js"
+    },
+    {
+      "path": "src/security/accountDeletionLocalDrafts.js",
+      "base": "8b6a6ce28c5ba7bf7665598dbdf3fd5aefd7c515",
+      "candidate": "4dc752590a6a03544b5e9510a14f0d30b9709f66",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-cleanup-composition-2026-12-05/accountDeletionLocalDrafts.js"
+    },
+    {
+      "path": "src/api/accountDeletionTransport.mjs",
+      "base": "e8ffa86976260d9e1cbda7c189b82cc7d03e9c65",
+      "candidate": "a8eb6a2f4210511298c77ed84d3ceddb8a1fb484",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-cleanup-composition-2026-12-05/accountDeletionTransport.mjs"
+    },
+    {
+      "path": "src/security/accountDeletionAdmission.test.js",
+      "base": "643d8b6309c082f560ba70eafc092f29491eaa93",
+      "candidate": "97dcaf424f67454fa33121fe682285024ea2db6b",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-cleanup-composition-2026-12-05/accountDeletionAdmission.test.js"
+    },
+    {
+      "path": "tests/accountDeletionTransport.node.cjs",
+      "base": "39105d4189f2f6e489b6ecb573a9bc032c56d1bc",
+      "candidate": "a5d12a3eaa1dc794370d5b1bbf8d1b00ac3eb918",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-cleanup-composition-2026-12-05/accountDeletionTransport.node.cjs"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/security/accountDeletionOwnerLifecycle.js",
+      "base": "76eb9c90c930e829dbe00560b305c2e6be0faf46"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.test.js",
+      "base": "2493ed9e3a294b060ddce2818a825291abab86e1"
+    },
+    {
+      "path": "src/security/accountDeletionDraftFence.js",
+      "base": "3a8ae89c592ea61d6576bfacdd4c2d2b5e907357"
+    },
+    {
+      "path": "src/security/accountDeletionLocalDrafts.test.js",
+      "base": "1542ea121c5ac3d04c4317a82353a80a19442947"
+    },
+    {
+      "path": "src/security/protectedDraft.js",
+      "base": "3378aed6f4b7123a269b506335d15b25e5c21f19"
+    },
+    {
+      "path": "src/security/accountDeletionRecovery.mjs",
+      "base": "ffb8600a94327a5e9edf74d9485de7c29b65fd28"
+    },
+    {
+      "path": "src/security/accountDeletionRecoveryEvents.js",
+      "base": "98458c63df40c9e98ee65bb32e46ea47f3b039ad"
+    },
+    {
+      "path": "tests/accountDeletionRecovery.node.cjs",
+      "base": "6f29e8f197fda5bebbd32fdcf0dba876de3aee0c"
+    },
+    {
+      "path": "src/hooks/accountDeletionReauth.js",
+      "base": "cbd473e630ef46c7595c9ce2fc534abe0ef4b866"
+    },
+    {
+      "path": "src/components/modals/AccountDeletionPanel.jsx",
+      "base": "bb9f343101dde2542f8f5867989a7c47e753aec9"
+    },
+    {
+      "path": "src/App.jsx",
+      "base": "68b56aa8899e88a56ba9cdb06283ff562ad4cc45"
+    },
+    {
+      "path": "src/main.jsx",
+      "base": "a168009da3bc9c11a5843dc27c4c0354fd76c362"
+    }
+  ],
+  "tests": [
+    "src/security/accountDeletionAdmission.test.js",
+    "src/security/accountDeletionLocalDrafts.test.js",
+    "src/security/accountDeletionOwnerScope.test.js"
+  ],
+  "expectedPerSuite": [
+    36,
+    13,
+    4
+  ],
+  "expectedTestCount": 53,
+  "nodeTests": [
+    "tests/accountDeletionTransport.node.cjs",
+    "tests/accountDeletionRecovery.node.cjs"
+  ],
+  "expectedNodeTestCount": 25,
+  "expectedNewTests": 9,
+  "notes": "Five replacements (3 runtime, 2 tests); 13 unchanged paths. Explicit default-off demo cleanup inside existing deletion exclusive lock after local drain and correlated exact accepted transport result; current principal and recovery checks across removal; preserve other owner, SDK, theme and recovery state. Separate localCleanup attention from server accepted. No cleanup on local marker alone, unknown, failed detach, or lost principal. Transport requires exact response even if local recovery changed concurrently, rechecks principal after synchronous recovery notification. No automatic retry or completion claim. No App/main wiring, real deletion, remote drain proof, global cache erasure or provider-level Auth exclusion. Next retained deletion lane, reauth/status UI outside owner workspace, lifecycle integration and native browser/SDK acceptance."
+}
