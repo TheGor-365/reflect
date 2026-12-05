@@ -68,6 +68,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: reflect-s5-visual
-          path: ${{ runner.temp }}/reflect-s5-visual/diary-*.png
+          path: ${{ runner.temp }}/reflect-s5-visual/*.png
           if-no-files-found: ignore
           retention-days: 7

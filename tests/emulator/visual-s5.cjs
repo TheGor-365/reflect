@@ -1,5 +1,5 @@
 "use strict";
-// S5 bounded visual acceptance on the existing synthetic journal page.
+// S5 bounded visual acceptance on the existing synthetic owner and journal.
 // No new app implementation, no real data, no network or account operations.
 const assert=require("node:assert/strict");
 const fs=require("node:fs");
@@ -103,10 +103,91 @@ async function runVisualS5(page){
  await page.emulateMedia({reducedMotion:"no-preference"});
  await theme("dark");
  await theme("light");
+ console.log("S5_TOPBAR_THEME_INK_PASS");
+ console.log("S5_VISUAL_DIARY_MATRIX_COMPLETE");
+
+ // Extend the existing synthetic owner, not a second fixture or new product flow.
+ // These are visual/navigation checks of the empty Goals/Library/Schema states
+ // and populated journal-based Dashboard. No goal/session writes or AI traffic.
+ await page.emulateMedia({reducedMotion:"reduce"});
+ const screens=[
+  {id:"dashboard",desktop:"Главная",mobile:"Главная",selector:".reflect-dashboard"},
+  {id:"goals",desktop:"Цели",mobile:"Цели",selector:".reflect-goals-workspace"},
+  {id:"library",desktop:"Сеансы",mobile:"Сеансы",selector:".reflect-session-library"},
+  {id:"schema",desktop:"Схема сеансов",mobile:"Схема",selector:".reflect-session-schema"}
+ ];
+ async function captureScreen(screen,label){
+  await page.evaluate(async()=>{
+   window.scrollTo(0,0);
+   await document.fonts.ready;
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  });
+  const geometry=await page.locator(screen.selector).evaluate(el=>{
+   const rect=el.getBoundingClientRect();
+   const width=document.documentElement.clientWidth;
+   return {left:rect.left,right:rect.right,width,
+    overflow:document.documentElement.scrollWidth-width};
+  });
+  assert.ok(geometry.overflow<=2,label+": horizontal overflow");
+  assert.ok(geometry.left>=-2&&geometry.right<=geometry.width+2,label+": screen within viewport");
+  await page.screenshot({path:path.join(dir,label+".png"),animations:"disabled",caret:"hide"});
+ }
+ for(const width of [1440,390]){
+  const mobile=width===390;
+  await page.setViewportSize({width,height:mobile?844:900});
+  const nav=page.getByRole("navigation",{name:mobile?"Нижняя навигация":"Основные разделы"});
+  for(const mode of ["dark","light"]){
+   await theme(mode);
+   for(const screen of screens){
+    const label=screen.id+"-"+width+"-"+mode;
+    const destination=nav.getByRole("button",{name:mobile?screen.mobile:screen.desktop,exact:true});
+    await destination.click();
+    const root=page.locator(screen.selector);
+    await root.waitFor({state:"visible"});
+    assert.equal(await destination.getAttribute("aria-current"),"page",label+": selected destination");
+    assert.equal(await nav.locator('button[aria-current="page"]').count(),1,label+": single selected destination");
+    if(screen.id==="dashboard"){
+     const period=root.getByRole("group",{name:"Период активности"});
+     await period.getByRole("button",{name:"30 дней"}).click();
+     assert.equal(await period.getByRole("button",{name:"30 дней"}).getAttribute("aria-pressed"),"true");
+     await period.getByRole("button",{name:"7 дней"}).click();
+     assert.equal(await period.getByRole("button",{name:"7 дней"}).getAttribute("aria-pressed"),"true");
+    }else if(screen.id==="goals"){
+     await root.getByRole("heading",{name:"Ваши цели"}).waitFor();
+     const toggle=root.getByRole("button",{name:"Дополнительные параметры цели"});
+     assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+     await toggle.focus();
+     await page.keyboard.press("Enter");
+     assert.equal(await toggle.getAttribute("aria-expanded"),"true");
+     await root.getByRole("group",{name:"Тип цели"}).waitFor({state:"visible"});
+     await captureScreen(screen,"goals-expanded-"+width+"-"+mode);
+     await toggle.focus();
+     await page.keyboard.press("Enter");
+     assert.equal(await toggle.getAttribute("aria-expanded"),"false");
+     assert.equal(await toggle.evaluate(el=>document.activeElement===el),true,label+": disclosure trigger retains focus");
+    }else if(screen.id==="library"){
+     await root.getByRole("heading",{name:"История размышлений"}).waitFor();
+     const archive=root.getByRole("button",{name:"Архив сеансов"});
+     await archive.click();
+     await root.getByRole("status").filter({hasText:"Архив сеансов пуст."}).waitFor();
+     await root.getByRole("button",{name:"Текущие сеансы"}).click();
+     await root.getByRole("heading",{name:"Здесь появится ваша история"}).waitFor();
+    }else{
+     await root.getByRole("heading",{name:"Схема сеансов"}).waitFor();
+     await root.getByRole("status").filter({hasText:"Нет сохранённых сеансов."}).waitFor();
+    }
+    await captureScreen(screen,label);
+    console.log("S5_VISUAL_SCREEN_PASS "+label);
+   }
+  }
+ }
+ console.log("S5_VISUAL_SCREEN_MATRIX_COMPLETE");
+ // Restore the exact diary starting context expected by the existing smoke.
+ await page.getByRole("navigation",{name:"Нижняя навигация"})
+  .getByRole("button",{name:"Дневник",exact:true}).click();
+ await page.getByRole("heading",{name:"Лента записей"}).waitFor();
  await theme(originalTheme);
  await page.setViewportSize(originalViewport);
  await page.emulateMedia({reducedMotion:null});
- console.log("S5_TOPBAR_THEME_INK_PASS");
- console.log("S5_VISUAL_DIARY_MATRIX_COMPLETE");
 }
 module.exports={runVisualS5};
