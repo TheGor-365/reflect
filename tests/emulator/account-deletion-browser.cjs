@@ -59,6 +59,41 @@ async function setup(context,protectBrowser,onReceipt) {
   for (const url of [API,API+"/status"])
     await context.route(url,onReceipt);
 }
+// Never log a DOM dump, UID, URL query, raw error message or token.
+async function diagnosedPage(context) {
+  const page=await context.newPage();
+  const errors=new Set();
+  page.on("pageerror",error=>{
+    const m=String(error.message);
+    errors.add(/unsafe-account-deletion-composition/.test(m)?"unsafe-composition":
+      /isolated deletion browser fixture only/.test(m)?"fixture-guard":
+      /account-admission-blocked/.test(m)?"admission-blocked":
+      /missing isolated deletion lifecycle/.test(m)?"missing-lifecycle":
+      /dynamically imported module|module script|importing a module/i.test(m)?"module-load":
+      /React|hook/i.test(m)?"react":"other-page-error");
+  });
+  let moduleStatus=null,authRequests=0;
+  page.on("response",response=>{
+    const url=new URL(response.url());
+    if(url.origin===BASE && url.pathname===FIXTURE) moduleStatus=response.status();
+    if(url.origin==="http://127.0.0.1:9099" && url.pathname.endsWith("accounts:signUp")) authRequests++;
+  });
+  const diagnostic=async()=>{
+    const state=await page.evaluate(()=>{
+      const d=document.documentElement.dataset;
+      const boot=['module','guard-pass','entry-created'].includes(d.qaDeletionBoot)?d.qaDeletionBoot:'not-entered';
+      const lifecycle=['pending','ready','signed-out','attention'].includes(d.qaDeletionLifecycle)?d.qaDeletionLifecycle:'unknown';
+      const has=(text)=>document.body.innerText.includes(text);
+      return {boot,lifecycle,webLocks:!!navigator.locks,
+        bootScreen:!!document.querySelector('.reflect-boot'),
+        welcome:has('Продолжить без регистрации'),
+        failure:has('Ошибка проверки авторизации')||has('Не удалось восстановить вход'),
+        quarantine:has('Удаление аккаунта — демо')||has('Доступ приостановлен')};
+    }).catch(()=>({unavailable:true}));
+    console.log("AD6.5c.5a diagnostic:",JSON.stringify({moduleStatus,authRequests,errors:[...errors],state}));
+  };
+  return {page,diagnostic};
+}
 async function runDeletionBrowserSuite(browser,{protectBrowser,profile,uidInSidebar}) {
   if(process.env.FIRESTORE_EMULATOR_HOST!=="127.0.0.1:18081" ||
      process.env.FIREBASE_AUTH_EMULATOR_HOST!=="127.0.0.1:9099")
@@ -82,9 +117,11 @@ async function runDeletionBrowserSuite(browser,{protectBrowser,profile,uidInSide
       else {starts++;await route.abort("failed");}
     });
     await setup(independent,protectBrowser,async route=>{unexpected++;await route.abort("blockedbyclient");});
-    const first=await shared.newPage();
-    await first.goto(BASE,{waitUntil:"domcontentloaded"});
-    await profile(first,"Synthetic Deletion Native");
+    const {page:first,diagnostic}=await diagnosedPage(shared);
+    try {
+      await first.goto(BASE,{waitUntil:"domcontentloaded"});
+      await profile(first,"Synthetic Deletion Native");
+    } catch(error) {await diagnostic();throw error;}
     uid=await uidInSidebar(first);
     assert.equal(await getUid(first)===uid,true,"actual Auth matches workspace");
     await note(first,ORIGINAL);

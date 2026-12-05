@@ -194,7 +194,13 @@ export function createDemoOwnerLifecycle({
         if (!active() || !recheck()) return snapshot;
         // Wait behind all earlier cooperating writer/Auth/deletion locks.
         // No owner lock is acquired from inside this barrier.
-        await authAdmission.run(check => { check(); if (!active()) throw blocked(); });
+        // A queued observation can become stale when an admitted Auth
+        // operation changes currentUser before the SDK observer delivers it.
+        // This barrier does not mutate identity or publish a scope. Do not
+        // mistake a superseded observation for a failed admission lock;
+        // the active/principal check immediately after acquisition still
+        // denies all stale publication. A real gate/lock failure stays closed.
+        await authAdmission.run(check => { check(); });
         if (!active() || !recheck()) return snapshot;
         if (principal === null) { publish('signed-out'); return snapshot; }
         const entry = makeEntry(principal,uid);

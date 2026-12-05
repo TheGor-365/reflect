@@ -393,6 +393,28 @@ test('C1 lifecycle waits for global Auth lock and rejects superseded observation
   expect(l.getSnapshot().scope.isOpen('first')).toBe(false);
   await l.dispose();
 });
+test('C1 queued null observation superseded by Auth before observer delivery does not quarantine',async()=>{
+  const f=lifecycleFixture(),l=f.lifecycle;
+  f.auth.currentUser=null;
+  const active=deferred(),entered=deferred();
+  const authWork=l.authAdmission.run(async()=>{entered.resolve();await active.promise;});
+  await entered.promise;
+  const stale=l.observe(null);
+  // Wait for the observation to request the exclusive barrier while
+  // currentUser is still null. The real Auth update may occur before
+  // onAuthStateChanged delivers the new principal to this lifecycle.
+  await Promise.resolve();
+  const next={uid:'fresh-guest'};
+  f.auth.currentUser=next;
+  active.resolve();
+  await authWork;
+  expect((await stale).status).toBe('pending');
+  expect(l.getSnapshot().scope).toBeUndefined();
+  expect(l.authAdmission.recheck()).toBe(true);
+  expect((await l.observe(next)).scope.isOpen(next.uid)).toBe(true);
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  await l.dispose();
+});
 test('C1 lifecycle replaces same-UID principal with fresh scope and never reuses retired authority',async()=>{
   const f=lifecycleFixture(),l=f.lifecycle,original=f.auth.currentUser;
   const old=(await l.observe(original)).scope;
