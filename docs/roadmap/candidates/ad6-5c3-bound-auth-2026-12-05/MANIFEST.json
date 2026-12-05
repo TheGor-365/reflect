@@ -1,0 +1,76 @@
+{
+  "base": "c5f5c60472e590fbb88ee223168aa8c73ac92aa9",
+  "scope": "C1 AD6.5c.3 bound same-owner Auth operations",
+  "status": "candidate only; local validation pending",
+  "files": [
+    {
+      "path": "src/hooks/accountAccess.js",
+      "base": "b1f6501bf14b476a082d8aa0db066e519dcb4fa5",
+      "candidate": "c4c5752bd9bb321ea07c615471b8f7357f590f29",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-bound-auth-2026-12-05/accountAccess.js"
+    },
+    {
+      "path": "src/components/modals/AccountAccess.jsx",
+      "base": "0ce66b07adaf2eb58a286ecc5180d6ffe2d25db5",
+      "candidate": "70f9d59b89fcc9386d0837e88f7392db15b0351e",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-bound-auth-2026-12-05/AccountAccess.jsx"
+    },
+    {
+      "path": "src/hooks/accountAccess.test.js",
+      "base": "cb311d4ef5dea4401f8afc901b6f7396dc2ff07f",
+      "candidate": "d491f91e142e58885ab878bbb2c187959a88b6dc",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-bound-auth-2026-12-05/accountAccess.test.js"
+    },
+    {
+      "path": "src/components/modals/AccountAccess.test.jsx",
+      "base": "57f67fdb4ea7dfe81cc0f89c61403cd00a46568e",
+      "candidate": "f7ae36de6b79ce301b4d3a2e15abae8252a8759b",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-bound-auth-2026-12-05/AccountAccess.test.jsx"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/security/ownerMutationAdmission.js",
+      "base": "87003b06d3cc9f446693221893c6aaf7444f6635"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/security/accountDeletionAdmission.js",
+      "base": "98cf426b25068fef08a971d3e35b64819b75d9ec"
+    },
+    {
+      "path": "src/hooks/useAuth.js",
+      "base": "04600e74a912352967bb7b7307a0704d1b7270c1"
+    },
+    {
+      "path": "src/App.jsx",
+      "base": "7aebf6b962c0d05aea5a2918668e453bb352d6e9"
+    },
+    {
+      "path": "src/components/modals/AccountDeletionPanel.jsx",
+      "base": "bb9f343101dde2542f8f5867989a7c47e753aec9"
+    },
+    {
+      "path": "src/hooks/accountDeletionReauth.js",
+      "base": "cbd473e630ef46c7595c9ce2fc534abe0ef4b866"
+    }
+  ],
+  "tests": [
+    "src/hooks/accountAccess.test.js",
+    "src/components/modals/AccountAccess.test.jsx"
+  ],
+  "expectedPerSuite": [
+    32,
+    24
+  ],
+  "expectedTestCount": 56,
+  "expectedNewTests": 6,
+  "notes": "Four replacements, two runtime and two test files. Explicitly injected owner scope only; guard guest linking, verification mail, email-change request, same-owner reauth and verification refresh at SDK boundaries. Hold admitted operation through settlement and suppress stale success. Preserve unbound legacy Auth calls and permanent link semantics; no nested lock, no actual Auth call in mock tests. Intentional owner switching/login/logout, anonymous startup, external action-code and password reset routes, deletion reauth/status, browser SDK-internal dispatch and provider-level exclusion are separate and remain open. Historical AD6.3a real SDK diagnostic CLOSED, P0 identity race NOT resolved. No runtime wiring, flags or deployment."
+}
