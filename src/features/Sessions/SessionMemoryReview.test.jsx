@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import SessionMemoryReview from './SessionMemoryReview';
 
 const mocks = vi.hoisted(() => ({
@@ -52,7 +54,7 @@ test('no automatic grant lookup, preview, consent or provider send on mount', ()
 test('requires verified existing grant and explicit user click for preview', async () => {
   render(<SessionMemoryReview {...props}/>);
   fireEvent.click(screen.getByRole('button', {name:'Проверить разрешение', hidden:true}));
-  await waitFor(() => expect(mocks.list).toHaveBeenCalledWith({ action:'list' }));
+  await waitFor(() => expect(mocks.list).toHaveBeenCalledWith({ action:'list' },expect.objectContaining({expectedOwner:props.userId,assertCurrent:expect.any(Function)})));
   await waitFor(() => expect(screen.getByRole('button',{
     name:'Посмотреть до четырёх реплик',hidden:true
   })).toBeEnabled());
@@ -214,4 +216,27 @@ test('M3 tier change invalidates inspected deep excerpts and blocks stale send',
     name:'Посмотреть до 2 реплик',hidden:true
   })).toBeDisabled();
   expect(onConfirmHistory).not.toHaveBeenCalled();
+});
+
+
+test('C1 session grant lookup drains and cannot enable preview after seal', async () => {
+  const scope=createOwnerDeletionScope(props.userId);
+  let finish,check,drain,drained=false;
+  mocks.list.mockImplementationOnce((_cmd,options)=>{
+    check=options.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={props.userId}>
+    <SessionMemoryReview {...props}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('button',{name:'Проверить разрешение',hidden:true}));
+  await waitFor(()=>expect(mocks.list).toHaveBeenCalledOnce());
+  expect(mocks.list).toHaveBeenCalledWith({action:'list'},expect.objectContaining({expectedOwner:props.userId}));
+  await act(async()=>{drain=scope.sealAndDrain(props.userId).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({grants:[{grantId:'g1',sourceId:sessionId,scope:'session-turns',expiresAtMs:Date.now()+600000}]});await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByText(/Разрешение найдено/)).not.toBeInTheDocument();
+  expect(mocks.preview).not.toHaveBeenCalled();
 });

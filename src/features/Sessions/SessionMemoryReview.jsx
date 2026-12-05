@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { LockKeyhole, ShieldCheck } from 'lucide-react';
 import { requestContextConsent, CONTEXT_SCOPE } from '../../api/contextConsentService';
 import {
@@ -6,6 +6,8 @@ import {
 } from '../../api/sessionMemoryPreviewService';
 import { sessionMemoryReplyUiEnabled } from '../../api/sessionMemoryReplyService';
 import { contextLevelPolicy } from '../../api/contextLevels';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 
 /**
  * M3d.2a: owner-driven, preview-only inspector. Never sends any transcript
@@ -24,13 +26,26 @@ export default function SessionMemoryReview({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const generation = useRef(0);
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, sessionId, draftMessage, contextLevel, ownerScope}),
+    [userId, sessionId, draftMessage, contextLevel, ownerScope]);
+  const activeBinding = useRef(binding);
+  activeBinding.current = binding;
+  const pendingLookup = useRef(null);
+  const current = () => activeBinding.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
 
   useEffect(() => {
     generation.current++;
+    activeBinding.current = binding;
+    pendingLookup.current = null;
     setGrant(null); setPreview(null); setAcknowledged(false);
     setExternalApproved(false); setSubmitted(false);
     setBusy(false); setNotice('');
-  }, [userId, sessionId, draftMessage, contextLevel]);
+    return () => { if (activeBinding.current === binding) activeBinding.current = null; };
+  }, [binding]);
 
   if (!sessionMemoryPreviewUiEnabled || !userId || !sessionId) return null;
 
@@ -41,19 +56,23 @@ export default function SessionMemoryReview({
   const draftReady = bytes > 0 && bytes <= 2000;
   const safeGrant = grant && grant.sourceId === sessionId &&
     grant.scope === CONTEXT_SCOPE && grant.expiresAtMs > Date.now();
-  const canInteract = !disabled && !busy && !submitted;
+  const canInteract = current() && !disabled && !busy && !submitted;
   const failMessage = 'Просмотр не подтверждён. Разрешение могло истечь или быть отозвано. ' +
     'Проверьте его заново; история не отправлялась в Grok.';
 
   const refreshGrant = async () => {
-    if (!canInteract) return;
+    if (!canInteract || !current() || pendingLookup.current === binding) return;
+    pendingLookup.current = binding;
     const marker = generation.current;
     setGrant(null); setPreview(null); setAcknowledged(false);
     setExternalApproved(false);
     setBusy(true); setNotice('');
     try {
-      const result = await requestContextConsent({ action: 'list' });
-      if (marker !== generation.current) return;
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertCurrent();
+        return requestContextConsent({ action: 'list' }, {expectedOwner:userId, assertCurrent});
+      });
+      if (!current() || marker !== generation.current) return;
       const valid = (result.grants || []).filter(item =>
         item.sourceId === sessionId && item.scope === CONTEXT_SCOPE &&
         Number.isSafeInteger(item.expiresAtMs) && item.expiresAtMs > Date.now()
@@ -65,8 +84,11 @@ export default function SessionMemoryReview({
         setGrant(valid[0]);
         setNotice('Разрешение найдено. Просмотр выбранных фрагментов требует отдельного нажатия.');
       }
-    } catch { if (marker === generation.current) setNotice(failMessage); }
-    finally { if (marker === generation.current) setBusy(false); }
+    } catch { if (current() && marker === generation.current) setNotice(failMessage); }
+    finally {
+      if (pendingLookup.current === binding) pendingLookup.current = null;
+      if (current() && marker === generation.current) setBusy(false);
+    }
   };
 
   const inspect = async () => {

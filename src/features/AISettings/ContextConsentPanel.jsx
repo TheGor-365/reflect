@@ -1,10 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { LockKeyhole, ShieldCheck } from 'lucide-react';
 import {
   CONTEXT_CONSENT_VERSION, CONTEXT_SCOPE,
   contextConsentUiEnabled, requestContextConsent
 } from '../../api/contextConsentService';
 import ContextPreviewPanel from './ContextPreviewPanel';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import StagingPreviewGate5AuditPanel from './StagingPreviewGate5AuditPanel';
 
 /**
@@ -23,10 +25,19 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
   const [auditRevokeInFlight, setAuditRevokeInFlight] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const generation = useRef(0);
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, ownerScope}), [userId, ownerScope]);
+  const activeBinding = useRef(binding);
+  activeBinding.current = binding;
+  const pending = useRef(null);
+  const current = () => activeBinding.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
 
   useEffect(() => {
-    generation.current += 1;
+    activeBinding.current = binding;
+    pending.current = null;
     setSelected('');
     setConfirmed(false);
     setGrants([]);
@@ -35,31 +46,39 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
     setAuditRevokeInFlight(false);
     setBusy(false);
     setMessage('');
-  }, [userId]);
+    return () => { if (activeBinding.current === binding) activeBinding.current = null; };
+  }, [binding]);
 
   const choices = sessions.filter(s => typeof s?.id === 'string' &&
     /^[A-Za-z0-9_-]{1,128}$/.test(s.id)).slice(0, 100);
 
   const call = async (payload, action) => {
-    if (!contextConsentUiEnabled || !userId || busy || auditRevokeInFlight ||
+    if (!contextConsentUiEnabled || !current() || pending.current === binding || busy || auditRevokeInFlight ||
         (auditRevokePending && action !== 'list')) return;
-    const ownerGeneration = generation.current;
+    pending.current = binding;
+    const options = { expectedOwner: userId, assertCurrent };
     setBusy(true); setMessage('');
     try {
-      const result = await requestContextConsent(payload);
-      if (generation.current !== ownerGeneration) return;
+      // The grant/revoke and its signed readback share one admission.
+      const result = await runOwnerMutation(ownerScope, userId, async () => {
+        assertCurrent();
+        const response = await requestContextConsent(payload, options);
+        assertCurrent();
+        if (action === 'list') return response;
+        const readback = await requestContextConsent({ action: 'list' }, options);
+        assertCurrent();
+        return readback;
+      });
+      if (!current()) return;
       if (action === 'list') {
         setGrants(result.grants);
         setLoaded(true);
         setAuditRevokePending(false);
         setMessage('Список действующих разрешений обновлён.');
       } else {
-        // Refresh from server rather than assuming a grant was committed.
-        const current = await requestContextConsent({ action: 'list' });
-        if (generation.current !== ownerGeneration) return;
         // A successful write/revoke response alone is not enough to show
         // success. Re-check exactly this grant on the authenticated server.
-        const serverGrants = current.grants;
+        const serverGrants = result.grants;
         if (!Array.isArray(serverGrants)) {
           throw new Error('consent-unavailable');
         }
@@ -83,7 +102,7 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
           : 'Отзыв доступа подтверждён сервером. История в Grok не передавалась.');
       }
     } catch (error) {
-      if (generation.current !== ownerGeneration) return;
+      if (!current()) return;
       setMessage('Не удалось подтвердить операцию (код: ' +
         (['unauthenticated', 'reauthentication-required', 'permission-denied',
           'not-found', 'already-exists', 'resource-exhausted', 'invalid-argument',
@@ -95,12 +114,13 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
       setLoaded(false);
       setGrants([]);
     } finally {
-      if (generation.current === ownerGeneration) setBusy(false);
+      if (pending.current === binding) pending.current = null;
+      if (current()) setBusy(false);
     }
   };
 
   const grant = () => {
-    if (auditRevokePending || !selected || !confirmed ||
+    if (!current() || pending.current === binding || auditRevokePending || !selected || !confirmed ||
         !choices.some(s => s.id === selected) ||
         !globalThis.crypto?.randomUUID) return;
     call({
@@ -177,10 +197,11 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
           <StagingPreviewGate5AuditPanel userId={userId} grants={grants}
             loaded={loaded} disabled={busy || auditRevokePending} choices={choices}
             onRevokeAttempt={() => {
+              if (!current()) return;
               setAuditRevokePending(true);
               setAuditRevokeInFlight(true);
             }}
-            onRevokeFinished={() => setAuditRevokeInFlight(false)}/>
+            onRevokeFinished={() => { if (current()) setAuditRevokeInFlight(false); }}/>
         </div>
       )}
     </section>
