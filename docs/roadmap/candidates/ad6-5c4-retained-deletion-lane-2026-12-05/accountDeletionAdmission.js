@@ -97,7 +97,7 @@ export function createDemoOwnerAdmission({
   }
 
   function permitted(operation) {
-    if (!same() || deletionCurrent() !== true) return false;
+    if (!same() || deletionCurrent(operation) !== true) return false;
     const state = recovery.inspect(ownerUid);
     return operation === 'start' ? state.status === 'idle' :
       operation === 'retry' ? state.canExplicitRetry === true :

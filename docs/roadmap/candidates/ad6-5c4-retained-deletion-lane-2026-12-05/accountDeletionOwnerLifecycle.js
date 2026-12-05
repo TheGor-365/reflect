@@ -109,13 +109,14 @@ export function createDemoOwnerLifecycle({
     entry.admission = createDemoOwnerAdmission({
       enabled,origin,ownerUid:uid,auth,storage,locks,scope,transport,waitMs,
       cleanupAcceptedDrafts,
-      ...(enableDeletionLane ? {reauthenticate,deletionCurrent:active} : {})
+      ...(enableDeletionLane ? {reauthenticate,deletionCurrent: operation =>
+        active() && (operation !== 'start' || entry.allowIdle)} : {})
     });
     if (enableDeletionLane) {
       entry.lane = Object.freeze({
         async run(operation,input = {}) {
           recheck();
-          if (!active() || input.ownerUid !== uid ||
+          if (!active() || input?.ownerUid !== uid ||
               typeof input.password !== 'string' ||
               (operation !== 'checkStatus' && input.confirmed !== true))
             return laneAttention();
@@ -130,7 +131,9 @@ export function createDemoOwnerLifecycle({
           } else if (!['retry','checkStatus'].includes(operation) || phase !== 'unconfirmed') {
             return laneAttention();
           }
-          const result = await entry.admission.runDeletion(operation,input);
+          const result = await entry.admission.runDeletion(operation,{
+            ownerUid:uid,confirmed:input.confirmed,password:input.password
+          });
           recheck();
           return active() ? result : laneAttention();
         }

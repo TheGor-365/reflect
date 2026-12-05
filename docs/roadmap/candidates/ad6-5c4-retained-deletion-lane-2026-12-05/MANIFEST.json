@@ -6,19 +6,19 @@
     {
       "path": "src/security/accountDeletionAdmission.js",
       "base": "9f7ad7a1037c6aae1ed877102349caf311ae42ad",
-      "candidate": "5fc9b670dc3eba2817208050f6332bcfeb40ff85",
+      "candidate": "7e9cf43122cba2b7b0e2e585d372c82a3775b45f",
       "artifact": "docs/roadmap/candidates/ad6-5c4-retained-deletion-lane-2026-12-05/accountDeletionAdmission.js"
     },
     {
       "path": "src/security/accountDeletionOwnerLifecycle.js",
       "base": "76eb9c90c930e829dbe00560b305c2e6be0faf46",
-      "candidate": "df2051046744d1aa4aec2a013f960d69a622c1e6",
+      "candidate": "7fcb33c28f6e58627d351cbbfe95a7a09baf9aa4",
       "artifact": "docs/roadmap/candidates/ad6-5c4-retained-deletion-lane-2026-12-05/accountDeletionOwnerLifecycle.js"
     },
     {
       "path": "src/security/accountDeletionAdmission.test.js",
       "base": "97dcaf424f67454fa33121fe682285024ea2db6b",
-      "candidate": "d147fb33e4150195b8d8b6d37011a37e22d7cdfb",
+      "candidate": "99950ebbd0a55adfda15f71a8df002e3a209eb71",
       "artifact": "docs/roadmap/candidates/ad6-5c4-retained-deletion-lane-2026-12-05/accountDeletionAdmission.test.js"
     }
   ],
@@ -87,12 +87,12 @@
     "src/components/modals/AccountDeletionPanel.test.jsx"
   ],
   "expectedPerSuite": [
-    44,
+    45,
     4,
     13,
     17
   ],
-  "expectedTestCount": 78,
-  "expectedNewTests": 8,
-  "notes": "Three replacements (2 runtime, 1 test), fourteen unchanged paths. Explicit default-off lifecycle lane only, same principal object and UID, exclusive reauth after local drain and before transport, no nested ordinary Auth gate. Retain lane on quarantine, no ordinary scope after sealing; explicit fresh same-owner unconfirmed observation may bind lane without network or workspace; no reconstruction from accepted alone. Explicit renewed start only if earlier confirmed start failed before intent and marker never observed; no reopening after marker clears. Disposal and principal loss revoke capability. No App/main/panel wiring, actual SDK or provider exclusion claim. Next outside-workspace UI and runtime composition."
+  "expectedTestCount": 79,
+  "expectedNewTests": 9,
+  "notes": "Three replacements (2 runtime, 1 test), fourteen unchanged paths. Explicit default-off lifecycle lane only, same principal object and UID, exclusive reauth after local drain and before transport, no nested ordinary Auth gate. Retain lane on quarantine, no ordinary scope after sealing; explicit fresh same-owner unconfirmed observation may bind lane without network or workspace; no reconstruction from accepted alone. Explicit renewed start only if earlier confirmed start failed before intent and marker never observed; no reopening after marker clears. Disposal and principal loss revoke capability. No App/main/panel wiring, actual SDK or provider exclusion claim. Next outside-workspace UI and runtime composition. Supersedes untested 00810801: check latched start permission at every coordinator pre-dispatch boundary, including after reauth; snapshot submitted inputs; additional test observes intent then marker removal during reauth. No runtime activation."
 }

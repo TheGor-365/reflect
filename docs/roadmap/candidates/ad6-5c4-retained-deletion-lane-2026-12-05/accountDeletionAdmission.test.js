@@ -664,3 +664,20 @@ test('AD6.5c.4 retained lane does not reconstruct foreign or accepted recovery',
   expect(f.storage.removeItem).not.toHaveBeenCalled();
   await l.dispose();
 });
+
+
+test('AD6.5c.4 observed and removed recovery during reauth cannot authorize fresh dispatch',async()=>{
+  const f=retainedFixture(),l=f.lifecycle,user=f.auth.currentUser;
+  await l.observe(user);const lane=l.getDeletionLane(user);
+  const active=deferred(),entered=deferred();
+  f.reauthenticate.mockImplementationOnce(()=>{entered.resolve();return active.promise;});
+  const deleting=lane.run('start',laneInput);
+  await entered.promise;
+  f.recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true});
+  f.storage.removeItem(ACCOUNT_DELETION_RECOVERY_KEY);
+  active.resolve(true);
+  expect(await deleting).toEqual(attention);
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  expect(l.getDeletionLane(user)).toBeUndefined();
+  await l.dispose();
+});
