@@ -1,0 +1,90 @@
+{
+  "base": "edc8d5a3442a7f92aaf8430487a8fc37ea7cba9d",
+  "scope": "C1 AD6.5c.3 Free Attempt Status",
+  "status": "candidate only; local validation pending",
+  "files": [
+    {
+      "path": "src/api/reflectRailwayService.js",
+      "base": "216dec75858ee7ca5ce9ccb6d8277c9d6f778e34",
+      "candidate": "c8cd5ccb728726c1c83b653482a556680e65b1dc",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-attempt-status-2026-12-05/reflectRailwayService.js"
+    },
+    {
+      "path": "src/features/Sessions/ReplyRecoveryPanel.jsx",
+      "base": "bf6c1117d70142bd549dc15fab60b7e64b0cba77",
+      "candidate": "e4b2f570ca9de2b888dd5fa1de07dc9bcdd26756",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-attempt-status-2026-12-05/ReplyRecoveryPanel.jsx"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.jsx",
+      "base": "7fee6af33d4ce04fefe8d4394037bb6a66cefedc",
+      "candidate": "533595514e3392c23a0c3845cbafc9f3bb235791",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-attempt-status-2026-12-05/Sessions.jsx"
+    },
+    {
+      "path": "src/api/reflectRailwayService.recoveryRoute.test.js",
+      "base": "631be2b8322fd0ecd209514f01c89450b86a7e7c",
+      "candidate": "939cb7f92ca95de7fbea3b01a48e06b22fe88367",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-attempt-status-2026-12-05/reflectRailwayService.recoveryRoute.test.js"
+    },
+    {
+      "path": "src/features/Sessions/ReplyRecoveryPanel.test.jsx",
+      "base": "fa302fb8ea84fee11484c0276b8d333b71219fa8",
+      "candidate": "224d6e37cd0f79d26106f09eb63bda9c28ef0784",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-attempt-status-2026-12-05/ReplyRecoveryPanel.test.jsx"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/security/ownerMutationAdmission.js",
+      "base": "87003b06d3cc9f446693221893c6aaf7444f6635"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.recovery.test.jsx",
+      "base": "ccfa993fb4aad5cda690d499108b2fee4f3da031"
+    },
+    {
+      "path": "src/api/reflectRailwayService.diagnostics.test.js",
+      "base": "25bebdf3a5c7c95ede5d5756a88ac0f6aeda7c5a"
+    },
+    {
+      "path": "src/api/reflectRailwayService.precheck.test.js",
+      "base": "85c9b2ed3cfc0d5aaef60a0adefeb9d91cd974ec"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.historySend.test.jsx",
+      "base": "12465393637a483cd850eabad5ac301e8fc39c26"
+    },
+    {
+      "path": "server/railway/index.cjs",
+      "base": "e5ed60238e298484ea17bf50299e93fd2decb114"
+    }
+  ],
+  "tests": [
+    "src/api/reflectRailwayService.recoveryRoute.test.js",
+    "src/features/Sessions/ReplyRecoveryPanel.test.jsx",
+    "src/features/Sessions/Sessions.recovery.test.jsx",
+    "src/api/reflectRailwayService.diagnostics.test.js",
+    "src/api/reflectRailwayService.precheck.test.js",
+    "src/features/Sessions/Sessions.historySend.test.jsx"
+  ],
+  "expectedPerSuite": [
+    10,
+    16,
+    3,
+    10,
+    3,
+    8
+  ],
+  "expectedTestCount": 50,
+  "expectedNewTests": 5,
+  "notes": "Five replacements, 3 runtime/2 tests; eight unchanged. Confirmed active Sessions.jsx mounts ReplyRecoveryPanel. Bind owner/session/turn/scope, admit signed status check, exact principal before/after tokens and fetch/response; stale receipts cannot authorize paid retry. Parent paid retry already owns admission, no nested lock. Preserve explicit two-step retry, context-assisted no retry, empty personal content status payload, zero generation and no automatic resend. Railway diagnostic component reachability still requires targeted exact-ref grep; server routes classified. No live requests or flags."
+}
