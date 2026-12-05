@@ -30,8 +30,8 @@ function fixture(pathname='/'){
 }
 test('entry default and explicit disabled retain original App without capability',()=>{
   const f=fixture();
-  expect(createReflectEntry(f).entry.type).toBe(App);
   const normal=createReflectEntry({location:f.location,history:f.history});
+  expect(normal.entry.type).toBe(App);
   expect(normal.entry.props).toEqual({});
   const disabled=createReflectEntry({...f,demo:{enabled:false}});
   expect(disabled.entry.props).toEqual({});

@@ -114,3 +114,28 @@ test('actual observer failure revokes workspace and global admission; unsubscrib
   view.unmount();
   expect(f.detach).toHaveBeenCalledOnce();
 });
+
+test('StrictMode resubscription does not dispose or recreate the entry-owned lifecycle',async()=>{
+  const f=fixture(),view=render(<React.StrictMode>{f.element()}</React.StrictMode>);
+  expect(onAuthStateChanged).toHaveBeenCalledTimes(2);
+  expect(f.detach).toHaveBeenCalledOnce();
+  expect(f.lifecycle.authAdmission.recheck()).toBe(true);
+  await observe(f);
+  expect(await screen.findByText('synthetic-owner|bound|0')).toBeInTheDocument();
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  view.unmount();
+  expect(f.detach).toHaveBeenCalledTimes(2);
+  expect(f.lifecycle.authAdmission.recheck()).toBe(true);
+});
+test('signed-out entry requires actual null observation and does not expose an owner scope',async()=>{
+  const f=fixture();
+  f.auth.currentUser=null;
+  f.authState.user=null;
+  f.authState.signedOut=true;
+  render(f.element());
+  expect(screen.queryByTestId('workspace')).toBeNull();
+  await observe(f,null);
+  expect(await screen.findByText('signed-out|unbound|0')).toBeInTheDocument();
+  expect(screen.queryByRole('button',{name:'Open deletion'})).toBeNull();
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+});

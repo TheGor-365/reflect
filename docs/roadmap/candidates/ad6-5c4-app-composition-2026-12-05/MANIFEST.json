@@ -42,13 +42,13 @@
     {
       "path": "src/reflectEntry.test.jsx",
       "base": null,
-      "candidate": "0f5f0d042a3343fadc6f40cb9cf42c7db6974c9a",
+      "candidate": "b633f51faff3e655f96274560aaafbddc0d523c3",
       "artifact": "docs/roadmap/candidates/ad6-5c4-app-composition-2026-12-05/reflectEntry.test.jsx"
     },
     {
       "path": "src/security/AccountDeletionAppHost.test.jsx",
       "base": null,
-      "candidate": "60e27b2e9a44997fb48c184d1a3528cfc8c790bb",
+      "candidate": "9b69b214098d0a088726ca451f2ea74a71887da3",
       "artifact": "docs/roadmap/candidates/ad6-5c4-app-composition-2026-12-05/AccountDeletionAppHost.test.jsx"
     }
   ],
@@ -163,7 +163,7 @@
   ],
   "expectedPerSuite": [
     24,
-    5,
+    7,
     5,
     45,
     28,
@@ -172,7 +172,7 @@
     18,
     11
   ],
-  "expectedTestCount": 196,
-  "expectedNewTests": 11,
-  "notes": "Explicit programmatic emulator-only entry composition using configured Firebase Auth, same durable storage, loopback transport and actual reauth helper. Default main remains unbound; no public activation flag or injected real provider token. Actual Auth observer independent of publication-filtered hook, waits lifecycle scope, signed-out separately, same-UID object replacement cannot reuse workspace, outside-workspace gate stable on quarantine. Legacy App/AccountAccess paths preserved, no CSS changes. Root owner explicitly disposes after unmount; no StrictMode lifecycle recreation. Native browser/SDK/remote drain, hosted Rules/runtime and P0 identity exclusion remain open. Candidate tests authored but not executed. No actual network/Auth/deletion."
+  "expectedTestCount": 198,
+  "expectedNewTests": 13,
+  "notes": "Explicit programmatic emulator-only entry composition using configured Firebase Auth, same durable storage, loopback transport and actual reauth helper. Default main remains unbound; no public activation flag or injected real provider token. Actual Auth observer independent of publication-filtered hook, waits lifecycle scope, signed-out separately, same-UID object replacement cannot reuse workspace, outside-workspace gate stable on quarantine. Legacy App/AccountAccess paths preserved, no CSS changes. Root owner explicitly disposes after unmount; no StrictMode lifecycle recreation. Native browser/SDK/remote drain, hosted Rules/runtime and P0 identity exclusion remain open. Candidate tests authored but not executed. No actual network/Auth/deletion. Final test-only adjustment: avoid unused demo construction in default entry test; add StrictMode re-subscription and explicit signed-out actual-null regressions. Supersedes unexecuted 53fb4040d597acf6a24377b0e08411ef776c8f81; runtime blobs unchanged."
 }
