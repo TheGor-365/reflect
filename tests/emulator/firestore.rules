@@ -18,6 +18,13 @@ service cloud.firestore {
         // The app has no intentional destructive profile delete workflow.
       }
 
+      // S5 read-only AI preferences UI: the exact owner document may be
+      // absent (safe defaults). No list, create, update, delete or grant access.
+      // This local QA permission is not a hosted Rules deployment.
+      match /aiSettings/preferences {
+        allow get: if ownsReflectSpace(userId);
+      }
+
       // Existing diary, mood, sessions and goals retain their current data
       // shapes and legitimate create/edit/delete behavior. Validation of
       // field schemas needs a separate migration and legacy-data audit.

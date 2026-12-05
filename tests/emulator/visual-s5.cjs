@@ -394,7 +394,15 @@ async function runVisualSavedSessionMatrix(page,title){
     await capture(mind,"mindspace-list-"+width+"-"+mode,list);
     await navigate("Настройки AI");
     const settings=page.locator(".reflect-ai-settings");
-    await settings.getByRole("heading",{name:"Формат диалога",exact:true}).waitFor();
+    const formatHeading=settings.getByRole("heading",{name:"Формат диалога",exact:true});
+    const loadError=settings.locator(".reflect-ai-settings-error").filter({hasText:"Не удалось прочитать настройки"});
+    await formatHeading.or(loadError).waitFor({state:"visible"});
+    if(await loadError.isVisible()){
+     // Only known safe error categories are displayed by AISettings.
+     const category=(await loadError.textContent()).match(/Код ошибки: (permission-denied|unauthenticated|unavailable|deadline-exceeded|cancelled|unknown)/)?.[1]||"unclassified";
+     throw new Error("S5 AI preferences failed closed: "+category);
+    }
+    assert.equal(await settings.getByRole("button",{name:"Сохранить настройки",exact:true}).isDisabled(),true,"clean preferences are not written");
     const help=settings.getByRole("button",{name:"Как работают настройки и разрешения",exact:true});
     await help.focus();
     await page.keyboard.press("Enter");

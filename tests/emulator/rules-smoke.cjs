@@ -103,6 +103,21 @@ async function main() {
       await request(name, { token: stranger.token }), 403);
   }
 
+  // S5: the missing owner preference document is readable as NOT_FOUND,
+  // rather than PERMISSION_DENIED. No new write or enumeration permissions.
+  const preferences = root + "/aiSettings/preferences";
+  assertStatus("owner can read missing preferences", await request(preferences, {token:owner.token}), 404);
+  assertStatus("foreign UID cannot read preferences", await request(preferences, {token:stranger.token}), 403);
+  assertStatus("unauthenticated cannot read preferences", await request(preferences), 403);
+  assertStatus("owner cannot read alternate preference ID", await request(root+"/aiSettings/other", {token:owner.token}), 403);
+  assertStatus("owner cannot list preferences", await request(root+"/aiSettings", {token:owner.token}), 403);
+  assertStatus("owner cannot write preferences in read-only QA", await request(preferences, {
+    token:owner.token, method:"PATCH", body:{fields:fields()}
+  }), 403);
+  assertStatus("owner cannot delete preferences in read-only QA", await request(preferences, {
+    token:owner.token, method:"DELETE"
+  }), 403);
+
   // R10 P0 export: exact owner-only memory reads, no client writes.
   for (const collection of [
     "memoryTopics", "memoryEvents", "memoryProjections"
