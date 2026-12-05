@@ -684,6 +684,22 @@ test("AD6.3a legacy credential cutover and pre-issued reset code feasibility", {
    assert.equal(typeof refresh.data.id_token,"string");
    assert.equal((await auth.verifyIdToken(refresh.data.id_token,false)).uid===uid,true);
    mark("old-refresh",{accepted:true});
+   // Token minting alone does not establish usable identity authority.
+   const renewed=await auth.verifyIdToken(refresh.data.id_token,false);
+   let adminAccepted=true;
+   try{await auth.verifyIdToken(refresh.data.id_token,true);}catch(e){
+    assert.equal(e.code,"auth/id-token-revoked");adminAccepted=false;
+   }
+   mark("old-refresh-new-id-admin",{accepted:adminAccepted,
+    authTimePreserved:renewed.auth_time===claims.auth_time,
+    issuedAfterRevocation:renewed.iat>=Math.floor(Date.parse(migrated.tokensValidAfterTime)/1000)});
+   // Use an idempotent benign lookup, not a mutation that would alter the
+   // remaining accepted stale-token diagnostic's baseline.
+   const lookup=await rest("lookup",{idToken:refresh.data.id_token});
+   if(lookup.ok){
+    assert.equal(lookup.data.users?.length===1&&lookup.data.users[0].localId===uid,true);
+    mark("old-refresh-new-id-lookup",{accepted:true});
+   }else mark("old-refresh-new-id-lookup",{accepted:false,reason:rejected("old-refresh-new-id-lookup",lookup)});
   }else mark("old-refresh",{accepted:false,reason:rejected("old-refresh",refresh)});
   // Auth REST and Firestore do not necessarily use Admin's revocation
   // check. Probe benign profile mutation, not deletion or real user data.
@@ -717,6 +733,48 @@ test("AD6.3a legacy credential cutover and pre-issued reset code feasibility", {
   }else mark("preissued-reset",{accepted:false,reason:rejected("preissued-reset",reset)});
   assert.deepEqual((await ref.get()).data(),{value:"synthetic-cutover-baseline"});
   console.log("AD6_3A_LEGACY_CUTOVER_DIAGNOSTIC_COMPLETE");
+  // The prior PASSWORD_RESET code was only one recovery channel.
+  // Generate a genuine RECOVER_EMAIL action via the synthetic client
+  // email change, then rotate credentials via Admin as before.
+  // No assumption that the emulator generates this code or matches live.
+  const recoveryOld=address(),recoveryChanged=address(),recoveryPrivate=address();
+  const recoveryPassword=secret(),recoveryPrivatePassword=secret();
+  const recoveryUid="fixture-"+randomUUID();
+  await auth.createUser({uid:recoveryUid,email:recoveryOld,password:recoveryPassword,emailVerified:true});
+  try{
+   const original=await login(recoveryOld,recoveryPassword);
+   assert.equal(original.ok,true);
+   const changed=await rest("update",{idToken:original.data.idToken,email:recoveryChanged,returnSecureToken:true});
+   assert.equal(changed.ok,true,"synthetic email change must succeed");
+   assert.equal((await auth.getUser(recoveryUid)).email===recoveryChanged,true);
+   const response=await fetch("http://127.0.0.1:19399/emulator/v1/projects/demo-reflect-r139/oobCodes",{redirect:"error",signal:AbortSignal.timeout(10000)});
+   assert.equal(response.ok,true);
+   const rows=(await response.json()).oobCodes;
+   assert.ok(Array.isArray(rows));
+   const recoveryCodes=rows.filter(row=>row.requestType==="RECOVER_EMAIL"&&(row.email===recoveryOld||row.email===recoveryChanged||row.newEmail===recoveryOld));
+   assert.ok(recoveryCodes.length<=1,"ambiguous synthetic recover-email codes");
+   await auth.updateUser(recoveryUid,{email:recoveryPrivate,password:recoveryPrivatePassword});
+   await auth.revokeRefreshTokens(recoveryUid);
+   assert.equal((await auth.getUser(recoveryUid)).email===recoveryPrivate,true);
+   if(recoveryCodes.length===0){
+    mark("recover-email",{generated:false,conclusion:"emulator-coverage-unproven"});
+   }else{
+    assert.equal(typeof recoveryCodes[0].oobCode,"string");
+    const recovered=await rest("update",{oobCode:recoveryCodes[0].oobCode});
+    const observed=await auth.getUser(recoveryUid);
+    if(recovered.ok){
+     assert.equal(observed.uid===recoveryUid,true);
+     const restoredOld=observed.email===recoveryOld;
+     const restoredIntermediate=observed.email===recoveryChanged;
+     assert.equal(restoredOld||restoredIntermediate||observed.email===recoveryPrivate,true);
+     mark("recover-email",{generated:true,accepted:true,restoredOld,restoredIntermediate,privateEmailRetained:observed.email===recoveryPrivate});
+    }else{
+     assert.equal(observed.email===recoveryPrivate,true);
+     mark("recover-email",{generated:true,accepted:false,reason:rejected("recover-email",recovered)});
+    }
+   }
+   console.log("AD6_3A_RESIDUAL_AUTH_RECOVERY_DIAGNOSTIC_COMPLETE");
+  }finally{await auth.deleteUser(recoveryUid);}
  }finally{
   try{await ref.delete();if(created)await auth.deleteUser(uid);}
   finally{await db.terminate();await deleteApp(actual);}
