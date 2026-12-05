@@ -248,7 +248,7 @@ export async function checkRailwayProviderAccess() {
  * signed limited-use App Check token is consumed each time; zero transcript
  * or profile is transmitted. No automatic retry and no sensitive logs.
  */
-export async function readRailwayTurnStatus(sessionId, sourceTurnId) {
+export async function readRailwayTurnStatus(sessionId, sourceTurnId, {expectedOwner, assertCurrent = () => {}} = {}) {
   if (!railwayAiRecoveryEnabled || !appCheckClient || !auth.currentUser ||
       typeof sessionId !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId) ||
@@ -256,13 +256,23 @@ export async function readRailwayTurnStatus(sessionId, sourceTurnId) {
       !/^user-[A-Za-z0-9_-]{12,80}$/.test(sourceTurnId)) {
     throw new Error("invalid-argument");
   }
+  const principal = auth.currentUser;
+  const uid = expectedOwner === undefined ? principal.uid : expectedOwner;
+  const check = () => {
+    assertCurrent();
+    if (!uid || principal.uid !== uid || auth.currentUser !== principal ||
+        auth.currentUser?.uid !== uid) throw Error("unauthenticated");
+  };
+  check();
   const [idToken, appCheck] = await Promise.all([
-    auth.currentUser.getIdToken(), getLimitedUseToken(appCheckClient)
+    principal.getIdToken(), getLimitedUseToken(appCheckClient)
   ]);
+  check();
   if (!idToken || !appCheck?.token) throw new Error("attestation-unavailable");
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 15000);
   try {
+    check();
     const response = await fetch(origin + "/v1/ai/attempt-status", {
       method: "POST", mode: "cors", cache: "no-store",
       credentials: "omit",
@@ -275,6 +285,7 @@ export async function readRailwayTurnStatus(sessionId, sourceTurnId) {
       signal: abort.signal
     });
     const data = await response.json().catch(() => null);
+    check();
     if (response.status !== 200) {
       const allow = [
         "unauthenticated", "reauthentication-required", "permission-denied",

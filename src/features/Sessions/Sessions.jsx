@@ -958,7 +958,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                 unansweredTurn(msg, index, messagesToDisplay) && (
                   <ReplyRecoveryPanel
                     key={userId + ':' + activeSession.id + ':' + msg.id}
-                    sessionId={activeSession.id} turn={msg}
+                    userId={userId} sessionId={activeSession.id} turn={msg}
                     onRetry={handleRetrySavedTurn} disabled={isLoading}
                     allowRetry={!isArchivedRecord(activeSession) &&
                       msg.contextMode !== 'consented-session'}/>
