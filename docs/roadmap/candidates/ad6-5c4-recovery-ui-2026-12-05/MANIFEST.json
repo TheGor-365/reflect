@@ -1,0 +1,100 @@
+{
+  "base": "c5ed8babd5bca5981a9b692d42e03979bb5d5adc",
+  "scope": "C1 AD6.5c.4c outside-workspace recovery UI",
+  "status": "candidate only; local validation pending",
+  "files": [
+    {
+      "path": "src/components/modals/AccountDeletionPanel.jsx",
+      "base": "bb9f343101dde2542f8f5867989a7c47e753aec9",
+      "candidate": "87b142fe8a4730b8a900bc0b625c5507e01f611b",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-recovery-ui-2026-12-05/AccountDeletionPanel.jsx"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerLifecycle.js",
+      "base": "7fcb33c28f6e58627d351cbbfe95a7a09baf9aa4",
+      "candidate": "ba8d5915232f4a9cb30b700851dac378509ce4bd",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-recovery-ui-2026-12-05/accountDeletionOwnerLifecycle.js"
+    },
+    {
+      "path": "src/components/modals/AccountDeletionRecoveryGate.jsx",
+      "base": null,
+      "candidate": "03b3c2cb7af114ae5b4b0bb0f35dbcc199d41cbe",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-recovery-ui-2026-12-05/AccountDeletionRecoveryGate.jsx"
+    },
+    {
+      "path": "src/components/modals/AccountDeletionPanel.test.jsx",
+      "base": "0675bd2a9f08a6ec81db3c40f51a5ea138db4569",
+      "candidate": "eba54e07434da9b470194c318b0b3304e0e5a231",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-recovery-ui-2026-12-05/AccountDeletionPanel.test.jsx"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/security/accountDeletionAdmission.js",
+      "base": "7e9cf43122cba2b7b0e2e585d372c82a3775b45f"
+    },
+    {
+      "path": "src/security/accountDeletionAdmission.test.js",
+      "base": "99950ebbd0a55adfda15f71a8df002e3a209eb71"
+    },
+    {
+      "path": "src/security/accountDeletionRecovery.mjs",
+      "base": "ffb8600a94327a5e9edf74d9485de7c29b65fd28"
+    },
+    {
+      "path": "src/security/accountDeletionRecoveryEvents.js",
+      "base": "98458c63df40c9e98ee65bb32e46ea47f3b039ad"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/security/accountDeletionLocalDrafts.js",
+      "base": "4dc752590a6a03544b5e9510a14f0d30b9709f66"
+    },
+    {
+      "path": "src/api/accountDeletionTransport.mjs",
+      "base": "a8eb6a2f4210511298c77ed84d3ceddb8a1fb484"
+    },
+    {
+      "path": "src/hooks/accountDeletionReauth.js",
+      "base": "cbd473e630ef46c7595c9ce2fc534abe0ef4b866"
+    },
+    {
+      "path": "src/components/modals/AccountAccess.jsx",
+      "base": "ba0d28b15b5849f64dc76717da58eae6529a2e2a"
+    },
+    {
+      "path": "src/components/modals/AccountAccess.test.jsx",
+      "base": "f1c8c5cd39b27b281c48e5f008f414a5bcdfca30"
+    },
+    {
+      "path": "src/App.jsx",
+      "base": "68b56aa8899e88a56ba9cdb06283ff562ad4cc45"
+    },
+    {
+      "path": "src/App.test.jsx",
+      "base": "3971921d591c6e2cc99d301f81db1aab113c3029"
+    },
+    {
+      "path": "src/main.jsx",
+      "base": "a168009da3bc9c11a5843dc27c4c0354fd76c362"
+    }
+  ],
+  "tests": [
+    "src/components/modals/AccountDeletionPanel.test.jsx",
+    "src/security/accountDeletionAdmission.test.js",
+    "src/components/modals/AccountAccess.test.jsx",
+    "src/App.test.jsx"
+  ],
+  "expectedPerSuite": [
+    23,
+    45,
+    28,
+    29
+  ],
+  "expectedTestCount": 125,
+  "expectedNewTests": 6,
+  "notes": "Three replacements and one new gate (3 runtime, 1 test). Explicit host outside OwnerDeletionBoundary consumes actual principal and lifecycle snapshot, no Auth observation or SDK dispatch on mount. Panel delegates exclusively to retained lane if provided; malformed lane never falls back. Existing legacy demo compatibility maintained. Same-owner receipt distinguishes local marker from current correlated acceptance; local cleanup attention separately surfaced. Lifecycle emits notifications on retained phase/identity change and recovered lane creation. Existing UI classes, no CSS changes. Actual App/main wiring, native browser, server Rules and P0 Auth exclusion remain open. Deterministic tests only, no real Auth/deletion."
+}
