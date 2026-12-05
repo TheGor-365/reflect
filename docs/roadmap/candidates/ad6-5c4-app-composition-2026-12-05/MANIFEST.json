@@ -1,0 +1,178 @@
+{
+  "base": "533d40995ef51d7f238d3eb9e045e3f60e01d96b",
+  "scope": "C1 AD6.5c.4d explicit App/main lifecycle composition",
+  "status": "candidate only; owner local validation pending",
+  "files": [
+    {
+      "path": "src/App.jsx",
+      "base": "68b56aa8899e88a56ba9cdb06283ff562ad4cc45",
+      "candidate": "9fe34d1b44f7561a1bf2dd5fc0f4d7b103981193",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-app-composition-2026-12-05/App.jsx"
+    },
+    {
+      "path": "src/components/modals/AccountAccess.jsx",
+      "base": "ba0d28b15b5849f64dc76717da58eae6529a2e2a",
+      "candidate": "f8d7fc7a53cacde66f59f61dcd3960e4a5f04066",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-app-composition-2026-12-05/AccountAccess.jsx"
+    },
+    {
+      "path": "src/main.jsx",
+      "base": "a168009da3bc9c11a5843dc27c4c0354fd76c362",
+      "candidate": "41dd91b8b271b3c4832c18a60f534c2b2a038ef3",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-app-composition-2026-12-05/main.jsx"
+    },
+    {
+      "path": "src/components/modals/AccountDeletionPanel.test.jsx",
+      "base": "eba54e07434da9b470194c318b0b3304e0e5a231",
+      "candidate": "38153bd56b4c0f635be95104f1d7c95826192d3a",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-app-composition-2026-12-05/AccountDeletionPanel.test.jsx"
+    },
+    {
+      "path": "src/reflectEntry.jsx",
+      "base": null,
+      "candidate": "ff1527731b1f2fc87fb8fce8f846140b6e7cd0e2",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-app-composition-2026-12-05/reflectEntry.jsx"
+    },
+    {
+      "path": "src/security/AccountDeletionAppHost.jsx",
+      "base": null,
+      "candidate": "ef36e3f1dd98b97a95065553e9a06d69917f789a",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-app-composition-2026-12-05/AccountDeletionAppHost.jsx"
+    },
+    {
+      "path": "src/reflectEntry.test.jsx",
+      "base": null,
+      "candidate": "0f5f0d042a3343fadc6f40cb9cf42c7db6974c9a",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-app-composition-2026-12-05/reflectEntry.test.jsx"
+    },
+    {
+      "path": "src/security/AccountDeletionAppHost.test.jsx",
+      "base": null,
+      "candidate": "60e27b2e9a44997fb48c184d1a3528cfc8c790bb",
+      "artifact": "docs/roadmap/candidates/ad6-5c4-app-composition-2026-12-05/AccountDeletionAppHost.test.jsx"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/App.test.jsx",
+      "base": "3971921d591c6e2cc99d301f81db1aab113c3029"
+    },
+    {
+      "path": "src/components/modals/AccountAccess.test.jsx",
+      "base": "f1c8c5cd39b27b281c48e5f008f414a5bcdfca30"
+    },
+    {
+      "path": "src/components/modals/AccountDeletionPanel.jsx",
+      "base": "87b142fe8a4730b8a900bc0b625c5507e01f611b"
+    },
+    {
+      "path": "src/components/modals/AccountDeletionRecoveryGate.jsx",
+      "base": "03b3c2cb7af114ae5b4b0bb0f35dbcc199d41cbe"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerLifecycle.js",
+      "base": "ba8d5915232f4a9cb30b700851dac378509ce4bd"
+    },
+    {
+      "path": "src/security/accountDeletionAdmission.js",
+      "base": "7e9cf43122cba2b7b0e2e585d372c82a3775b45f"
+    },
+    {
+      "path": "src/security/accountDeletionAdmission.test.js",
+      "base": "99950ebbd0a55adfda15f71a8df002e3a209eb71"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/security/accountDeletionRecovery.mjs",
+      "base": "ffb8600a94327a5e9edf74d9485de7c29b65fd28"
+    },
+    {
+      "path": "src/security/accountDeletionRecoveryEvents.js",
+      "base": "98458c63df40c9e98ee65bb32e46ea47f3b039ad"
+    },
+    {
+      "path": "src/security/accountDeletionLocalDrafts.js",
+      "base": "4dc752590a6a03544b5e9510a14f0d30b9709f66"
+    },
+    {
+      "path": "src/api/accountDeletionTransport.mjs",
+      "base": "a8eb6a2f4210511298c77ed84d3ceddb8a1fb484"
+    },
+    {
+      "path": "src/hooks/accountDeletionReauth.js",
+      "base": "cbd473e630ef46c7595c9ce2fc534abe0ef4b866"
+    },
+    {
+      "path": "src/hooks/useAuth.js",
+      "base": "e61c9967a89361607b2fbc0acdf8fd052122218f"
+    },
+    {
+      "path": "src/hooks/useAuth.test.jsx",
+      "base": "d877e39995e22d8c91ac1ac179d880c31213a08e"
+    },
+    {
+      "path": "src/components/auth/AuthActionPage.jsx",
+      "base": "7fe50a75f30242177453261dfd06594a59b144ef"
+    },
+    {
+      "path": "src/components/auth/AuthActionPage.test.jsx",
+      "base": "d746cf78ad5c44e1936d8a117041815e7f06bb20"
+    },
+    {
+      "path": "src/auth/actionIntent.js",
+      "base": "eb9ea89ea11bb8ad63e7e3ded3b98e3fb7afaa20"
+    },
+    {
+      "path": "src/auth/actionIntent.test.js",
+      "base": "a294fe80f5acd2c81c9bcbbae1d1e3a09f3f8077"
+    },
+    {
+      "path": "src/firebase/config.js",
+      "base": "550ba240876149536ef92472746c90e1610d6a9e"
+    },
+    {
+      "path": "src/index.css",
+      "base": "5b493f76441920b2df13bd206174e2d93d19f3b8"
+    },
+    {
+      "path": "package.json",
+      "base": "48d1dc447f3a07651ccdb9ee87801a75a02563bb"
+    },
+    {
+      "path": "package-lock.json",
+      "base": "1aaa9dadd3f55d8d047b2fc38f6ade07faaf93b6"
+    }
+  ],
+  "tests": [
+    "src/components/modals/AccountDeletionPanel.test.jsx",
+    "src/security/AccountDeletionAppHost.test.jsx",
+    "src/reflectEntry.test.jsx",
+    "src/security/accountDeletionAdmission.test.js",
+    "src/components/modals/AccountAccess.test.jsx",
+    "src/App.test.jsx",
+    "src/hooks/useAuth.test.jsx",
+    "src/components/auth/AuthActionPage.test.jsx",
+    "src/auth/actionIntent.test.js"
+  ],
+  "expectedPerSuite": [
+    24,
+    5,
+    5,
+    45,
+    28,
+    29,
+    31,
+    18,
+    11
+  ],
+  "expectedTestCount": 196,
+  "expectedNewTests": 11,
+  "notes": "Explicit programmatic emulator-only entry composition using configured Firebase Auth, same durable storage, loopback transport and actual reauth helper. Default main remains unbound; no public activation flag or injected real provider token. Actual Auth observer independent of publication-filtered hook, waits lifecycle scope, signed-out separately, same-UID object replacement cannot reuse workspace, outside-workspace gate stable on quarantine. Legacy App/AccountAccess paths preserved, no CSS changes. Root owner explicitly disposes after unmount; no StrictMode lifecycle recreation. Native browser/SDK/remote drain, hosted Rules/runtime and P0 identity exclusion remain open. Candidate tests authored but not executed. No actual network/Auth/deletion."
+}
