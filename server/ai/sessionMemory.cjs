@@ -1,4 +1,5 @@
 "use strict";
+const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.cjs");
 
 /**
  * M3 server-only, unconnected and OFF by default.
@@ -123,11 +124,13 @@ function sameDigest(expected, actual) {
   return timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(actual, "hex"));
 }
 
-function createSessionMemoryAdapter({ db, consentStore, projectId }) {
+function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceEnabled = false }) {
   if (projectId !== PROJECT_ID || !db || typeof db.doc !== "function" ||
       !consentStore || typeof consentStore.check !== "function") {
     fail("unsafe-environment");
   }
+  const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
+  if(accountFence && typeof db.runTransaction!=="function") fail("unsafe-environment");
   async function load(args, { requireCommitted, approvedDigest } = {}) {
     const target = safeSourcePrincipal(
       args?.principal, args?.grantId, args?.sourceId,
@@ -138,7 +141,11 @@ function createSessionMemoryAdapter({ db, consentStore, projectId }) {
       fail("permission-denied");
     }
     const path = `artifacts/${NAMESPACE}/users/${target.uid}/sessions/${target.sourceId}`;
-    const snapshot = await db.doc(path).get().catch(() => fail("unavailable"));
+    const ref=db.doc(path);
+    const snapshot = accountFence ? await db.runTransaction(async tx=>{
+      await accountFence.requireActive(tx,target.uid);
+      return tx.get(ref);
+    }).catch(()=>fail("permission-denied")) : await ref.get().catch(()=>fail("unavailable"));
     if (!snapshot?.exists) fail("not-found");
     const session = snapshot.data();
     if (!plain(session) ||
@@ -162,6 +169,7 @@ function createSessionMemoryAdapter({ db, consentStore, projectId }) {
     if (await consentStore.check(target).catch(() => false) !== true) {
       fail("permission-denied");
     }
+    if(accountFence) await db.runTransaction(tx=>accountFence.requireActive(tx,target.uid)).catch(()=>fail("permission-denied"));
     return { target, selected, digest };
   }
 

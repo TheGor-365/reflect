@@ -1,4 +1,5 @@
 "use strict";
+const {createAccountRevocationFence}=require("./accountRevocationFence.cjs");
 
 /**
  * AI-01F / P1: server-side-only, intentionally unconnected context consent.
@@ -87,11 +88,19 @@ function isActiveContextGrant(record, expected) {
   return true;
 }
 
-function createContextConsentStore({ db, projectId, clock = Date.now }) {
+function createContextConsentStore({ db, projectId, clock = Date.now, accountFenceEnabled = false }) {
   if (!db || typeof db.doc !== "function" ||
       typeof db.runTransaction !== "function" ||
       projectId !== PROJECT_ID ||
       typeof clock !== "function") fail("unsafe-environment");
+
+  const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
+
+  async function requireActive(tx,uid) {
+    if(!accountFence)return;
+    try { await accountFence.requireActive(tx,uid); }
+    catch(error) { fail(error?.message==="account-revoked"?"permission-denied":"unavailable"); }
+  }
 
   function privateGrantRef(uid, grantId) {
     return db.doc(`_reflectAiPrivate/${NAMESPACE}/contextGrants/${uid}/grants/${grantId}`);
@@ -112,6 +121,7 @@ function createContextConsentStore({ db, projectId, clock = Date.now }) {
     // Immutable grantId makes old grant requests unable to reactivate an
     // individually revoked record; keep the tombstone, do not delete it.
     return db.runTransaction(async tx => {
+      await requireActive(tx,cmd.uid);
       const currentSnapshot = await tx.get(recordRef);
       const existing = currentSnapshot.exists ? currentSnapshot.data() : null;
 
@@ -193,7 +203,14 @@ function createContextConsentStore({ db, projectId, clock = Date.now }) {
     if (!safeTime(nowMs)) return false;
     // Read from private Admin Firestore on every check: no client cache.
     try {
-      const doc = await privateGrantRef(uid, grantId).get();
+      const ref = privateGrantRef(uid, grantId);
+      if(accountFence) return await db.runTransaction(async tx=>{
+        await requireActive(tx,uid);
+        const doc=await tx.get(ref);
+        const checkedAt=clock();
+        return doc.exists && isActiveContextGrant(doc.data(),{uid,grantId,sourceId,scope,nowMs:checkedAt});
+      });
+      const doc = await ref.get();
       return doc.exists && isActiveContextGrant(doc.data(), {
         uid, grantId, sourceId, scope, nowMs
       });
@@ -207,9 +224,13 @@ function createContextConsentStore({ db, projectId, clock = Date.now }) {
     if (!safeTime(nowMs)) fail("invalid-server-time");
     // A private owner-scoped collection, never a collectionGroup query.
     // A bounded snapshot never includes raw session content or private UID.
-    const snap = await db.collection("_reflectAiPrivate").doc(NAMESPACE)
+    const query = () => db.collection("_reflectAiPrivate").doc(NAMESPACE)
       .collection("contextGrants").doc(uid).collection("grants")
-      .where("status", "==", "active").limit(100).get();
+      .where("status", "==", "active").limit(100);
+    const snap = accountFence ? await db.runTransaction(async tx=>{
+      await requireActive(tx,uid);
+      return tx.get(query());
+    }) : await query().get();
     // Prefer an explicit failure over an incomplete consent ledger.
     if (snap.size >= 100) fail("resource-exhausted");
     const grants = [];

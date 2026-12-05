@@ -7,7 +7,7 @@
     "start": "vite --host 127.0.0.1 --port 3100",
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1 --port 3101",
-    "test": "vitest run && node --test tests/emulator/qa-state.test.cjs",
+    "test": "vitest run && node --test tests/emulator/qa-state.test.cjs tests/accountDeletionRecovery.node.cjs tests/accountDeletionTransport.node.cjs",
     "qa:state": "node tests/emulator/qa-state.cjs",
     "typecheck": "tsc --noEmit --project tsconfig.json",
     "qa:staging:preflight": "node scripts/staging-release-guard.cjs",
@@ -37,7 +37,9 @@
   },
   "overrides": {
     "protobufjs": "7.6.6",
-    "websocket-driver": "0.7.5",
+    "websocket-driver": "0.8.3",
+    "terser": "5.51.3",
+    "ws": "8.23.0",
     "undici": "6.29.1",
     "@grpc/grpc-js": "1.14.5"
   }

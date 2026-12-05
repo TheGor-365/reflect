@@ -1,6 +1,10 @@
 import React from 'react';
-import { render, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, render, fireEvent, screen, waitFor } from '@testing-library/react';
 import Sessions from './Sessions';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
+import { createDemoOwnerAdmission } from '../../security/accountDeletionAdmission';
+import { createAccountDeletionRecovery } from '../../security/accountDeletionRecovery.mjs';
 
 const mocks = vi.hoisted(() => ({
   append: vi.fn(), create: vi.fn(), history: vi.fn(),
@@ -238,4 +242,35 @@ test('P0: in-flight reply renders processing only, no premature missing-answer w
   finishProvider({response:'Ответ подтверждён', persistedByServer:true});
   await waitFor(() => expect(screen.queryByText('Сеанс обрабатывается…'))
     .not.toBeInTheDocument());
+});
+
+function admittedSession(waiting = Promise.resolve()) {
+  const uid='synthetic-eric',scope=createOwnerDeletionScope(uid),rows=new Map();
+  const storage={getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v)};
+  const recovery=createAccountDeletionRecovery({storage});
+  let held=false;
+  const locks={request:vi.fn(async(name,{mode,signal},cb)=>{
+    expect(mode).toBe('shared');await waiting;
+    if(signal.aborted)throw Error('queued-aborted');
+    held=true;try{return await cb({name,mode});}finally{held=false;}
+  })};
+  const admission=createDemoOwnerAdmission({enabled:true,origin:'http://127.0.0.1:18081',
+    ownerUid:uid,auth:{currentUser:{uid}},storage,locks,scope,
+    transport:{start:vi.fn(),retry:vi.fn(),checkStatus:vi.fn()},waitMs:3000});
+  return {uid,admission,locks,held:()=>held,intent:()=>recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true})};
+}
+
+test('C1 consented turn settles after intent without history egress or regular fallback',async()=>{
+  const tab=admittedSession();let finish;
+  mocks.append.mockImplementationOnce(()=>{expect(tab.held()).toBe(true);return new Promise(r=>{finish=r;});});
+  render(<OwnerDeletionBoundary scope={tab.admission.workspaceScope} ownerUid={tab.uid}>
+    <Sessions {...base}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.change(screen.getByRole('textbox',{name:'Сообщение для сеанса'}),{target:{value:'Это новый вопрос'}});
+  fireEvent.click(await openHistoryTools());
+  await waitFor(()=>expect(mocks.append).toHaveBeenCalledOnce());
+  expect(tab.held()).toBe(true);
+  tab.intent();await act(async()=>finish('synthetic-session'));
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(mocks.history).not.toHaveBeenCalled();expect(mocks.regular).not.toHaveBeenCalled();
 });

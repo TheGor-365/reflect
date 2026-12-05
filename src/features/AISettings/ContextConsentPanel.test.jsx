@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import ContextConsentPanel from './ContextConsentPanel';
 import { requestContextConsent } from '../../api/contextConsentService';
 
@@ -61,7 +63,7 @@ test('grant requires selecting a specific session and a separate confirmation', 
     expect(requestContextConsent).toHaveBeenNthCalledWith(1, {
       action: 'grant', grantId: id, scope: 'session-turns',
       sourceId: 'session-001', consentVersion: '2026-11-10-01'
-    });
+    }, expect.objectContaining({expectedOwner:'ownerA',assertCurrent:expect.any(Function)}));
     expect(screen.getByRole('button', { name: 'Отозвать' })).toBeInTheDocument();
     expect(screen.getByText(/Передача в Grok требует отдельного просмотра/)).toBeInTheDocument();
   } finally {
@@ -86,7 +88,7 @@ test('revoke is explicit and refreshes owner grants; no message text is transfer
   fireEvent.click(screen.getByRole('button', { name: 'Отозвать' }));
   await waitFor(() => expect(requestContextConsent).toHaveBeenCalledTimes(3));
   expect(requestContextConsent).toHaveBeenNthCalledWith(2,
-    { action: 'revoke', grantId: id });
+    { action: 'revoke', grantId: id }, expect.objectContaining({expectedOwner:'ownerA',assertCurrent:expect.any(Function)}));
   expect(await screen.findByText(/Действующих разрешений нет/)).toBeInTheDocument();
   expect(requestContextConsent.mock.calls.flat().map(v => JSON.stringify(v)).join(''))
     .not.toContain('Synthetic second topic');
@@ -192,4 +194,35 @@ test('QA revoke attempt hides stale cached grants and locks writes until signed 
   expect(await screen.findByText(/Действующих разрешений нет/)).toBeInTheDocument();
   expect(screen.queryByText(/После запуска QA-отзыва/)).not.toBeInTheDocument();
   expect(requestContextConsent).toHaveBeenCalledTimes(2);
+});
+
+
+test.each(['grant','readback'])('C1 consent fence tracks %s and suppresses stale completion after seal', async phase => {
+  const owner='ownerA';
+  const scope=createOwnerDeletionScope(owner);
+  let finish,check,drain,drained=false;
+  requestContextConsent.mockImplementation(async (cmd,options)=>{
+    check=options.assertCurrent;check();
+    if ((phase==='grant' && cmd.action==='grant') ||
+        (phase==='readback' && cmd.action==='list')) {
+      return new Promise(resolve=>{finish=resolve;});
+    }
+    return {status:'active',expiresAtMs:Date.now()+600000};
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}>
+    <ContextConsentPanel userId={owner} sessions={sessions}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.change(screen.getByRole('combobox'),{target:{value:'session-001'}});
+  fireEvent.click(screen.getByRole('checkbox',{name:/Я разрешаю доступ/}));
+  fireEvent.click(screen.getByRole('button',{name:'Разрешить на 15 минут'}));
+  const count=phase==='grant'?1:2;
+  await waitFor(()=>expect(requestContextConsent).toHaveBeenCalledTimes(count));
+  expect(finish).toEqual(expect.any(Function));
+  await act(async()=>{drain=scope.sealAndDrain(owner).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({grants:[],status:'active'});await drain;});
+  expect(drained).toBe(true);
+  expect(requestContextConsent).toHaveBeenCalledTimes(count);
+  expect(screen.queryByText(/Разрешение подтверждено сервером/)).not.toBeInTheDocument();
 });

@@ -43,7 +43,7 @@ function dateFields(day) {
   } : {};
 }
 
-export async function createGoal(userId, goalId, draft) {
+export async function createGoal(userId, goalId, draft, assertCurrent = () => {}) {
   if (!goalId) throw new Error('Не удалось сформировать идентификатор цели.');
   const text = validatedText(draft.text, 'Название', 240);
   const purpose = typeof draft.purpose === 'string' ? draft.purpose.trim().slice(0, 1000) : '';
@@ -54,9 +54,12 @@ export async function createGoal(userId, goalId, draft) {
       completed: false
     })) : [];
 
+  assertCurrent();
   const ref = doc(db, root(userId), goalId);
   await runTransaction(db, async transaction => {
+    assertCurrent();
     const snapshot = await transaction.get(ref);
+    assertCurrent();
     // Retry of an ambiguous write must not duplicate the goal or reset its
     // completion state on a second write.
     if (snapshot.exists()) return;
@@ -69,11 +72,14 @@ export async function createGoal(userId, goalId, draft) {
   return goalId;
 }
 
-export async function updateGoal(userId, goalId, action) {
+export async function updateGoal(userId, goalId, action, assertCurrent = () => {}) {
   if (!goalId) throw new Error('Идентификатор цели отсутствует.');
+  assertCurrent();
   const ref = doc(db, root(userId), goalId);
   return runTransaction(db, async transaction => {
+    assertCurrent();
     const snapshot = await transaction.get(ref);
+    assertCurrent();
     if (!snapshot.exists()) {
       throw new Error('Цель больше не существует. Проверьте обновлённый список.');
     }
@@ -148,7 +154,7 @@ export async function updateGoal(userId, goalId, action) {
  * Preserves legacy checklistFeedback and its original creation timestamp.
  * No AI call, implicit status change or separate feedback document.
  */
-export async function saveGoalCompletionFeedback(userId, goalId, feedback, expected = null) {
+export async function saveGoalCompletionFeedback(userId, goalId, feedback, expected = null, assertCurrent = () => {}) {
   if (!goalId || !/^[A-Za-z0-9_-]{1,128}$/.test(goalId)) {
     throw new Error('Идентификатор цели отсутствует.');
   }
@@ -158,9 +164,12 @@ export async function saveGoalCompletionFeedback(userId, goalId, feedback, expec
       /[\u0000-\u0008\u000b-\u001f\u007f]/.test(feedback.comment)) {
     throw new Error('Проверь оценку и комментарий (до 2000 символов).');
   }
+  assertCurrent();
   const ref = doc(db, root(userId), goalId);
   return runTransaction(db, async tx => {
+    assertCurrent();
     const snapshot = await tx.get(ref);
+    assertCurrent();
     if (!snapshot.exists()) throw new Error('Цель больше не существует.');
     const current = snapshot.data();
     if (isArchivedRecord(current)) {
@@ -197,14 +206,17 @@ export async function saveGoalCompletionFeedback(userId, goalId, feedback, expec
   });
 }
 
-export async function removeGoal(userId, goalId) {
+export async function removeGoal(userId, goalId, assertCurrent = () => {}) {
   if (!goalId) throw new Error('Идентификатор цели отсутствует.');
+  assertCurrent();
   const goalRef = doc(db, root(userId), goalId);
   // The Diary's goal event is a read-only projection of this document.
   // Deleting the document must not leave an accepted recommendation looking
   // like a live goal. Never create a second, orphanable diaryNotes record.
   return runTransaction(db, async transaction => {
+    assertCurrent();
     const snapshot = await transaction.get(goalRef);
+    assertCurrent();
     if (!snapshot.exists()) return; // Retry after an already committed delete.
     const goal = snapshot.data();
     if (isArchivedRecord(goal)) {
@@ -223,6 +235,7 @@ export async function removeGoal(userId, goalId) {
       const sessionRef = doc(db, `artifacts/${appId}/users/${userId}/sessions`,
         goal.sessionId);
       const sessionSnapshot = await transaction.get(sessionRef);
+      assertCurrent();
       if (sessionSnapshot.exists()) {
         const session = sessionSnapshot.data();
         const decisions = session.recommendationDecisions;

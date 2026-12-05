@@ -1,0 +1,221 @@
+"use strict";
+const test=require("node:test");
+const assert=require("node:assert/strict");
+if(process.env.GCLOUD_PROJECT!=="demo-reflect-r139"||
+ process.env.FIRESTORE_EMULATOR_HOST!=="127.0.0.1:19381"||
+ process.env.FIREBASE_AUTH_EMULATOR_HOST!=="127.0.0.1:19399"||
+ process.env.REFLECT_R139_EMULATOR!=="1"||process.env.GOOGLE_APPLICATION_CREDENTIALS)
+ throw Error("unsafe emulator environment");
+const admin=require("firebase-admin/app");
+const {getFirestore}=require("firebase-admin/firestore");
+const {getAuth}=require("firebase-admin/auth");
+const web=require("firebase/app"),auth=require("firebase/auth"),fs=require("firebase/firestore");
+const {ROOT}=require("./accountRevocationFence.cjs");
+test("account fence blocks revoked owner and preserves active owner session boundaries",async()=>{
+ const app=admin.initializeApp({projectId:"demo-reflect-r139"},"ad3-rules");
+ const db=getFirestore(app),clients=[],refs=[];
+ async function client(name){
+   const app=web.initializeApp({projectId:"demo-reflect-r139",apiKey:"synthetic-only"},name);
+   const a=auth.getAuth(app),store=fs.getFirestore(app);
+   auth.connectAuthEmulator(a,"http://127.0.0.1:19399",{disableWarnings:true});
+   fs.connectFirestoreEmulator(store,"127.0.0.1",19381);
+   const item={app,store,uid:null};clients.push(item);
+   item.uid=(await auth.signInAnonymously(a)).user.uid;return item;
+ }
+ const denied=e=>e.code==="permission-denied";
+ const root=uid=>"artifacts/reflect-8fdc8/users/"+uid;
+ const track=path=>{refs.push(db.doc(path));return path;};
+ try{
+   assert.equal(db.projectId,"demo-reflect-r139");
+   const alice=await client("ad3-alice"),bob=await client("ad3-bob");
+   const paths=["","/sessions/s1","/goals/g1","/moods/m1","/diaryNotes/n1","/profiles/userProfile","/goals/g1/nested/n1","/aiSettings/preferences","/memoryTopics/t1","/memoryEvents/e1","/memoryProjections/t1","/memoryControl/erasure","/historicalUnknown/missingParent/nested/child"];
+   for(const suffix of paths){
+     const path=track(root(alice.uid)+suffix);
+     await fs.setDoc(fs.doc(alice.store,path),{synthetic:true});
+     assert.equal((await fs.getDocFromServer(fs.doc(alice.store,path))).exists(),true);
+     await assert.rejects(fs.getDocFromServer(fs.doc(bob.store,path)),denied);
+   }
+   const nested=track(root(alice.uid)+"/sessions/s1/nested/n1");
+   await db.doc(nested).set({synthetic:true});
+   // Missing parent must not exempt an existing descendant from the fence.
+   assert.equal((await db.doc(root(alice.uid)+"/historicalUnknown/missingParent").get()).exists,false);
+   const marker=track(ROOT+"/"+alice.uid);
+   await assert.rejects(fs.setDoc(fs.doc(alice.store,marker),{}),denied);
+   await assert.rejects(fs.getDocFromServer(fs.doc(alice.store,marker)),denied);
+   await assert.rejects(fs.deleteDoc(fs.doc(alice.store,root(alice.uid)+"/sessions/s1")),denied);
+   // Even a malformed marker must close every owner access path.
+   await db.doc(marker).set({revoked:false});
+   for(const path of [...paths.map(s=>root(alice.uid)+s),nested]){
+     const ref=fs.doc(alice.store,path);
+     await assert.rejects(fs.getDocFromServer(ref),denied);
+     await assert.rejects(fs.setDoc(ref,{changed:true}),denied);
+     await assert.rejects(fs.deleteDoc(ref),denied);
+     assert.deepEqual((await db.doc(path).get()).data(),{synthetic:true});
+   }
+   await assert.rejects(fs.getDocsFromServer(fs.collection(alice.store,root(alice.uid)+"/goals")),denied);
+   await assert.rejects(fs.setDoc(fs.doc(alice.store,root(alice.uid)+"/sessions/new"),{}),denied);
+   await assert.rejects(fs.setDoc(fs.doc(alice.store,root(alice.uid)+"/historicalUnknown/new"),{}),denied);
+   await assert.rejects(fs.setDoc(fs.doc(alice.store,root(alice.uid)+"/historicalUnknown/missingParent/nested/new"),{}),denied);
+   // A transaction begun after the marker cannot restore an owner document.
+   await assert.rejects(fs.runTransaction(alice.store,async tx=>{
+     const ref=fs.doc(alice.store,root(alice.uid)+"/goals/g1");
+     await tx.get(ref);tx.set(ref,{restored:true});
+   }),denied);
+   await assert.rejects(fs.deleteDoc(fs.doc(alice.store,marker)),denied);
+   const active=track(root(bob.uid)+"/sessions/s1");
+   const activeGoal=track(root(bob.uid)+"/goals/g1");
+   await fs.setDoc(fs.doc(bob.store,active),{synthetic:true});
+   await fs.setDoc(fs.doc(bob.store,activeGoal),{synthetic:true});
+   await fs.updateDoc(fs.doc(bob.store,activeGoal),{edited:true});
+   await assert.rejects(fs.deleteDoc(fs.doc(bob.store,active)),denied);
+   const sessionMarker=track("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+bob.uid+"/sessions/s1");
+   await db.doc(sessionMarker).set({provenanceRevoked:true});
+   await assert.rejects(fs.updateDoc(fs.doc(bob.store,active),{edited:true}),denied);
+   assert.equal((await fs.getDocFromServer(fs.doc(bob.store,activeGoal))).data().edited,true);
+   console.log("AD3B_ACCOUNT_RULES_EMULATOR_PASS");
+ }finally{
+   try{const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();
+     for(const c of clients)if(c.uid)await getAuth(app).deleteUser(c.uid);
+   }finally{
+     await Promise.all(clients.map(async c=>{await fs.terminate(c.store);await web.deleteApp(c.app);}));
+     await db.terminate();await admin.deleteApp(app);
+   }
+ }
+});
+
+test("A5.2 client transaction crossing marker commit cannot restore data; earlier commit remains", {timeout:30000},async()=>{
+ const app=admin.initializeApp({projectId:"demo-reflect-r139"},"ad3-race-admin");
+ const db=getFirestore(app),client=web.initializeApp({projectId:"demo-reflect-r139",apiKey:"synthetic-only"},"ad3-race-client");
+ const a=auth.getAuth(client),store=fs.getFirestore(client);
+ auth.connectAuthEmulator(a,"http://127.0.0.1:19399",{disableWarnings:true});
+ fs.connectFirestoreEmulator(store,"127.0.0.1",19381);
+ let uid,marker,goal,release;
+ try{
+  assert.equal(db.projectId,"demo-reflect-r139");
+  uid=(await auth.signInAnonymously(a)).user.uid;
+  marker=db.doc(ROOT+"/"+uid);
+  goal=db.doc("artifacts/reflect-8fdc8/users/"+uid+"/goals/race");
+  const ref=fs.doc(store,goal.path);
+  await fs.setDoc(ref,{value:0});
+  // Writer wins first: acknowledged transaction before revocation.
+  await fs.runTransaction(store,async tx=>{await tx.get(ref);tx.update(ref,{value:1});});
+  assert.equal((await goal.get()).data().value,1);
+  // Marker wins while an old client transaction is still in progress.
+  let readReady;
+  const ready=new Promise(resolve=>{readReady=resolve;});
+  const resume=new Promise(resolve=>{release=resolve;});
+  const pending=fs.runTransaction(store,async tx=>{
+   await tx.get(ref);readReady();await resume;tx.update(ref,{value:2});
+  });
+  const outcome=pending.then(()=>({ok:true}),error=>({ok:false,code:error.code}));
+  await Promise.race([ready,outcome.then(()=>{throw Error("transaction ended before barrier");})]);
+  await db.runTransaction(async tx=>{assert.equal((await tx.get(marker)).exists,false);tx.create(marker,{schemaVersion:1});});
+  release();
+  assert.deepEqual(await outcome,{ok:false,code:"permission-denied"});
+  assert.equal((await goal.get()).data().value,1);
+  await assert.rejects(fs.setDoc(ref,{value:3}),{code:"permission-denied"});
+  console.log("A5_2_CLIENT_COMMIT_ORDERS_PASS");
+ }finally{
+  release?.();
+  try{if(goal)await goal.delete();if(marker)await marker.delete();if(uid)await getAuth(app).deleteUser(uid);}
+  finally{await fs.terminate(store);await web.deleteApp(client);await db.terminate();await admin.deleteApp(app);}
+ }
+});
+
+
+// Actual SDK offline queue crossing a durable server marker. Unlike the
+// browser cooperative-lock case, this writer uses the SDK directly; it
+// must be refused by Rules even though it was enqueued before revocation.
+// No assertion that all internal SDK work or persistent crash queues drain.
+test("C1 actual offline SDK queue cannot commit after server revocation", {timeout:60000},async()=>{
+ const app=admin.initializeApp({projectId:"demo-reflect-r139"},"c1-offline-rules-admin");
+ const db=getFirestore(app),clients=[],refs=[];
+ async function client(name){
+   const app=web.initializeApp({projectId:"demo-reflect-r139",apiKey:"synthetic-only"},name);
+   const a=auth.getAuth(app),store=fs.getFirestore(app);
+   auth.connectAuthEmulator(a,"http://127.0.0.1:19399",{disableWarnings:true});
+   fs.connectFirestoreEmulator(store,"127.0.0.1",19381);
+   const item={app,store,uid:null};clients.push(item);
+   item.uid=(await auth.signInAnonymously(a)).user.uid;
+   return item;
+ }
+ const track=path=>{const ref=db.doc(path);refs.push(ref);return ref;};
+ const root=uid=>"artifacts/reflect-8fdc8/users/"+uid;
+ let stop;
+ try{
+   assert.equal(db.projectId,"demo-reflect-r139");
+   const owner=await client("c1-offline-rules-owner"),foreign=await client("c1-offline-rules-foreign");
+   const old=track(root(owner.uid)+"/diaryNotes/existing"),fresh=track(root(owner.uid)+"/diaryNotes/queued");
+   const other=track(root(foreign.uid)+"/diaryNotes/independent");
+   const marker=track(ROOT+"/"+owner.uid);
+   const oldRef=fs.doc(owner.store,old.path),freshRef=fs.doc(owner.store,fresh.path);
+   await fs.setDoc(oldRef,{value:"baseline"});
+   await fs.setDoc(fs.doc(foreign.store,other.path),{value:"foreign-baseline"});
+   // Pin an actual server-confirmed query before disconnecting. The
+   // Node SDK uses memory cache; an acknowledged setDoc without a live
+   // listener need not retain the base document for offline updateDoc.
+   // Keep the same listener across disconnect and both pending mutations.
+   const seen=new Set();
+   let resolveOnline,rejectOnline,resolvePending,rejectPending,timer;
+   let snapshots=0,onlineBaseline=false,offlineBaseline=false;
+   const online=new Promise((resolve,reject)=>{resolveOnline=resolve;rejectOnline=reject;});
+   // Create the pending gate only after the online gate has resolved.
+   stop=fs.onSnapshot(fs.collection(owner.store,root(owner.uid)+"/diaryNotes"),
+     {includeMetadataChanges:true},snapshot=>{
+       snapshots++;
+       for(const row of snapshot.docs){
+         if(row.id==="existing"&&row.data().value==="baseline"&&!row.metadata.hasPendingWrites){
+           if(!snapshot.metadata.fromCache){onlineBaseline=true;resolveOnline();}
+           else offlineBaseline=true;
+         }
+         if(row.metadata.hasPendingWrites &&
+           ((row.id==="existing"&&row.data().value==="offline-update")||
+            (row.id==="queued"&&row.data().value==="offline-create")))seen.add(row.id);
+       }
+       if(seen.size===2)resolvePending?.();
+     },error=>{rejectOnline(error);rejectPending?.(error);});
+   timer=setTimeout(()=>rejectOnline(Error("online baseline metadata deadline")),10000);
+   try{await online;}finally{clearTimeout(timer);}
+   await fs.disableNetwork(owner.store);
+   const pending=new Promise((resolve,reject)=>{resolvePending=resolve;rejectPending=reject;});
+   timer=setTimeout(()=>rejectPending(Error("offline SDK metadata deadline: "+
+     JSON.stringify({snapshots,onlineBaseline,offlineBaseline,updateSeen:seen.has("existing"),createSeen:seen.has("queued")}))),10000);
+   let settled=0;
+   const outcome=promise=>promise.then(()=>({ok:true}),error=>({ok:false,code:error.code}))
+     .then(value=>{settled++;return value;});
+   const update=outcome(fs.updateDoc(oldRef,{value:"offline-update"}));
+   const create=outcome(fs.setDoc(freshRef,{value:"offline-create"}));
+   try{await pending;}finally{clearTimeout(timer);stop();stop=undefined;}
+   assert.equal(settled,0,"actual offline SDK promises are still pending");
+   assert.deepEqual((await old.get()).data(),{value:"baseline"});
+   assert.equal((await fresh.get()).exists,false);
+   // Commit the trusted Admin fence while both real SDK mutations are
+   // queued. This is not synthetic browser localStorage or a fake lock.
+   await db.runTransaction(async tx=>{
+     assert.equal((await tx.get(marker)).exists,false);
+     tx.create(marker,{schemaVersion:1});
+   });
+   assert.equal((await marker.get()).exists,true);
+   assert.equal(settled,0,"offline mutations not settled at marker commit");
+   await fs.enableNetwork(owner.store);
+   assert.deepEqual(await Promise.all([update,create]),[
+     {ok:false,code:"permission-denied"},{ok:false,code:"permission-denied"}
+   ]);
+   assert.deepEqual((await old.get()).data(),{value:"baseline"});
+   assert.equal((await fresh.get()).exists,false,"offline create must not resurrect owner data");
+   await assert.rejects(fs.getDocFromServer(oldRef),{code:"permission-denied"});
+   await assert.rejects(fs.setDoc(freshRef,{value:"late"}),{code:"permission-denied"});
+   await fs.updateDoc(fs.doc(foreign.store,other.path),{value:"foreign-updated"});
+   assert.deepEqual((await other.get()).data(),{value:"foreign-updated"});
+   console.log("C1_SDK_OFFLINE_SERVER_FENCE_PASS");
+ }finally{
+   stop?.();
+   try{
+     const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();
+     for(const c of clients)if(c.uid)await getAuth(app).deleteUser(c.uid);
+   }finally{
+     await Promise.all(clients.map(async c=>{await fs.terminate(c.store);await web.deleteApp(c.app);}));
+     await db.terminate();await admin.deleteApp(app);
+   }
+ }
+});

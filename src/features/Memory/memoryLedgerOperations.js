@@ -110,7 +110,7 @@ function validatedPayload(kind, payload) {
  */
 export async function appendOwnerEvidenceInTransaction({
   tx, database, appId, ownerId, sessionId, session, eventId, kind,
-  sourceRecordId, text, payload, supersedes
+  sourceRecordId, text, payload, supersedes, assertCurrent = () => {}
 }) {
   assert(memoryLedgerEnabled(), 'memory-ledger-disabled');
   assert(tx && typeof tx.get === 'function' && typeof tx.set === 'function' &&
@@ -129,7 +129,9 @@ export async function appendOwnerEvidenceInTransaction({
   // overlapping erasure prepare causes the SDK to retry against the new
   // state, rather than failing an otherwise valid owner action.
   const erasureRef = doc(database, root, 'memoryControl', 'erasure');
+  assertCurrent();
   const erasure = await tx.get(erasureRef);
+  assertCurrent();
   if (erasure.exists()) {
     const state = erasure.data();
     assert(state && state.schemaVersion === 1 &&
@@ -145,9 +147,11 @@ export async function appendOwnerEvidenceInTransaction({
   const topicRef = doc(database, root, 'memoryTopics', topicId);
 
   // All transaction reads precede all writes, including goal creation.
+  assertCurrent();
   const [eventSnapshot, topicSnapshot] = await Promise.all([
     tx.get(eventRef), tx.get(topicRef)
   ]);
+  assertCurrent();
   const priorTopic = topicSnapshot.exists() ? topicSnapshot.data() : null;
   const lastSequence = priorTopic ? priorTopic.lastSequence : 0;
   assert((!priorTopic || (priorTopic.ownerId === ownerId &&
@@ -183,7 +187,9 @@ export async function appendOwnerEvidenceInTransaction({
     assert(validId(supersedes) && supersedes !== eventId,
       'memory-invalid-superseded-event');
     const originalRef = doc(database, root, 'memoryEvents', supersedes);
+    assertCurrent();
     const originalSnap = await tx.get(originalRef);
+    assertCurrent();
     assert(originalSnap.exists(), 'memory-missing-correction-source');
     const original = originalSnap.data();
     assert(original.ownerId === ownerId && original.topicId === topicId &&
@@ -193,6 +199,7 @@ export async function appendOwnerEvidenceInTransaction({
     'memory-correction-source-conflict');
   }
 
+  assertCurrent();
   if (priorTopic) {
     tx.update(topicRef, {
       lastSequence: sequence, lastEventId: eventId, updatedAt: serverTimestamp()

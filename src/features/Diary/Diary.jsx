@@ -11,6 +11,8 @@ import AnimatedRegion from '../../components/common/AnimatedRegion';
 import DiaryKindSwitcher from './DiaryKindSwitcher';
 import DiaryNarrativeCard from './DiaryNarrativeCard';
 import { saveNoteRevision } from './noteVersions';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import MoodInsights from '../Moods/MoodInsights';
 import { buildDiaryTimeline, filterDiaryTimeline, groupDiaryTimeline } from './diaryTimeline';
 import { timelineCalendarLabel } from './diaryPresentation';
@@ -65,8 +67,14 @@ const Diary = ({
   const timelineRef = useRef(null);
   const handledFocusKeyRef = useRef(null);
   const noteDraftRef = useRef(null);
-  const activeUserRef = useRef(userId);
-  activeUserRef.current = userId;
+  const ownerScope = useOwnerDeletionScope();
+  const editBinding = useMemo(() => ({userId, ownerScope}), [userId, ownerScope]);
+  const activeEditBinding = useRef(editBinding);
+  activeEditBinding.current = editBinding;
+  useEffect(() => {
+    activeEditBinding.current = editBinding;
+    return () => { if (activeEditBinding.current === editBinding) activeEditBinding.current = null; };
+  }, [editBinding]);
 
   const confirmNote = useCallback(record => {
     setLocalConfirmed(previous => ({
@@ -214,23 +222,32 @@ const Diary = ({
     const content = newDiaryNote.text.trim();
     if (!content) return;
     const title = newDiaryNote.title.trim();
-    const confirmed = await noteSave.save({
+    await noteSave.save({
       title, entries: [{ text: content, createdAt: Timestamp.now() }]
+    }, async isCurrent => {
+      try {
+        await noteDraftRef.current?.clearAfterCommit();
+      } finally {
+        // The owner or scope can change while local discard is queued.
+        if (isCurrent()) {
+          setNewDiaryNote({ title: '', text: '' });
+          setShowTitle(false);
+        }
+      }
     });
-    if (confirmed) {
-      await noteDraftRef.current?.clearAfterCommit();
-      setNewDiaryNote({ title: '', text: '' });
-      setShowTitle(false);
-    }
   };
 
   const handleEditNote = async ({ noteId, entryIndex, title, text, expectedVersion, editId }) => {
     const ownerUid = userId;
-    const record = await saveNoteRevision({
-      userId: ownerUid, noteId, entryIndex, title, text, expectedVersion, editId
-    });
-    // Never carry a confirmed edit echo into the next signed-in account.
-    if (ownerUid !== activeUserRef.current) return record;
+    const assertCurrent = () => {
+      if (activeEditBinding.current !== editBinding || !ownerMutationOpen(ownerScope, ownerUid)) {
+        throw new Error('Контекст пользователя изменился. Правка не подтверждена.');
+      }
+    };
+    const record = await runOwnerMutation(ownerScope, ownerUid, () => saveNoteRevision({
+      userId: ownerUid, noteId, entryIndex, title, text, expectedVersion, editId, assertCurrent
+    }));
+    assertCurrent();
     setConfirmedEdits(current => [
       ...current.filter(edit => edit.id !== noteId),
       {
@@ -245,15 +262,15 @@ const Diary = ({
   const handleSaveMood = async event => {
     event.preventDefault();
     if (!selectedMood.type) return;
-    const confirmed = await moodSave.save({
+    await moodSave.save({
       mood: selectedMood.type, intensity: selectedMood.intensity,
       comment: moodComment.trim()
-    });
-    if (confirmed) {
+    }, isCurrent => {
+      if (!isCurrent()) return;
       setSelectedMood({ type: null, intensity: 3 });
       setMoodComment('');
       setMoodOpen(false);
-    }
+    });
   };
 
   return (

@@ -1,4 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import { AlertCircle, CheckCircle2, ChevronDown, RefreshCcw, ShieldCheck } from 'lucide-react';
 import { readRailwayTurnStatus } from '../../api/reflectRailwayService';
 
@@ -40,7 +42,7 @@ const SAFE_ERROR_EXPLANATIONS = Object.freeze({
   'already-exists': 'Для этой реплики уже есть ответ либо попытка.'
 });
 export default function ReplyRecoveryPanel({
-  sessionId, turn, disabled = false, onRetry, allowRetry = true
+  userId, sessionId, turn, disabled = false, onRetry, allowRetry = true
 }) {
   const [state, setState] = useState(null);
   const [checking, setChecking] = useState(false);
@@ -49,6 +51,20 @@ export default function ReplyRecoveryPanel({
   const [expanded, setExpanded] = useState(false);
   const [retried, setRetried] = useState(false);
   const [error, setError] = useState('');
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, sessionId, turnId:turn?.id, ownerScope}), [userId, sessionId, turn?.id, ownerScope]);
+  const active = useRef(binding);
+  active.current = binding;
+  const pending = useRef(null);
+  const current = () => active.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => { if (!current()) throw Error('account-admission-blocked'); };
+  useEffect(() => {
+    active.current = binding;
+    pending.current = null;
+    setState(null); setChecking(false); setRetrying(false); setConfirming(false);
+    setExpanded(false); setRetried(false); setError('');
+    return () => { if (active.current === binding) active.current = null; };
+  }, [binding]);
   const headline = state?.status === 'failed_before_provider' ||
     state?.status === 'failed_after_provider' ? 'Ответ Reflect не получен' :
     state?.status === 'persisted_reply' || state?.status === 'reply_exists' ?
@@ -56,37 +72,50 @@ export default function ReplyRecoveryPanel({
         'Reflect обрабатывает сообщение' : 'Проверить статус ответа';
 
   const check = async () => {
-    if (checking || retrying || disabled) return;
+    if (!current() || pending.current === binding || checking || retrying || disabled) return;
+    pending.current = binding;
     setExpanded(true);
     setChecking(true); setError(''); setConfirming(false);
     try {
       // Signed status endpoint, NO request body sent to Grok and NO charge.
-      const result = await readRailwayTurnStatus(sessionId, turn.id);
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertCurrent();
+        return readRailwayTurnStatus(sessionId, turn.id, {expectedOwner:userId, assertCurrent});
+      });
+      if (!current()) return;
       setState(result);
     } catch (failure) {
+      if (!current()) return;
       setState(null);
       setError(failure?.message === 'permission-denied'
         ? 'Доступ к Grok ограничен. Проверьте приватное разрешение аккаунта и повторите бесплатную проверку.'
         : 'Не удалось проверить статус. Нового запроса к Grok не было.');
     } finally {
-      setChecking(false);
+      if (pending.current === binding) pending.current = null;
+      if (current()) setChecking(false);
     }
   };
   const retry = async () => {
-    if (disabled || retrying || !allowRetry || !onRetry ||
+    if (!current() || pending.current === binding || disabled || checking || retrying || !allowRetry || !onRetry ||
         !confirming || !state?.canRetry) return;
+    pending.current = binding;
     setRetrying(true); setConfirming(false); setError('');
     try {
       // One explicit paid request; the original Firestore turn is NOT copied.
+      // Sessions owns the paid writer admission; do not nest its lock.
+      assertCurrent();
       await onRetry(turn);
+      if (!current()) return;
       setState(null);
       setRetried(true);
     } catch {
+      if (!current()) return;
       // The provider may have been billed. No automatic second attempt.
       setState(null);
       setError('Результат новой попытки неизвестен. Сначала снова проверьте статус бесплатно.');
     } finally {
-      setRetrying(false);
+      if (pending.current === binding) pending.current = null;
+      if (current()) setRetrying(false);
     }
   };
 

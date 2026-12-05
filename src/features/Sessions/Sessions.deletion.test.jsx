@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import Sessions from './Sessions';
 
 const mocks = vi.hoisted(() => ({
@@ -65,22 +67,86 @@ test('library card exposes a quiet delete action and keeps linked goals', async 
   expect(mocks.deleted).not.toHaveBeenCalled();
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
 });
-test('failure does not clear session or close dialog, owner can cancel', async () => {
-  mocks.deleted.mockRejectedValueOnce(new Error('PRIVATE_PERMISSION_DENIED'));
+test.each([
+  {
+    label: 'ambiguous',
+    details: {},
+    expected: 'Не удалось подтвердить результат удаления. Проверьте список сеансов. Если сеанс ещё доступен, повторите удаление вручную.'
+  },
+  {
+    label: 'rejected',
+    details: {
+      outcome: 'rejected',
+      code: 'permission-denied'
+    },
+    expected: 'Нет разрешения на удаление сеанса.'
+  },
+  {
+    label: 'not-sent',
+    details: {
+      outcome: 'not-sent'
+    },
+    expected: 'Запрос удаления не отправлен. Проверьте соединение и вход в аккаунт.'
+  }
+])('$label: preserves session and dialog without retry or private error disclosure', async ({
+  details, expected
+}) => {
+  const error = Object.assign(
+    new Error('PRIVATE_PERMISSION_DENIED'),
+    details
+  );
+
+  mocks.deleted.mockRejectedValueOnce(error);
+
   render(<Harness/>);
-  fireEvent.click(screen.getByRole('button', { name: 'Инструменты сеанса' }));
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Удалить сеанс' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Удалить навсегда' }));
-  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(
-    'Не удалось удалить сеанс.'
-  ));
+
+  fireEvent.click(screen.getByRole('button', {
+    name: 'Инструменты сеанса'
+  }));
+
+  fireEvent.click(screen.getByRole('menuitem', {
+    name: 'Удалить сеанс'
+  }));
+
+  fireEvent.click(screen.getByRole('button', {
+    name: 'Удалить навсегда'
+  }));
+
+  await waitFor(() => {
+    expect(screen.getByRole('alert').textContent.trim())
+      .toBe(expected);
+  });
+
   expect(screen.getByRole('alert').textContent)
     .not.toContain('PRIVATE_PERMISSION_DENIED');
+
+  expect(screen.getByRole('alertdialog'))
+    .toBeInTheDocument();
+
   expect(screen.getByText('Боюсь начать заниматься фрилансом.'))
     .toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'Оставить сеанс' }));
-  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+
+  expect(mocks.deleted)
+    .toHaveBeenCalledExactlyOnceWith(
+      'eric-owner',
+      'saved-eric-session'
+    );
+
+  expect(mocks.ai).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', {
+    name: 'Оставить сеанс'
+  }));
+
+  expect(screen.queryByRole('alertdialog'))
+    .not.toBeInTheDocument();
+
+  expect(screen.getByText('Боюсь начать заниматься фрилансом.'))
+    .toBeInTheDocument();
+
+  expect(mocks.deleted).toHaveBeenCalledTimes(1);
 });
+
 test('unsubmitted owner draft prevents destructive session deletion', () => {
   render(<Harness/>);
   fireEvent.change(screen.getByRole('textbox', { name: 'Сообщение для сеанса' }),
@@ -108,5 +174,30 @@ test('R9.2.4C-D: archive arriving while confirm dialog is open prevents deletion
   fireEvent.click(screen.getByRole('button', { name: 'Удалить навсегда' }));
   expect(screen.getByRole('alert')).toHaveTextContent('Сеанс перемещён в архив');
   expect(mocks.deleted).not.toHaveBeenCalled();
+  expect(mocks.ai).not.toHaveBeenCalled();
+});
+
+test('C1 confirmed session delete holds owner fence and cannot report stale success after seal', async () => {
+  const scope=createOwnerDeletionScope('eric-owner');
+  let finish,check,drain,drained=false;
+  mocks.deleted.mockImplementationOnce((_owner,_target,guard)=>{
+    check=guard;check();return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid="eric-owner">
+    <Harness/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('button',{name:'Инструменты сеанса'}));
+  fireEvent.click(screen.getByRole('menuitem',{name:'Удалить сеанс'}));
+  expect(mocks.deleted).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button',{name:'Удалить навсегда'}));
+  await waitFor(()=>expect(mocks.deleted).toHaveBeenCalledOnce());
+  expect(mocks.deleted).toHaveBeenCalledWith('eric-owner',EXISTING.id,expect.any(Function));
+  await act(async()=>{drain=scope.sealAndDrain('eric-owner').then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish(EXISTING.id);await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByRole('heading',{name:'Новый сеанс'})).not.toBeInTheDocument();
+  expect(mocks.deleted).toHaveBeenCalledOnce();
   expect(mocks.ai).not.toHaveBeenCalled();
 });

@@ -1,4 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import {
   GATE5_SESSION_ID, GATE5_SESSION_TITLE, gate5PreviewQaUiEnabled,
   gate5SafeError, runGate5PreviewAudit
@@ -25,10 +27,17 @@ export default function StagingPreviewGate5AuditPanel({
   const [results, setResults] = useState({});
   const [error, setError] = useState('');
   const generation = useRef(0);
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, grants, loaded, ownerScope}), [userId, grants, loaded, ownerScope]);
+  const activeBinding = useRef(binding);
+  activeBinding.current = binding;
+  const current = () => activeBinding.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => { if (!current()) throw Error('account-admission-blocked'); };
   const ongoing = useRef(null);
 
   useEffect(() => {
     generation.current += 1;
+    activeBinding.current = binding;
     ongoing.current?.abort();
     ongoing.current = null;
     setArmed(false);
@@ -38,10 +47,11 @@ export default function StagingPreviewGate5AuditPanel({
     setError('');
     return () => {
       generation.current += 1;
+      if (activeBinding.current === binding) activeBinding.current = null;
       ongoing.current?.abort();
       ongoing.current = null;
     };
-  }, [userId, grants, loaded]);
+  }, [binding]);
 
   if (!gate5PreviewQaUiEnabled || !userId) return null;
   // The fixture must exist in the owner's loaded session choices with exact title.
@@ -58,7 +68,7 @@ export default function StagingPreviewGate5AuditPanel({
   const expectedGrant = active.length === 1 ? active[0] : null;
 
   async function run(kind) {
-    if (!ready || results[kind] || !expectedGrant ||
+    if (!current() || ongoing.current || !ready || results[kind] || !expectedGrant ||
         (kind === 'revoke-deny' && !revokeArmed)) return;
     const marker = generation.current;
     const controller = new AbortController();
@@ -69,17 +79,20 @@ export default function StagingPreviewGate5AuditPanel({
     setBusy(kind);
     setError('');
     try {
-      const result = await runGate5PreviewAudit({
-        kind, ownerUid: userId, grantId: expectedGrant.grantId,
-        sourceId: GATE5_SESSION_ID, signal: controller.signal
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertCurrent();
+        return runGate5PreviewAudit({
+          kind, ownerUid: userId, grantId: expectedGrant.grantId,
+          sourceId: GATE5_SESSION_ID, signal: controller.signal, assertCurrent
+        });
       });
-      if (marker !== generation.current || controller.signal.aborted) return;
+      if (!current() || marker !== generation.current || controller.signal.aborted) return;
       setResults(previous => ({ ...previous, [kind]: result }));
     } catch (failure) {
-      if (marker !== generation.current || controller.signal.aborted) return;
+      if (!current() || marker !== generation.current || controller.signal.aborted) return;
       setError(gate5SafeError(failure));
     } finally {
-      if (marker === generation.current) {
+      if (current() && marker === generation.current) {
         ongoing.current = null;
         setBusy('');
         if (kind === 'revoke-deny') {

@@ -33,6 +33,10 @@ const MAX_RESPONSE_BYTES = 96 * 1024;
 const DEFAULT_TIMEOUT_MS = 20000;
 const MAX_TIMEOUT_MS = 30000;
 const JSON_CONTENT_TYPE = /^application\/json(?:\s*;|$)/i;
+// Only adapters created here can use precise dispatch tracking. Injected
+// test/alternative executors must retain conservative admission semantics.
+const transportBoundaryAdapters=new WeakSet();
+function hasTransportBoundary(adapter){return transportBoundaryAdapters.has(adapter);}
 
 function fail(code, upstreamHttpStatus) {
   const error = new PolicyError(code);
@@ -63,7 +67,30 @@ function classifyInvalidProvider(error, stage) {
   throw error;
 }
 
-async function readLimitedJson(response) {
+// Bound the caller's wait even when an injected dependency ignores abort.
+// Observe late rejection and discard late values; never infer remote settlement.
+function abortable(work,signal,onLate=()=>{}){
+ return new Promise((resolve,reject)=>{
+  let settled=false;
+  const abort=()=>{if(!settled){settled=true;signal.removeEventListener("abort",abort);reject(new PolicyError("unavailable"));}};
+  if(signal.aborted){abort();return;}
+  signal.addEventListener("abort",abort,{once:true});
+  Promise.resolve().then(()=>{
+   if(signal.aborted)throw new PolicyError("unavailable");
+   return work();
+  }).then(value=>{
+   if(settled){try{Promise.resolve(onLate(value)).catch(()=>{});}catch{}return;}
+   settled=true;signal.removeEventListener("abort",abort);resolve(value);
+  },error=>{
+   if(settled)return;
+   settled=true;signal.removeEventListener("abort",abort);reject(error);
+  });
+ });
+}
+function discardBody(response){
+ try{Promise.resolve(response?.body?.cancel?.()).catch(()=>{});}catch{}
+}
+async function readLimitedJson(response,signal) {
   const contentType = response.headers?.get?.("content-type");
   if (typeof contentType !== "string" ||
       !JSON_CONTENT_TYPE.test(contentType)) {
@@ -86,7 +113,7 @@ async function readLimitedJson(response) {
   let finished = false;
   try {
     for (;;) {
-      const chunk = await reader.read();
+      const chunk = await abortable(()=>reader.read(),signal);
       if (chunk.done) {
         finished = true;
         break;
@@ -102,7 +129,7 @@ async function readLimitedJson(response) {
     }
   } finally {
     if (!finished) {
-      try { await reader.cancel(); } catch { /* never expose transport errors */ }
+      try { Promise.resolve(reader.cancel()).catch(()=>{}); } catch { /* never expose transport errors */ }
     }
     try { reader.releaseLock(); } catch { /* already closed */ }
   }
@@ -116,19 +143,29 @@ async function readLimitedJson(response) {
 
 function createXaiProviderAdapter({
   transport, readSecret, timeoutMs = DEFAULT_TIMEOUT_MS,
-  evidenceV2Enabled = false
+  evidenceV2Enabled = false, requireOwnerActive = null, ownerPollMs = 1000
 } = {}) {
   // Fail closed. No global fetch, no env fallback, no test fixture in prod.
   if (typeof transport !== "function" ||
       typeof readSecret !== "function" ||
       !Number.isSafeInteger(timeoutMs) ||
       timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS ||
-      typeof evidenceV2Enabled !== "boolean") {
+      typeof evidenceV2Enabled !== "boolean" ||
+      (requireOwnerActive !== null && typeof requireOwnerActive !== "function") ||
+      !Number.isSafeInteger(ownerPollMs) || ownerPollMs < 10 || ownerPollMs > 5000) {
     fail("unsafe-environment");
   }
 
   async function invoke(message, interactionConfig = null, consentedContext = null,
-    turnEvidence = null) {
+    turnEvidence = null, ownerUid = undefined, onTransportStart = null) {
+    if(onTransportStart!==null&&(typeof onTransportStart!=="function"||requireOwnerActive===null))
+      fail("unsafe-environment");
+    if(requireOwnerActive !== null && (typeof ownerUid!=="string" || !/^[A-Za-z0-9_-]{1,128}$/.test(ownerUid))) fail("permission-denied");
+    if(requireOwnerActive === null && ownerUid !== undefined) fail("unsafe-environment");
+    const checkOwner=async()=>{
+      try{if(await requireOwnerActive(ownerUid)!==true)fail("permission-denied");}
+      catch(error){if(error instanceof PolicyError && error.code==="permission-denied")throw error;fail("unavailable");}
+    };
     // M3: only a server-authorized excerpt bundle may become provider input.
     // The legacy one-message path MUST NOT silently drop a supplied context:
     // that would conceal a consent/transport mismatch from the owner.
@@ -156,9 +193,15 @@ function createXaiProviderAdapter({
         )
         : buildRequest(checked.body.input[1].content, interactionConfig, consentedContext))
       : checked;
+    const controller=new AbortController();
+    const deadline=setTimeout(()=>controller.abort(),timeoutMs);
+    const signal=controller.signal;
+    let stopped=false,timer=null,denial=null;
+    try {
+    if(requireOwnerActive) await abortable(checkOwner,signal);
     let secret;
     try {
-      secret = await readSecret();
+      secret = await abortable(readSecret,signal);
     } catch {
       fail("unavailable");
     }
@@ -168,9 +211,21 @@ function createXaiProviderAdapter({
       fail("unavailable");
     }
 
+    // Recheck after asynchronous secret resolution, outside transport error mapping.
+    if(requireOwnerActive){try{await abortable(checkOwner,signal);}catch(error){secret=undefined;throw error;}}
+    // Poll only while a fenced transport is in flight. No overlapping reads.
+    // Abort is local cancellation, not proof of upstream completion.
+    const poll=async()=>{
+      if(stopped||signal.aborted)return;
+      try{await abortable(checkOwner,signal);}
+      catch(error){if(!stopped){denial=error;controller.abort();}return;}
+      if(!stopped&&!signal.aborted){timer=setTimeout(poll,ownerPollMs);timer.unref?.();}
+    };
+    if(requireOwnerActive){timer=setTimeout(poll,ownerPollMs);timer.unref?.();}
     let response;
     try {
-      response = await transport(ENDPOINT, {
+      response = await abortable(()=>{
+       const options = {
         method: "POST",
         headers: {
           Authorization: "Bearer " + secret,
@@ -181,15 +236,26 @@ function createXaiProviderAdapter({
           reasoning: { effort: "none" }
         }),
         redirect: "error",
-        signal: AbortSignal.timeout(timeoutMs)
-      });
+        signal
+       };
+       // Synchronous notification immediately before invoking the transport,
+       // after preflight and the abortable() signal check. Never infer remote
+       // settlement from cancellation or from the invocation returning an error.
+       onTransportStart?.();
+       return transport(ENDPOINT,options);
+      },signal,discardBody);
     } catch {
+      if(denial)throw denial;
       fail("unavailable");
     } finally {
       // Best-effort: reduce lifetime of the credential variable.
       secret = undefined;
     }
 
+    if(denial||signal.aborted){discardBody(response);if(denial)throw denial;fail("unavailable");}
+    if(requireOwnerActive){
+      try{await abortable(checkOwner,signal);}catch(error){try{await response?.body?.cancel?.();}catch{}throw error;}
+    }
     if (!response || !Number.isInteger(response.status) ||
         typeof response.ok !== "boolean" ||
         response.redirected !== false) {
@@ -197,14 +263,16 @@ function createXaiProviderAdapter({
     }
     if (!response.ok || response.status !== 200) {
       // Intentionally never read, return or log provider error body.
-      try { await response.body?.cancel?.(); } catch { /* ignored */ }
+      discardBody(response);
       fail("unavailable", response.status);
     }
 
     let payload;
     try {
-      payload = await readLimitedJson(response);
+      payload = await readLimitedJson(response,signal);
     } catch (error) {
+      if(denial)throw denial;
+      if(signal.aborted)fail("unavailable");
       classifyInvalidProvider(error instanceof PolicyError
         ? error : new PolicyError("invalid-provider-response"), "transport-shape");
     }
@@ -244,6 +312,11 @@ function createXaiProviderAdapter({
     // published token-rate projection is informational, never a charge.
     // A missing receipt remains null, never $0 or an estimated debit.
     const charge = readProviderCharge(payload.usage);
+    if(denial)throw denial;
+    if(signal.aborted)fail("unavailable");
+    if(requireOwnerActive) await abortable(checkOwner,signal);
+    if(denial)throw denial;
+    if(signal.aborted)fail("unavailable");
     return Object.freeze({
       model: MODEL,
       ...charge,
@@ -254,12 +327,19 @@ function createXaiProviderAdapter({
         parsed.usage.inputTokens, parsed.usage.outputTokens
       )
     });
+    } finally {
+      stopped=true;
+      clearTimeout(deadline);
+      if(timer!==null)clearTimeout(timer);
+    }
   }
 
-  return Object.freeze({ invoke });
+  const adapter=Object.freeze({invoke});
+  transportBoundaryAdapters.add(adapter);
+  return adapter;
 }
 
 module.exports = {
   createXaiProviderAdapter, MAX_RESPONSE_BYTES,
-  DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS
+  DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, hasTransportBoundary
 };

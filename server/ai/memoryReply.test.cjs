@@ -33,7 +33,7 @@ const authorizeResult = () => ({
 
 function harness({
   denyOnAuthorize = 0, failProvider = false, failReserve = false,
-  failClaim = false
+  failClaim = false, overrides = {}
 } = {}) {
   const events = [], context = authorizeResult();
   let authCount = 0;
@@ -101,7 +101,8 @@ function harness({
           interaction: { version: "reflect.interaction.v1" }
         };
       }
-    }
+    },
+    ...overrides
   });
   return { handler, events };
 }
@@ -212,4 +213,22 @@ test("M3 tiers: typed contextLevel accepted and unknown elevated scopes rejected
   assert.throws(() => validateMemoryReplyPayload({
     ...data, contextLevel: "deep", includeDiary: true
   }), error => error.code === "invalid-argument");
+});
+
+test("AD5.22a memory executor exact real adapter boundary, unknown adapter remains conservative",async()=>{
+ const {createXaiProviderAdapter}=require("./xaiProviderAdapter.cjs");
+ for(const mode of ["real-before","real-transport","injected"]){
+  let marks=0,completed=0,transportCalls=0;
+  const adapter=mode==="injected"?{invoke:async()=>{throw new PolicyError("unavailable");}}:
+   createXaiProviderAdapter({requireOwnerActive:async()=>true,
+    readSecret:()=>mode==="real-before"?"invalid-fixture":"xai-"+"A".repeat(40),
+    transport:()=>{transportCalls++;throw Error("synthetic unknown");}});
+  const h=harness({overrides:{adapter,requireOwnerActive:async()=>true,admitted:async(_uid,work)=>work({
+   markDispatched(){marks++;},markCompleted(){completed++;}
+  })}});
+  await assert.rejects(h.handler(req()),{code:"unavailable"});
+  assert.equal(marks,mode==="real-before"?0:1);
+  assert.equal(transportCalls,mode==="real-transport"?1:0);
+  assert.equal(completed,0);
+ }
 });

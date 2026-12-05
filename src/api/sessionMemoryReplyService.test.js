@@ -159,3 +159,36 @@ test('M5c v2 history response retains versioned evidence, no repeat or client so
   expect(value.interaction.evidenceSummary.completeCount).toBe(0);
   expect(fetchMock).toHaveBeenCalledOnce();
 });
+
+
+test('C1 history reply refuses wrong expected owner before tokens',async()=>{
+  const {sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+  const fetchMock=vi.fn();vi.stubGlobal('fetch',fetchMock);
+  await expect(sendSessionMemoryReply(input,{expectedOwner:'other-owner'})).rejects.toThrow('unauthenticated');
+  expect(mocks.id).not.toHaveBeenCalled();
+  expect(mocks.attestation).not.toHaveBeenCalled();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test('C1 history admission closes during token acquisition before paid dispatch',async()=>{
+  const {sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+  let open=true;
+  mocks.attestation.mockImplementationOnce(async()=>{open=false;return {token:'synthetic'};});
+  const fetchMock=vi.fn();vi.stubGlobal('fetch',fetchMock);
+  await expect(sendSessionMemoryReply(input,{expectedOwner:'synthetic-eric',assertCurrent:()=>{
+    if(!open)throw Error('account-admission-blocked');
+  }})).rejects.toThrow('account-admission-blocked');
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test('C1 history closure after dispatch remains ambiguous and never replays',async()=>{
+  const {sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+  let open=true;
+  const fetchMock=vi.fn().mockResolvedValue({status:200,json:async()=>{
+    open=false;return {text:'synthetic',model:'grok-4.3'};
+  }});vi.stubGlobal('fetch',fetchMock);
+  await expect(sendSessionMemoryReply(input,{expectedOwner:'synthetic-eric',assertCurrent:()=>{
+    if(!open)throw Error('account-admission-blocked');
+  }})).rejects.toThrow('history-result-unknown');
+  expect(fetchMock).toHaveBeenCalledOnce();
+});

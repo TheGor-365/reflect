@@ -14,7 +14,25 @@ const { modePolicy } = require("./interactionModes.cjs");
 const { createAiTurnRecovery, validateAttemptPayload } =
   require("./aiTurnRecovery.cjs");
 
-async function readOwnerSettings(db, uid) {
+async function readOwnerSettings(db, uid, {projectId, accountFenceEnabled=false}={}) {
+  // The protected path must never convert revocation or storage failure
+  // into legacy default preferences.
+  if(typeof accountFenceEnabled!=="boolean")throw new PolicyError("unsafe-environment");
+  if(accountFenceEnabled){
+    const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.cjs");
+    const fence=createAccountRevocationFence({db,projectId,locallyEnabled:true});
+    if(typeof db.runTransaction!=="function")throw new PolicyError("unsafe-environment");
+    try{
+      return await db.runTransaction(async tx=>{
+        await fence.requireActive(tx,uid);
+        const snap=await tx.get(db.doc("artifacts/reflect-8fdc8/users/"+uid+"/aiSettings/preferences"));
+        if(snap?.exists!==true&&snap?.exists!==false)throw Error("invalid-snapshot");
+        return snap.exists?(snap.data()||{}):{};
+      });
+    }catch(error){
+      throw new PolicyError(error?.message==="account-revoked"?"permission-denied":"unavailable");
+    }
+  }
   try {
     // Historical staging namespace, deliberately never reads another UID.
     const snap = await db.collection("artifacts").doc("reflect-8fdc8")
@@ -52,10 +70,43 @@ function settingsForCommittedTurn(raw, attempt) {
     interactionMode: selected
   };
 }
+// Trusted server-only callback for adapter checks. Never accepts a request-supplied DB or UID.
+function createProviderOwnerCheck({db,projectId,accountFenceEnabled=false}){
+  if(typeof accountFenceEnabled!=="boolean")fail("unsafe-environment");
+  if(!accountFenceEnabled)return null;
+  const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.cjs");
+  const fence=createAccountRevocationFence({db,projectId,locallyEnabled:true});
+  if(typeof db.runTransaction!=="function")fail("unsafe-environment");
+  return async uid=>{
+    try{await db.runTransaction(tx=>fence.requireActive(tx,uid));return true;}
+    catch(error){fail(error?.message==="account-revoked"?"permission-denied":"unavailable");}
+  };
+}
+// Keep the durable ticket until local execution settles. Ambiguous provider
+// failures retain the ticket for reconciliation; never infer remote completion.
+function createAdmittedExecution({db,projectId,accountFenceEnabled=false,clock=Date.now}){
+  if(!accountFenceEnabled)return null;
+  const {createProviderAdmission}=require("../privacy/providerAdmission.cjs");
+  const admission=createProviderAdmission({db,projectId,locallyEnabled:true,clock});
+  return async(uid,work)=>{
+    let ticket;
+    try{ticket=await admission.admit(uid);}
+    catch(error){fail(error?.message==="account-revoked"?"permission-denied":"unavailable");}
+    let dispatched=false,completed=false;
+    const lifecycle={markDispatched(){dispatched=true;},markCompleted(){completed=true;}};
+    try{return await work(lifecycle);}
+    finally{
+      if(!dispatched||completed){
+        try{if(await admission.release(ticket)!==true)fail("unavailable");}
+        catch{fail("unavailable");}
+      }
+    }
+  };
+}
 function createHostedHandler({
   db, projectId, appId, readSecret, transport, clock = Date.now,
   interactionEnabled = false, attemptRecoveryEnabled = false,
-  evidenceV2Enabled = false
+  evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null
 }) {
   if (!appId || typeof appId !== "string" ||
       !/^1:[0-9]+:web:[A-Za-z0-9]+$/.test(appId) ||
@@ -66,13 +117,17 @@ function createHostedHandler({
       (evidenceV2Enabled && (!interactionEnabled || !attemptRecoveryEnabled))) {
     fail("unsafe-environment");
   }
-  const budget = createHostedBudget(db, projectId);
+  if(provenance !== null && (!attemptRecoveryEnabled || !interactionEnabled)) fail("unsafe-environment");
+  if(accountFenceEnabled && !attemptRecoveryEnabled) fail("unsafe-environment");
+  const budget = createHostedBudget(db, projectId, {accountFenceEnabled});
   const recovery = attemptRecoveryEnabled
-    ? createAiTurnRecovery({ db, projectId, clock }) : null;
+    ? createAiTurnRecovery({ db, projectId, clock, accountFenceEnabled, provenance }) : null;
+  const requireOwnerActive=createProviderOwnerCheck({db,projectId,accountFenceEnabled});
   const adapter = createXaiProviderAdapter({
-    readSecret, transport, timeoutMs: 20000, evidenceV2Enabled
+    readSecret, transport, timeoutMs: 20000, evidenceV2Enabled, requireOwnerActive
   });
-  return async function handle(request) {
+  const admitted=createAdmittedExecution({db,projectId,accountFenceEnabled,clock});
+  async function execute(request,lifecycle) {
     if (!request?.auth?.uid ||
         request.app?.appId !== appId ||
         request.app?.alreadyConsumed === true) {
@@ -107,7 +162,7 @@ function createHostedHandler({
     }
     try {
       const settings = interactionEnabled
-        ? settingsForCommittedTurn(await readOwnerSettings(db, input.uid), attempt)
+        ? settingsForCommittedTurn(await readOwnerSettings(db, input.uid, {projectId,accountFenceEnabled}), attempt)
         : null;
       // If the private receipt cannot be marked "potentially billable",
       // fail BEFORE contacting xAI. No silent automatic provider retry.
@@ -115,7 +170,9 @@ function createHostedHandler({
       const value = await adapter.invoke(input.message, settings, null,
         evidenceV2Enabled ? {
           sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
-        } : null);
+        } : null, accountFenceEnabled ? input.uid : undefined,
+        lifecycle ? ()=>lifecycle.markDispatched() : null);
+      lifecycle?.markCompleted();
       if (recovery) {
         // Atomic server-owned answer + receipt BEFORE HTTP 200.
         await recovery.persistReply(attempt, value);
@@ -131,6 +188,7 @@ function createHostedHandler({
       } catch {
         if (!recovery) throw new PolicyError("unavailable");
       }
+      if(requireOwnerActive) await requireOwnerActive(input.uid);
       return Object.freeze({
         text: value.text,
         ...(interactionEnabled && value.interaction
@@ -159,8 +217,13 @@ function createHostedHandler({
       if (error instanceof PolicyError) throw error;
       fail("unavailable");
     }
+  }
+  return async function handle(request){
+    if(!admitted)return execute(request);
+    if(!request?.auth?.uid||request.app?.appId!==appId||request.app?.alreadyConsumed!==false)fail("unauthenticated");
+    return admitted(request.auth.uid,lifecycle=>execute(request,lifecycle));
   };
 }
 module.exports = {
-  createHostedHandler, readOwnerSettings, settingsForCommittedTurn, CONSENT_VERSION
+  createHostedHandler, readOwnerSettings, settingsForCommittedTurn, createProviderOwnerCheck, createAdmittedExecution, CONSENT_VERSION
 };

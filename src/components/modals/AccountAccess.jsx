@@ -1,5 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import OwnerDataExport from './OwnerDataExport';
+import AccountDeletionPanel, { hasDeletionDemo } from './AccountDeletionPanel';
 import { ArrowRight, KeyRound, LockKeyhole, Mail, ShieldCheck, UserRound, X } from 'lucide-react';
 import {
   accountErrorMessage, registerCurrentAnonymous, signInExisting, signOutRegistered,
@@ -14,7 +17,7 @@ import {
  */
 export default function AccountAccess({
     user, hasLocalData = false, guestProfileOnly = false, welcome = false,
-    signedOut = false, onGuest, onClose, onContinue, onAccountChanged
+    signedOut = false, onGuest, onClose, onContinue, onAccountChanged, deletionDemo, runSignedOutAuth, onOpenDeletion
 }) {
   const [mode, setMode] = useState(signedOut ? 'login' : 'register');
   const [email, setEmail] = useState('');
@@ -27,6 +30,34 @@ export default function AccountAccess({
   const [emailChangeNeedsReauth, setEmailChangeNeedsReauth] = useState(false);
   const busyRef = useRef(false);
   const linked = Boolean(user && !user.isAnonymous);
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({user, ownerScope}), [user, ownerScope]);
+  const active = useRef(binding);
+  active.current = binding;
+  useEffect(() => {
+    active.current = binding;
+    return () => { if (active.current === binding) active.current = null; };
+  }, [binding]);
+  const globalBound = signedOut && ownerScope === undefined && runSignedOutAuth !== undefined;
+  const current = () => ownerScope === undefined
+    ? (!globalBound || active.current === binding)
+    : (active.current === binding && ownerMutationOpen(ownerScope, user?.uid));
+  const assertCurrent = () => { if (!current()) throw Error('account-admission-blocked'); };
+  // Track owner-initiated operations through SDK settlement, including
+  // explicit identity transitions. A new identity is NOT admitted by the
+  // old scope; the Auth listener and lifecycle composition own that handoff.
+  // Signed-out guest creation and external action codes are separate paths.
+  const runBound = (operation, ...args) => ownerScope === undefined
+    ? globalBound
+      ? runSignedOutAuth(assertGlobal => {
+        assertCurrent(); assertGlobal();
+        return operation(...args, {assertGlobal: () => { assertCurrent(); assertGlobal(); }});
+      })
+      : operation(...args)
+    : runOwnerMutation(ownerScope, user?.uid, () => {
+      assertCurrent();
+      return operation(...args, {expectedOwner:user?.uid, assertCurrent});
+    });
 
   // The dialog scrolls internally; do not leave a second browser page
   // scrollbar visible or allow the underlying diary to move.
@@ -44,7 +75,7 @@ export default function AccountAccess({
   }, []);
 
   useEffect(() => {
-    if (busy || signedOut || (welcome && !linked)) return undefined;
+    if (busy || mode === 'delete-account' || signedOut || (welcome && !linked)) return undefined;
     const close = welcome ? onContinue : onClose;
     if (!close) return undefined;
     const onKeyDown = event => {
@@ -55,7 +86,7 @@ export default function AccountAccess({
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [busy, signedOut, welcome, linked, onContinue, onClose]);
+  }, [busy, mode, signedOut, welcome, linked, onContinue, onClose]);
 
   const changeMode = nextMode => {
     if (busyRef.current) return;
@@ -85,10 +116,13 @@ export default function AccountAccess({
       }
       let delivery = 'unknown';
       const account = mode === 'register'
-        ? await registerCurrentAnonymous(email, password, {
-          onVerificationDelivery: status => { delivery = status; }
-        })
-        : await signInExisting(email, password, { hasLocalData });
+        ? await runBound((address, secret, options) => registerCurrentAnonymous(address, secret, {
+          ...options, onVerificationDelivery: status => { delivery = status; }
+        }), email, password)
+        : await runBound((address, secret, options) => signInExisting(address, secret, {
+          hasLocalData, ...options
+        }), email, password);
+      if (!current()) return;
       onAccountChanged?.(account);
       setPassword('');
       setPasswordConfirmation('');
@@ -102,7 +136,7 @@ export default function AccountAccess({
       }
       onClose?.();
     } catch (failure) {
-      setError(accountErrorMessage(failure));
+      if (current()) setError(accountErrorMessage(failure));
       setPassword('');
       setPasswordConfirmation('');
     } finally {
@@ -119,10 +153,12 @@ export default function AccountAccess({
     setError('');
     setNotice('');
     try {
-      await requestPasswordReset(email);
+      await runBound(requestPasswordReset, email);
+      if (!current()) return;
       // Never disclose existence of an email account to other visitors.
       setNotice('Если адрес зарегистрирован, инструкция для восстановления будет отправлена. Проверьте почту, включая спам.');
     } catch (failure) {
+      if (!current()) return;
       // Explicit network/config/rate-limit failures may still be shown.
       const authCode = failure?.code;
       if (authCode === 'auth/user-not-found' || authCode === 'auth/invalid-email') {
@@ -145,13 +181,15 @@ export default function AccountAccess({
     setNotice('');
     try {
       if (emailChangeNeedsReauth) {
-        await reauthenticateAndRequestEmailChange(email, password);
+        await runBound(reauthenticateAndRequestEmailChange, email, password);
       } else {
-        await requestEmailChange(email);
+        await runBound(requestEmailChange, email);
       }
+      if (!current()) return;
       setEmailChangeNeedsReauth(false);
       setNotice('Письмо отправлено на новый email. Подтвердите адрес по ссылке, затем вернитесь в приложение. До подтверждения текущая сессия, UID и записи остаются прежними.');
     } catch (failure) {
+      if (!current()) return;
       if (failure?.code === 'auth/requires-recent-login') {
         // Firebase explicitly requests fresh credentials. Stay in this dialog,
         // without signing out, switching UID, or persisting the password.
@@ -178,10 +216,11 @@ export default function AccountAccess({
     setError('');
     setNotice('');
     try {
-      await requestEmailVerification();
+      await runBound(requestEmailVerification);
+      if (!current()) return;
       setNotice('Firebase принял запрос на подтверждение. Проверьте почту и спам, завершите действие по ссылке. Когда вернётесь в Reflect, статус проверится автоматически.');
     } catch (failure) {
-      setError(accountErrorMessage(failure));
+      if (current()) setError(accountErrorMessage(failure));
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -195,13 +234,14 @@ export default function AccountAccess({
     setError('');
     setNotice('');
     try {
-      const current = await refreshVerificationStatus();
-      onAccountChanged?.(current);
-      setNotice(current.emailVerified
+      const refreshed = await runBound(refreshVerificationStatus);
+      if (!current()) return;
+      onAccountChanged?.(refreshed);
+      setNotice(refreshed.emailVerified
         ? 'Email подтверждён.'
         : 'Подтверждение пока не обнаружено. Откройте ссылку из письма и повторите проверку.');
     } catch (failure) {
-      setError(accountErrorMessage(failure));
+      if (current()) setError(accountErrorMessage(failure));
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -229,15 +269,22 @@ export default function AccountAccess({
     setBusy(true);
     setError('');
     try {
-      await signOutRegistered();
-      onClose?.();
+      await runBound(signOutRegistered);
+      if (current()) onClose?.();
     } catch (failure) {
-      setError(accountErrorMessage(failure));
+      if (current()) setError(accountErrorMessage(failure));
     } finally {
       busyRef.current = false;
       setBusy(false);
     }
   };
+
+  // Exclusive demo panel; normal account actions are hidden while it is open.
+  if (mode === 'delete-account') return (
+    <div className="reflect-auth-overlay">
+      <AccountDeletionPanel user={user} demo={deletionDemo} onBack={() => changeMode('register')}/>
+    </div>
+  );
 
   return (
     <div className="reflect-auth-overlay">
@@ -463,6 +510,13 @@ export default function AccountAccess({
         {!welcome && !signedOut && mode !== 'recover' && user?.uid && (
           <OwnerDataExport userId={user.uid} />
         )}
+        {!welcome && !signedOut && user?.uid && mode !== 'recover' && mode !== 'change-email' &&
+          hasDeletionDemo(deletionDemo) && <button type="button" className="reflect-auth-secondary"
+            disabled={busy} onClick={() => {
+              if (busyRef.current || !current()) return;
+              if (typeof onOpenDeletion === 'function') onOpenDeletion();
+              else changeMode('delete-account');
+            }}>Удаление аккаунта (демо)</button>}
         <p className="reflect-auth-footer">Личный дневник · приватность прежде всего</p>
       </section>
     </div>

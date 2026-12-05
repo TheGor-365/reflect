@@ -226,7 +226,7 @@ export function demoRecoveryAllowed({
  * byte-equivalent documents are left untouched; any diverging document aborts
  * the whole operation. NO deletion, merge or replacement is implemented.
  */
-export async function restoreMissingOwnerDocsInDemo(inspection, { uid } = {}) {
+export async function restoreMissingOwnerDocsInDemo(inspection, { uid, assertCurrent = () => {} } = {}) {
   if (!demoRecoveryAllowed()) {
     throw new Error('Восстановление разрешено только в локальном Firebase Emulator.');
   }
@@ -242,17 +242,22 @@ export async function restoreMissingOwnerDocsInDemo(inspection, { uid } = {}) {
       inspection.bytes > MAX_RESTORE_BYTES) {
     throw new Error('Файл слишком большой для безопасного атомарного восстановления.');
   }
+  assertCurrent();
   const entries = inspection.documents.map(entry => ({
     ref: doc(db, entry.path), fields: entry.fields
   }));
   if (!entries.length) return { created: 0, alreadyPresent: 0 };
 
+  assertCurrent();
   return runTransaction(db, async transaction => {
+    assertCurrent();
     if (auth.currentUser?.uid !== uid) throw new Error('UID изменился до чтения.');
     // Firestore transactions require all reads before any write.
     const snapshots = [];
     for (const entry of entries) {
+      assertCurrent();
       snapshots.push(await transaction.get(entry.ref));
+      assertCurrent();
     }
     if (auth.currentUser?.uid !== uid) throw new Error('UID изменился при чтении.');
     const missing = [];
@@ -270,6 +275,7 @@ export async function restoreMissingOwnerDocsInDemo(inspection, { uid } = {}) {
     }
     if (auth.currentUser?.uid !== uid) throw new Error('UID изменился перед записью.');
     for (const entry of missing) {
+      assertCurrent();
       transaction.set(entry.ref, decodeValue(entry.fields, db));
     }
     return { created: missing.length, alreadyPresent };

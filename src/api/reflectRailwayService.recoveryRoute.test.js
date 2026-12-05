@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   appCheckToken: vi.fn(async () => ({ token: 'consumable-app-check-token' }))
 }));
 vi.mock('../firebase/config', () => ({
-  auth: { currentUser: { getIdToken: mocks.idToken } },
+  auth: { currentUser: { uid: 'synthetic-owner', getIdToken: mocks.idToken } },
   appCheckClient: { provider: 'isolated-staging' },
   stagingAppCheckEnabled: true,
   hostedAiEnabled: false
@@ -106,4 +106,68 @@ test('signed free attempt-status is isolated from any reply generation path', as
     sessionId: ownerTurn.sessionId, sourceTurnId: ownerTurn.sourceTurnId
   });
   expect(options.body).not.toContain(ownerTurn.message);
+});
+
+
+test('C1 paid Railway reply refuses wrong owner before tokens', async () => {
+  const {getRailwayAnalysis}=await import('./reflectRailwayService');
+  const fetchMock=vi.fn();vi.stubGlobal('fetch',fetchMock);
+  await expect(getRailwayAnalysis(ownerTurn,{expectedOwner:'other-owner'})).rejects.toThrow('unauthenticated');
+  expect(mocks.idToken).not.toHaveBeenCalled();
+  expect(mocks.appCheckToken).not.toHaveBeenCalled();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test('C1 Railway admission closes during token acquisition before paid dispatch',async()=>{
+  const {getRailwayAnalysis}=await import('./reflectRailwayService');
+  let open=true;
+  mocks.appCheckToken.mockImplementationOnce(async()=>{open=false;return {token:'synthetic'};});
+  const fetchMock=vi.fn();vi.stubGlobal('fetch',fetchMock);
+  await expect(getRailwayAnalysis(ownerTurn,{expectedOwner:'synthetic-owner',assertCurrent:()=>{
+    if(!open)throw Error('account-admission-blocked');
+  }})).rejects.toThrow('account-admission-blocked');
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test('C1 Railway admission closure after dispatch discards result without replay',async()=>{
+  const {getRailwayAnalysis}=await import('./reflectRailwayService');
+  let open=true;
+  const fetchMock=vi.fn().mockResolvedValue({status:200,json:async()=>{
+    open=false;return {text:'synthetic',model:'grok-4.3'};
+  }});vi.stubGlobal('fetch',fetchMock);
+  await expect(getRailwayAnalysis(ownerTurn,{expectedOwner:'synthetic-owner',assertCurrent:()=>{
+    if(!open)throw Error('account-admission-blocked');
+  }})).rejects.toThrow('account-admission-blocked');
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+test('C1 status rejects wrong expected owner before tokens',async()=>{
+  const {readRailwayTurnStatus}=await import('./reflectRailwayService');
+  const fetchMock=vi.fn();vi.stubGlobal('fetch',fetchMock);
+  await expect(readRailwayTurnStatus(ownerTurn.sessionId,ownerTurn.sourceTurnId,{expectedOwner:'other-owner'})).rejects.toThrow('unauthenticated');
+  expect(mocks.idToken).not.toHaveBeenCalled();
+  expect(mocks.appCheckToken).not.toHaveBeenCalled();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+test('C1 status closure during token acquisition prevents dispatch',async()=>{
+  const {readRailwayTurnStatus}=await import('./reflectRailwayService');
+  let open=true;
+  mocks.appCheckToken.mockImplementationOnce(async()=>{open=false;return {token:'synthetic'};});
+  const fetchMock=vi.fn();vi.stubGlobal('fetch',fetchMock);
+  await expect(readRailwayTurnStatus(ownerTurn.sessionId,ownerTurn.sourceTurnId,{expectedOwner:'synthetic-owner',assertCurrent:()=>{
+    if(!open)throw Error('account-admission-blocked');
+  }})).rejects.toThrow('account-admission-blocked');
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+test('C1 status closure after dispatch discards receipt without retry',async()=>{
+  const {readRailwayTurnStatus}=await import('./reflectRailwayService');
+  let open=true;
+  const fetchMock=vi.fn().mockResolvedValue({status:200,json:async()=>{
+    open=false;return {status:'not_tracked',billedPossible:true,canRetry:true,
+      sessionId:ownerTurn.sessionId,sourceTurnId:ownerTurn.sourceTurnId};
+  }});vi.stubGlobal('fetch',fetchMock);
+  await expect(readRailwayTurnStatus(ownerTurn.sessionId,ownerTurn.sourceTurnId,{expectedOwner:'synthetic-owner',assertCurrent:()=>{
+    if(!open)throw Error('account-admission-blocked');
+  }})).rejects.toThrow('account-admission-blocked');
+  expect(fetchMock).toHaveBeenCalledOnce();
 });

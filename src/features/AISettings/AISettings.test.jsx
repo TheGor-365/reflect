@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import { doc, getDoc, getDocFromServer, setDoc, serverTimestamp } from 'firebase/firestore';
 import AISettings from './AISettings';
 import { AI_SETTINGS_DEFAULTS } from './aiSettingsModel';
@@ -246,4 +248,44 @@ test('M4: chosen interaction mode persists after explicit save and reload', asyn
   expect(await screen.findByRole('combobox', { name: /Режим Reflect AI/ }))
     .toHaveTextContent('Аналитика');
   expect(setDoc).toHaveBeenCalledTimes(1);
+});
+
+
+test('C1 AI preferences hold owner fence across write and block readback after seal', async () => {
+  const owner='synthetic-owner';
+  const scope=createOwnerDeletionScope(owner);
+  let finish,drain,drained=false;
+  setDoc.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}>
+    <AISettings userId={owner}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(await screen.findByRole('checkbox',{name:/Предлагать рекомендации/}));
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить настройки'}));
+  await waitFor(()=>expect(setDoc).toHaveBeenCalledOnce());
+  await act(async()=>{drain=scope.sealAndDrain(owner).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  await act(async()=>{finish();await drain;});
+  expect(drained).toBe(true);
+  expect(getDocFromServer).toHaveBeenCalledOnce();
+  expect(screen.queryByText(/Настройки сохранены и подтверждены Firebase/)).not.toBeInTheDocument();
+});
+
+test('C1 AI preference server readback remains admitted until settled; no stale confirmation', async () => {
+  const owner='synthetic-owner';
+  const scope=createOwnerDeletionScope(owner);
+  let finish,drain,drained=false;
+  getDocFromServer.mockResolvedValueOnce({exists:()=>false})
+    .mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}>
+    <AISettings userId={owner}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(await screen.findByRole('checkbox',{name:/Предлагать рекомендации/}));
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить настройки'}));
+  await waitFor(()=>expect(getDocFromServer).toHaveBeenCalledTimes(2));
+  await act(async()=>{drain=scope.sealAndDrain(owner).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  await act(async()=>{finish({exists:()=>true,data:()=>setDoc.mock.lastCall[1]});await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByText(/Настройки сохранены и подтверждены Firebase/)).not.toBeInTheDocument();
+  expect(setDoc).toHaveBeenCalledOnce();
 });

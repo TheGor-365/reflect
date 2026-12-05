@@ -1,10 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import ReflectContentIcon, {
   MODE_CAPTIONS
 } from '../../components/common/ReflectContentIcon';
 import { ACCOUNT_MODE, MODE_OPTIONS, normalizedSessionMode } from './sessionModeModel';
 import { saveSessionMode } from './sessionModePersistence';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 
 /**
  * Immediate-selection, owner-bound mode picker.
@@ -22,15 +24,30 @@ export default function SessionModePicker({
   const [pending, setPending] = useState(false);
   const [feedback, setFeedback] = useState('');
   const rootRef = useRef(null);
-  const ownerRef = useRef({ userId, sessionId });
-  ownerRef.current = { userId, sessionId };
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, sessionId, ownerScope}), [userId, sessionId, ownerScope]);
+  const active = useRef(binding);
+  active.current = binding;
+  const pendingBinding = useRef(null);
+  useEffect(() => {
+    active.current = binding;
+    return () => { if (active.current === binding) active.current = null; };
+  }, [binding]);
+  const current = () => active.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
+  const run = (operation, args) => runOwnerMutation(ownerScope, userId, () => {
+    assertCurrent();
+    return operation(ownerScope === undefined ? args : {...args, assertCurrent});
+  });
 
   useEffect(() => {
     setDraft(safe || ACCOUNT_MODE);
     setOpen(false);
     setPending(false);
     setFeedback('');
-  }, [userId, sessionId, safe]);
+  }, [binding, safe]);
   useEffect(() => {
     if (!open) return undefined;
     const outside = event => {
@@ -48,7 +65,7 @@ export default function SessionModePicker({
   }, [open]);
 
   const choose = async next => {
-    if (disabled || pending || safe === null ||
+    if (disabled || pending || pendingBinding.current === binding || !current() || safe === null ||
         normalizedSessionMode(next) === null) return;
     setOpen(false);
     setDraft(next);
@@ -62,25 +79,24 @@ export default function SessionModePicker({
       return;
     }
     const scope = { userId, sessionId };
+    pendingBinding.current = binding;
     onDirtyChange?.(true);
     setPending(true);
     try {
-      const saved = await saveSessionMode({ ...scope, mode: next });
-      if (ownerRef.current.userId !== scope.userId ||
-          ownerRef.current.sessionId !== scope.sessionId) return;
+      const saved = await run(saveSessionMode, { ...scope, mode: next });
+      if (!current()) return;
       onSaved?.(saved);
       onDirtyChange?.(false);
       setFeedback('Режим сохранён. Следующий ответ использует этот выбор.');
     } catch {
-      if (ownerRef.current.userId === scope.userId &&
-          ownerRef.current.sessionId === scope.sessionId) {
+      if (current()) {
         setDraft(safe);
         onDirtyChange?.(false);
         setFeedback('Режим не подтверждён сервером. Выберите его повторно.');
       }
     } finally {
-      if (ownerRef.current.userId === scope.userId &&
-          ownerRef.current.sessionId === scope.sessionId) setPending(false);
+      if (pendingBinding.current === binding) pendingBinding.current = null;
+      if (current()) setPending(false);
     }
   };
 

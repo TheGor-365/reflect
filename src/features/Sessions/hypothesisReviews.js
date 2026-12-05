@@ -19,17 +19,22 @@ const idOk = value => typeof value === 'string' &&
  * Transactional map merge prevents lost updates from other tabs.
  */
 export async function saveHypothesisReview({
-  userId, sessionId, assistantMessageId, hypothesisIndex, grade, comment = ''
+  userId, sessionId, assistantMessageId, hypothesisIndex, grade, comment = '',
+  assertCurrent = () => {}
 }) {
   const data = validateHypothesisReview({ grade, comment });
   if (!db || !idOk(appId) || !idOk(userId) || !idOk(sessionId)) {
     throw new Error('Нет безопасного контекста для сохранения оценки.');
   }
+  assertCurrent();
   const key = hypothesisReviewKey(assistantMessageId, hypothesisIndex);
   const memoryEventId = memoryLedgerEnabled() ? createMemoryEventId() : null;
   const ref = doc(db, `artifacts/${appId}/users/${userId}`, 'sessions', sessionId);
+  assertCurrent();
   return runTransaction(db, async transaction => {
+    assertCurrent();
     const snapshot = await transaction.get(ref);
+    assertCurrent();
     if (!snapshot.exists()) throw new Error('Сеанс ещё не сохранён.');
     const session = snapshot.data();
     if (isArchivedRecord(session)) {
@@ -55,9 +60,10 @@ export async function saveHypothesisReview({
       return previous;
     }
     const correctionSource = previous?.memoryEventId;
+    assertCurrent();
     const recorded = memoryEventId ? await appendOwnerEvidenceInTransaction({
       tx: transaction, database: db, appId, ownerId: userId, sessionId,
-      session, eventId: memoryEventId,
+      session, eventId: memoryEventId, assertCurrent,
       kind: correctionSource ? 'owner.correction' : 'owner.hypothesis.review',
       // Long legacy message IDs can produce a key longer than the R10.0
       // 128-character source reference. The assistant turn plus payload index
@@ -75,6 +81,7 @@ export async function saveHypothesisReview({
       ...(recorded?.eventId ? { memoryEventId: recorded.eventId } : {}),
       ...(recorded?.suppressed ? { memorySuppressed: true } : {})
     };
+    assertCurrent();
     transaction.update(ref, {
       hypothesisReviews: { ...current, [key]: result }
     });

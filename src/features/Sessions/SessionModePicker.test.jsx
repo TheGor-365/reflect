@@ -1,6 +1,10 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import SessionModePicker from './SessionModePicker';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
+import { createDemoOwnerAdmission } from '../../security/accountDeletionAdmission';
+import { createAccountDeletionRecovery } from '../../security/accountDeletionRecovery.mjs';
 
 const mocks = vi.hoisted(() => ({ save: vi.fn() }));
 vi.mock('./sessionModePersistence', () => ({
@@ -82,4 +86,43 @@ test('UX R1 changing owner/session discards stale server confirmation', async ()
     name: 'Режим AI этого сеанса'
   })).toHaveAttribute('title', 'Режим AI: Как в настройках AI'));
   expect(onSaved).not.toHaveBeenCalled();
+});
+
+function admitted(uid, waiting = Promise.resolve()) {
+  const scope=createOwnerDeletionScope(uid), rows=new Map();
+  const storage={getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v)};
+  const recovery=createAccountDeletionRecovery({storage});
+  let held=false;
+  const locks={request:vi.fn(async(name,{mode,signal},cb)=>{
+    expect(mode).toBe('shared');await waiting;
+    if(signal.aborted)throw Error('queued-aborted');
+    held=true;try{return await cb({name,mode});}finally{held=false;}
+  })};
+  const admission=createDemoOwnerAdmission({enabled:true,origin:'http://127.0.0.1:18081',
+    ownerUid:uid,auth:{currentUser:{uid}},storage,locks,scope,
+    transport:{start:vi.fn(),retry:vi.fn(),checkStatus:vi.fn()},waitMs:3000});
+  return {uid,admission,locks,held:()=>held,intent:()=>recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true})};
+}
+
+test('C1 mode holds admission through save and readback settlement',async()=>{
+  const tab=admitted('eric-synthetic');let release;const onSaved=vi.fn();
+  mocks.save.mockImplementationOnce(args=>{expect(tab.held()).toBe(true);args.assertCurrent();return new Promise(r=>{release=r;});});
+  render(<OwnerDeletionBoundary scope={tab.admission.workspaceScope} ownerUid={tab.uid}>
+    <SessionModePicker userId={tab.uid} sessionId="session-1" onSaved={onSaved}/>
+  </OwnerDeletionBoundary>);
+  choose('Коучинг');
+  await waitFor(()=>expect(mocks.save).toHaveBeenCalledOnce());
+  expect(tab.held()).toBe(true);expect(onSaved).not.toHaveBeenCalled();
+  await act(async()=>release('coach'));
+  expect(tab.held()).toBe(false);expect(onSaved).toHaveBeenCalledExactlyOnceWith('coach');
+});
+test('C1 queued mode cannot write after recovery intent',async()=>{
+  let release;const tab=admitted('eric-synthetic',new Promise(r=>{release=r;}));
+  render(<OwnerDeletionBoundary scope={tab.admission.workspaceScope} ownerUid={tab.uid}>
+    <SessionModePicker userId={tab.uid} sessionId="session-1"/>
+  </OwnerDeletionBoundary>);
+  choose('Коучинг');await waitFor(()=>expect(tab.locks.request).toHaveBeenCalledOnce());
+  tab.intent();await act(async()=>release());
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(mocks.save).not.toHaveBeenCalled();
 });

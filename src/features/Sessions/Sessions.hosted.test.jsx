@@ -1,5 +1,7 @@
 import React, { useState } from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import Sessions from './Sessions';
 
 const mocks = vi.hoisted(() => ({
@@ -77,7 +79,9 @@ test('explicit send persists owner message before Grok and automatically saves t
   fireEvent.click(screen.getByRole('button', { name: 'Отправить сообщение' }));
   await waitFor(() => expect(mocks.append).toHaveBeenCalledOnce());
   expect(order).toEqual(['user-saved', 'provider', 'assistant-saved']);
-  expect(mocks.ai.mock.calls[0]).toHaveLength(2);
+  expect(mocks.ai.mock.calls[0]).toHaveLength(4);
+  expect(mocks.ai.mock.calls[0][2]).toBeNull();
+  expect(mocks.ai.mock.calls[0][3]).toEqual({expectedOwner:defaultProps.userId,assertCurrent:expect.any(Function)});
   expect(mocks.ai.mock.calls[0][0]).toBe('Только этот текст');
   expect(JSON.stringify(mocks.append.mock.calls)).not.toContain('NO_PROFILE_FOR_AI');
   expect(screen.getByText('Начните с одного шага.')).toBeInTheDocument();
@@ -122,4 +126,26 @@ test('M4.2 new session stores selected AI mode before first paid provider call',
     interactionMode: 'coach'
   });
   expect(mocks.create).toHaveBeenCalledOnce();
+});
+
+
+test('C1 paid send guard reaches transport and owner fence drains before stale completion',async()=>{
+  const owner=defaultProps.userId,scope=createOwnerDeletionScope(owner);
+  let finish,check,drain,drained=false;
+  mocks.ai.mockImplementationOnce((_message,_request,_recovery,options)=>{
+    check=options.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}><Harness/></OwnerDeletionBoundary>);
+  fireEvent.change(screen.getByRole('textbox',{name:'Сообщение для сеанса'}),{target:{value:'Синтетический вопрос'}});
+  fireEvent.click(screen.getByRole('button',{name:'Отправить сообщение'}));
+  await waitFor(()=>expect(mocks.ai).toHaveBeenCalledOnce());
+  expect(mocks.ai.mock.lastCall[3]).toEqual({expectedOwner:owner,assertCurrent:expect.any(Function)});
+  await act(async()=>{drain=scope.sealAndDrain(owner).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({response:'Синтетический ответ'});await drain;});
+  expect(drained).toBe(true);
+  expect(mocks.append).not.toHaveBeenCalled();
+  expect(screen.queryByText('Синтетический ответ')).not.toBeInTheDocument();
 });
