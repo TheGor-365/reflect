@@ -354,3 +354,50 @@ describe('C1 bound same-owner Auth SDK admission',()=>{
     expect(reload).not.toHaveBeenCalled();
   });
 });
+
+
+describe('C1 bound owner-initiated Auth transitions',()=>{
+  const options=assertCurrent=>({expectedOwner:'synthetic-legacy-uid',assertCurrent});
+  it('rejects closed admission before intentional sign-in',async()=>{
+    await expect(signInExisting('qa@example.test','synthetic-password',options(()=>{
+      throw Error('account-admission-blocked');
+    }))).rejects.toThrow('account-admission-blocked');
+    expect(signInWithEmailAndPassword).not.toHaveBeenCalled();
+  });
+  it('intentional sign-in allows new principal without clearing old marker itself',async()=>{
+    setExplicitlySignedOut();
+    const next={uid:'other-owner',isAnonymous:false};
+    signInWithEmailAndPassword.mockImplementationOnce(async()=>{auth.currentUser=next;return {user:next};});
+    await expect(signInExisting('qa@example.test','synthetic-password',options(()=>{}))).resolves.toBe(next);
+    expect(isExplicitlySignedOut()).toBe(true);
+  });
+  it('sign-in result mismatched to actual principal is not published',async()=>{
+    signInWithEmailAndPassword.mockResolvedValueOnce({user:{uid:'other-owner'}});
+    await expect(signInExisting('qa@example.test','synthetic-password',options(()=>{})))
+      .rejects.toThrow('account-admission-blocked');
+  });
+  it('closed owner prevents sign-out and reset delivery before SDK calls',async()=>{
+    auth.currentUser={uid:'synthetic-legacy-uid',isAnonymous:false};
+    const guard=options(()=>{throw Error('account-admission-blocked');});
+    await expect(signOutRegistered(guard)).rejects.toThrow('account-admission-blocked');
+    await expect(requestPasswordReset('qa@example.test',guard)).rejects.toThrow('account-admission-blocked');
+    expect(signOut).not.toHaveBeenCalled();
+    expect(sendPasswordResetEmail).not.toHaveBeenCalled();
+    expect(isExplicitlySignedOut()).toBe(false);
+  });
+  it('ambiguous sign-out failure after closure preserves explicit intent',async()=>{
+    auth.currentUser={uid:'synthetic-legacy-uid',isAnonymous:false};
+    let open=true;
+    signOut.mockImplementationOnce(async()=>{open=false;throw Error('synthetic-failure');});
+    await expect(signOutRegistered(options(()=>{if(!open)throw Error('account-admission-blocked');})))
+      .rejects.toThrow('synthetic-failure');
+    expect(isExplicitlySignedOut()).toBe(true);
+  });
+  it('reset delivery settlement after closure never reports success',async()=>{
+    let open=true;
+    sendPasswordResetEmail.mockImplementationOnce(async()=>{open=false;});
+    await expect(requestPasswordReset('qa@example.test',options(()=>{if(!open)throw Error('account-admission-blocked');})))
+      .rejects.toThrow('account-admission-blocked');
+    expect(sendPasswordResetEmail).toHaveBeenCalledOnce();
+  });
+});

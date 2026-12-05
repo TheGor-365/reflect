@@ -393,3 +393,51 @@ test('C1 admitted guest link drains and cannot publish stale account after seal'
   expect(onAccountChanged).not.toHaveBeenCalled();
   expect(onClose).not.toHaveBeenCalled();
 });
+
+
+test('C1 explicit sign-in drains and cannot publish stale transition after seal',async()=>{
+  const owner={uid:'anon',isAnonymous:true},scope=createOwnerDeletionScope(owner.uid);
+  const onAccountChanged=vi.fn(),onClose=vi.fn();
+  let finish,check,drain,drained=false;
+  signInExisting.mockImplementationOnce((_email,_password,options)=>{
+    check=options.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner.uid}>
+    <AccountAccess user={owner} onAccountChanged={onAccountChanged} onClose={onClose}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('button',{name:'Вход'}));
+  fireEvent.change(screen.getByLabelText('Email'),{target:{value:'qa@example.test'}});
+  fireEvent.change(screen.getByLabelText('Пароль'),{target:{value:'synthetic-password'}});
+  fireEvent.click(screen.getByRole('button',{name:'Войти'}));
+  await waitFor(()=>expect(signInExisting).toHaveBeenCalledOnce());
+  expect(signInExisting.mock.lastCall[2]).toEqual(expect.objectContaining({expectedOwner:'anon',assertCurrent:expect.any(Function)}));
+  await act(async()=>{drain=scope.sealAndDrain(owner.uid).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({uid:'other-owner',isAnonymous:false,emailVerified:true});await drain;});
+  expect(drained).toBe(true);
+  expect(onAccountChanged).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+test('C1 explicit sign-out drains and suppresses stale close callback',async()=>{
+  const owner={uid:'linked',isAnonymous:false,email:'qa@example.test'},scope=createOwnerDeletionScope(owner.uid);
+  const onClose=vi.fn();
+  let finish,check,drain,drained=false;
+  signOutRegistered.mockImplementationOnce(options=>{
+    check=options.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner.uid}>
+    <AccountAccess user={owner} onClose={onClose}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('button',{name:'Выйти из аккаунта'}));
+  await waitFor(()=>expect(signOutRegistered).toHaveBeenCalledOnce());
+  await act(async()=>{drain=scope.sealAndDrain(owner.uid).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish();await drain;});
+  expect(drained).toBe(true);
+  expect(onClose).not.toHaveBeenCalled();
+});

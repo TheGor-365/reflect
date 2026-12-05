@@ -101,29 +101,45 @@ export async function registerCurrentAnonymous(email, password, { onVerification
   return result.user;
 }
 
-export async function signInExisting(email, password, { hasLocalData = false } = {}) {
+export async function signInExisting(email, password, { hasLocalData = false, expectedOwner, assertCurrent } = {}) {
   validateCredentials(email, password, { creating: false });
   if (hasLocalData) {
     throw new Error('В этом гостевом аккаунте уже есть записи. Сначала привяжите к нему email: вход в другой UID может сделать эти данные недоступными.');
   }
+  const current = auth.currentUser;
+  const options = {expectedOwner, assertCurrent};
+  const bound = expectedOwner !== undefined || assertCurrent !== undefined;
+  assertBoundAuth(current, options);
   const account = (await signInWithEmailAndPassword(auth, normalizeEmail(email), password)).user;
-  clearExplicitlySignedOut();
+  if (bound) {
+    // Intentional UID transition: never use the OLD owner as proof of the
+    // new identity. Auth listener owns sign-out marker and new workspace.
+    // Keep the old admission held until the SDK promise settles.
+    if (!account?.uid || auth.currentUser !== account) throw Error('account-admission-blocked');
+  } else clearExplicitlySignedOut();
   return account;
 }
 
-export async function signOutRegistered() {
-  if (!auth.currentUser || auth.currentUser.isAnonymous) {
+export async function signOutRegistered(options) {
+  const current = auth.currentUser;
+  if (!current || current.isAnonymous) {
     throw new Error('Гостевой аккаунт нельзя отключать: его данные могут стать недоступны.');
   }
   // Mark the intent before Firebase emits its null Auth event, so the
   // listener renders a sign-in screen rather than creating a new guest.
+  assertBoundAuth(current, options);
   const wasSignedOut = isExplicitlySignedOut();
   setExplicitlySignedOut();
   try {
+    assertBoundAuth(current, options);
     await signOut(auth);
   } catch (error) {
-    // If Auth rejected sign-out, preserve the live registered session.
-    if (!wasSignedOut) clearExplicitlySignedOut();
+    // Preserve intent when the actual principal changed or admission closed.
+    // Never reopen the old workspace based on an ambiguous SDK failure.
+    if (!wasSignedOut) {
+      try { assertBoundAuth(current, options); clearExplicitlySignedOut(); }
+      catch { /* keep the marker; recovery owns reconciliation */ }
+    }
     throw error;
   }
 }
@@ -134,13 +150,17 @@ export async function signOutRegistered() {
  * Keep the same generic UI response for registered/unregistered addresses;
  * the Auth service may apply its own enumeration protection/rate limits.
  */
-export async function requestPasswordReset(email) {
+export async function requestPasswordReset(email, options) {
   const normalized = normalizeEmail(email);
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalized)) {
     throw new Error('Введите корректный email.');
   }
+  const current = auth.currentUser;
+  assertBoundAuth(current, options);
   applyAuthEmailLocale(auth);
+  assertBoundAuth(current, options);
   await sendPasswordResetEmail(auth, normalized);
+  assertBoundAuth(current, options);
 }
 
 export async function requestEmailVerification(options) {

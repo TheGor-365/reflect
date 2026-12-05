@@ -41,9 +41,10 @@ export default function AccountAccess({
   const current = () => ownerScope === undefined ||
     (active.current === binding && ownerMutationOpen(ownerScope, user?.uid));
   const assertCurrent = () => { if (!current()) throw Error('account-admission-blocked'); };
-  // Same-UID operations only. Intentional identity switches, signed-out
-  // guest creation, deletion reauth/status and external email actions are
-  // separate paths; do not acquire a nested or old-owner lock for those.
+  // Track owner-initiated operations through SDK settlement, including
+  // explicit identity transitions. A new identity is NOT admitted by the
+  // old scope; the Auth listener and lifecycle composition own that handoff.
+  // Signed-out guest creation and external action codes are separate paths.
   const runBound = (operation, ...args) => ownerScope === undefined
     ? operation(...args)
     : runOwnerMutation(ownerScope, user?.uid, () => {
@@ -111,8 +112,10 @@ export default function AccountAccess({
         ? await runBound((address, secret, options) => registerCurrentAnonymous(address, secret, {
           ...options, onVerificationDelivery: status => { delivery = status; }
         }), email, password)
-        : await signInExisting(email, password, { hasLocalData });
-      if (mode === 'register' && !current()) return;
+        : await runBound((address, secret, options) => signInExisting(address, secret, {
+          hasLocalData, ...options
+        }), email, password);
+      if (!current()) return;
       onAccountChanged?.(account);
       setPassword('');
       setPasswordConfirmation('');
@@ -126,7 +129,7 @@ export default function AccountAccess({
       }
       onClose?.();
     } catch (failure) {
-      if (mode !== 'register' || current()) setError(accountErrorMessage(failure));
+      if (current()) setError(accountErrorMessage(failure));
       setPassword('');
       setPasswordConfirmation('');
     } finally {
@@ -143,10 +146,12 @@ export default function AccountAccess({
     setError('');
     setNotice('');
     try {
-      await requestPasswordReset(email);
+      await runBound(requestPasswordReset, email);
+      if (!current()) return;
       // Never disclose existence of an email account to other visitors.
       setNotice('Если адрес зарегистрирован, инструкция для восстановления будет отправлена. Проверьте почту, включая спам.');
     } catch (failure) {
+      if (!current()) return;
       // Explicit network/config/rate-limit failures may still be shown.
       const authCode = failure?.code;
       if (authCode === 'auth/user-not-found' || authCode === 'auth/invalid-email') {
@@ -257,10 +262,10 @@ export default function AccountAccess({
     setBusy(true);
     setError('');
     try {
-      await signOutRegistered();
-      onClose?.();
+      await runBound(signOutRegistered);
+      if (current()) onClose?.();
     } catch (failure) {
-      setError(accountErrorMessage(failure));
+      if (current()) setError(accountErrorMessage(failure));
     } finally {
       busyRef.current = false;
       setBusy(false);
