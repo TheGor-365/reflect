@@ -863,7 +863,30 @@ async function runBrowserSuite() {
     });
     if (!saved.ok) throw new Error("Synthetic saved session create failed: HTTP "+saved.status);
     try {
-      await require("./visual-s5.cjs").runVisualSavedSessionMatrix(recovered,savedTitle);
+      const visual=require("./visual-s5.cjs");
+      await visual.runVisualSavedSessionMatrix(recovered,savedTitle);
+      // Reuse the V1 fixture contract from Recommendations.test.jsx.
+      // This is persisted synthetic output, NOT a provider response.
+      const array=values=>({arrayValue:{values}});
+      const map=fields=>({mapValue:{fields}});
+      const reply=turn("synthetic-a","assistant","Synthetic saved response","2026-11-10T12:01:00Z");
+      reply.mapValue.fields.interaction=map({
+        version:string("reflect.interaction.v1"),intent:string("plan"),stage:string("synthesize"),
+        clarifyingQuestion:string(""),insights:array([]),unknowns:array([]),safetyFlags:array([]),
+        recommendationCandidates:array([map({
+          title:string("Synthetic recommendation visual QA"),
+          rationale:string("Synthetic source-linked recommendation for visual acceptance only."),
+          sourceRefs:array([string("current-message")])
+        })]),goalCandidates:array([]),sourceRefs:array([string("current-message")])
+      });
+      const populated=await fetch(savedUrl+"?updateMask.fieldPaths=chatHistory&currentDocument.exists=true",{
+        method:"PATCH",headers:savedHeaders,signal:AbortSignal.timeout(15000),
+        body:JSON.stringify({fields:{chatHistory:array([
+          turn("synthetic-u","user","Synthetic saved question","2026-11-10T12:00:00Z"),reply
+        ])}})
+      });
+      if(!populated.ok)throw new Error("Synthetic recommendation fixture update failed: HTTP "+populated.status);
+      await visual.runVisualPopulatedRecommendationMatrix(recovered,savedTitle);
     } finally {
       const removed = await fetch(savedUrl,{method:"DELETE",headers:savedHeaders,signal:AbortSignal.timeout(15000)});
       if (!removed.ok) throw new Error("Synthetic saved session cleanup failed: HTTP "+removed.status);

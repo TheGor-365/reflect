@@ -388,6 +388,41 @@ async function runVisualSavedSessionMatrix(page,title){
     const map=mind.getByRole("region",{name:"Прокручиваемое смысловое пространство"});
     await map.waitFor({state:"visible"});
     await capture(mind,"mindspace-map-"+width+"-"+mode,map);
+    if(width===390){
+     const node=map.locator(".reflect-mind-node--session").filter({hasText:title});
+     await node.waitFor({state:"visible"});
+     // Use the visible pan controls, not a forced click on a clipped node.
+     // ScrollBy is smooth in the application; wait for each actual offset.
+     for(let n=0;n<24;n++){
+      const g=await node.evaluate(el=>{
+       const m=el.closest(".reflect-mindspace-viewport"),a=el.getBoundingClientRect(),b=m.getBoundingClientRect();
+       return {left:a.left-b.left,top:a.top-b.top,right:a.right-b.left,bottom:a.bottom-b.top,w:m.clientWidth,h:m.clientHeight,x:m.scrollLeft,y:m.scrollTop,maxX:m.scrollWidth-m.clientWidth,maxY:m.scrollHeight-m.clientHeight};
+      });
+      let dx=0,dy=0,name="";
+      if(g.right>g.w+2){dx=120;name="Сдвинуть карту вправо";}
+      else if(g.left<0){dx=-120;name="Сдвинуть карту влево";}
+      else if(g.bottom>g.h+2){dy=120;name="Сдвинуть карту вниз";}
+      else if(g.top<0){dy=-120;name="Сдвинуть карту вверх";}
+      else break;
+      const x=Math.max(0,Math.min(g.maxX,g.x+dx)),y=Math.max(0,Math.min(g.maxY,g.y+dy));
+      assert.ok(Math.abs(x-g.x)>1||Math.abs(y-g.y)>1,"Mindspace pan must advance");
+      await mind.getByRole("button",{name,exact:true}).click();
+      await page.waitForFunction(({x,y})=>{
+       const m=document.querySelector(".reflect-mindspace-viewport");
+       return m&&Math.abs(m.scrollLeft-x)<=2&&Math.abs(m.scrollTop-y)<=2;
+      },{x,y});
+     }
+     assert.ok(await node.evaluate(el=>{
+      const m=el.closest(".reflect-mindspace-viewport"),a=el.getBoundingClientRect(),b=m.getBoundingClientRect();
+      return a.left>=b.left-2&&a.top>=b.top-2&&a.right<=b.left+m.clientWidth+2&&a.bottom<=b.top+m.clientHeight+2;
+     }),"mobile Mindspace topic reachable");
+     await capture(mind,"mindspace-topic-reached-390-"+mode,node);
+     await node.click();
+     const inspector=mind.getByRole("complementary",{name:"Выбранный смысловой узел"});
+     await inspector.getByRole("heading",{name:title,exact:true}).waitFor({state:"visible"});
+     await inspector.getByRole("button",{name:"Закрыть сведения об узле",exact:true}).click();
+     console.log("S5_MINDSPACE_REACHABILITY_PASS 390-"+mode);
+    }
     await mind.getByRole("button",{name:"Список",exact:true}).click();
     const list=mind.getByRole("region",{name:"Список тем, целей и AI-идей"});
     await list.getByRole("button").filter({hasText:title}).waitFor({state:"visible"});
@@ -421,4 +456,59 @@ async function runVisualSavedSessionMatrix(page,title){
  console.log("S5_SAVED_SESSION_MATRIX_COMPLETE");
  console.log("S5_REMAINING_SECTION_MATRIX_COMPLETE");
 }
-module.exports={runVisualS5,runVisualStateMatrix,runVisualSavedSessionMatrix};
+// A known synthetic structured recommendation is persisted only after the
+// empty-state matrix, in the same guarded local demo record.
+async function runVisualPopulatedRecommendationMatrix(page,title){
+ const originalViewport=page.viewportSize();
+ const app=page.locator(".reflect-app");
+ const originalTheme=await app.getAttribute("data-theme");
+ const originalReduced=await page.evaluate(()=>matchMedia("(prefers-reduced-motion: reduce)").matches);
+ const dir=process.env.CI==="true"&&process.env.RUNNER_TEMP
+  ?path.join(process.env.RUNNER_TEMP,"reflect-s5-visual")
+  :fs.mkdtempSync(path.join(os.tmpdir(),"reflect-s5-recommendations-"));
+ fs.mkdirSync(dir,{recursive:true});
+ async function theme(mode){
+  if(await app.getAttribute("data-theme")!==mode)
+   await page.getByRole("button",{name:mode==="light"?"Включить светлую тему":"Включить тёмную тему"}).click();
+  await page.waitForFunction(expected=>document.querySelector(".reflect-app")?.dataset.theme===expected,mode);
+ }
+ await page.emulateMedia({reducedMotion:"reduce"});
+ try{
+  for(const width of [1440,390]){
+   await page.setViewportSize({width,height:width===390?844:900});
+   for(const mode of ["dark","light"]){
+    await theme(mode);
+    if(width===390)await page.getByRole("button",{name:"Открыть меню"}).click();
+    await page.getByRole("navigation",{name:"Основные разделы"}).getByRole("button",{name:"Рекомендации",exact:true}).click();
+    const inbox=page.locator(".reflect-recommendation-inbox");
+    const card=inbox.locator(".reflect-inbox-card").filter({hasText:"Synthetic recommendation visual QA"});
+    await card.getByRole("heading",{name:"Synthetic recommendation visual QA",exact:true}).waitFor({state:"visible"});
+    assert.equal(await inbox.locator(".reflect-inbox-card").count(),1);
+    await card.getByText("Ожидает вашего решения",{exact:true}).waitFor();
+    const disclosure=card.getByRole("button",{name:"Источник и контекст",exact:true});
+    assert.equal(await disclosure.getAttribute("aria-expanded"),"false");
+    await disclosure.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await disclosure.getAttribute("aria-expanded"),"true");
+    await card.getByText("Ваше сообщение: «Synthetic saved question»",{exact:true}).waitFor({state:"visible"});
+    await card.getByRole("button",{name:"Обсудить или принять"}).waitFor({state:"visible"});
+    await page.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
+    const bounds=await card.evaluate(el=>{const a=el.getBoundingClientRect();return {left:a.left,right:a.right,width:document.documentElement.clientWidth};});
+    assert.ok(bounds.left>=-2&&bounds.right<=bounds.width+2,"recommendation card fits viewport");
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth<=2));
+    await page.screenshot({path:path.join(dir,"recommendations-populated-"+width+"-"+mode+".png"),animations:"disabled",caret:"hide"});
+    await card.getByRole("button",{name:"Обсудить или принять"}).click();
+    const source=page.getByRole("log",{name:"История сообщений"}).locator('[data-reflect-turn-id="synthetic-a"]');
+    await source.waitFor({state:"visible"});
+    assert.ok((await source.textContent()).includes("Synthetic saved response"),"source turn preserved");
+    console.log("S5_POPULATED_RECOMMENDATION_PASS "+width+"-"+mode);
+   }
+  }
+ }finally{
+  await page.setViewportSize(originalViewport);
+  await theme(originalTheme);
+  await page.emulateMedia({reducedMotion:originalReduced?"reduce":null});
+ }
+ console.log("S5_POPULATED_RECOMMENDATION_MATRIX_COMPLETE");
+}
+module.exports={runVisualS5,runVisualStateMatrix,runVisualSavedSessionMatrix,runVisualPopulatedRecommendationMatrix};
