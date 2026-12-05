@@ -1,0 +1,136 @@
+{
+  "base": "5b1fe80f20b110753ae81c44e6cd28760b68c673",
+  "scope": "C1 AD6.5c.3 paid provider transport continuation of existing Sessions Send",
+  "status": "candidate only; not locally executed or active-source published",
+  "files": [
+    {
+      "path": "src/features/Sessions/Sessions.jsx",
+      "base": "2ea0a332e115bd4892e4fbc98121ff3fb727a428",
+      "candidate": "7fee6af33d4ce04fefe8d4394037bb6a66cefedc",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-paid-transport-2026-12-05/Sessions.jsx"
+    },
+    {
+      "path": "src/api/reflectAssistantService.js",
+      "base": "19180c6b24035a9726bbbeb7ac3e561706233bf2",
+      "candidate": "60fd4b8475df98a9ff2eae3fe5cda6e099a7fe34",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-paid-transport-2026-12-05/reflectAssistantService.js"
+    },
+    {
+      "path": "src/api/reflectRailwayService.js",
+      "base": "725d382652bc6ec6438b52b8578026481c3d486b",
+      "candidate": "216dec75858ee7ca5ce9ccb6d8277c9d6f778e34",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-paid-transport-2026-12-05/reflectRailwayService.js"
+    },
+    {
+      "path": "src/api/sessionMemoryReplyService.js",
+      "base": "fbc865dacf72a9a6da72f40e06dc924f93dde8d7",
+      "candidate": "77b39038d65bce37f2ab2539563c6f2aaeb0128d",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-paid-transport-2026-12-05/sessionMemoryReplyService.js"
+    },
+    {
+      "path": "src/api/reflectRailwayService.recoveryRoute.test.js",
+      "base": "f1039a2f8b0ce4747588e1e4a3faaa9beab26ae1",
+      "candidate": "631be2b8322fd0ecd209514f01c89450b86a7e7c",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-paid-transport-2026-12-05/reflectRailwayService.recoveryRoute.test.js"
+    },
+    {
+      "path": "src/api/sessionMemoryReplyService.test.js",
+      "base": "f8ca68d63fd490da6db6a9fb8ad792221033fdaf",
+      "candidate": "1f28ad747fc677277e8504ba1305945f11c1891f",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-paid-transport-2026-12-05/sessionMemoryReplyService.test.js"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.hosted.test.jsx",
+      "base": "3c87579267c121a5f701cebd0233cc172b0bffb9",
+      "candidate": "1b73e2776b1934457914c6cb4d2b1249ccc2bd63",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-paid-transport-2026-12-05/Sessions.hosted.test.jsx"
+    },
+    {
+      "path": "src/api/reflectAssistantService.admission.test.js",
+      "base": null,
+      "candidate": "f10e4cd80dfb90923ac8bc0709e1b55784d6e249",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-paid-transport-2026-12-05/reflectAssistantService.admission.test.js"
+    },
+    {
+      "path": "src/api/reflectRailwayService.diagnostics.test.js",
+      "base": "91d41ff2356c7a25b66c0a8e7cd6c1d8a5f3fdd9",
+      "candidate": "25bebdf3a5c7c95ede5d5756a88ac0f6aeda7c5a",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-paid-transport-2026-12-05/reflectRailwayService.diagnostics.test.js"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/security/ownerMutationAdmission.js",
+      "base": "87003b06d3cc9f446693221893c6aaf7444f6635"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.historySend.test.jsx",
+      "base": "12465393637a483cd850eabad5ac301e8fc39c26"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.recovery.test.jsx",
+      "base": "ccfa993fb4aad5cda690d499108b2fee4f3da031"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.paid.test.jsx",
+      "base": "b550b72e95e5cb1a5743af95dd1cc6565b72e91d"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.autosave.test.jsx",
+      "base": "a93c22151ab41af3b621ed407901f40a40cf13fe"
+    },
+    {
+      "path": "src/features/Sessions/sessionPersistence.js",
+      "base": "802cbe7f14fdada2009d8522dac4c7ba43600038"
+    },
+    {
+      "path": "src/features/Sessions/SessionMemoryReview.jsx",
+      "base": "be408921b345f258df55bfeb53172571c26da6e9"
+    },
+    {
+      "path": "src/api/contextConsentService.js",
+      "base": "b0da052f656132d315f390e14499f7d8163c5d01"
+    },
+    {
+      "path": "src/api/sessionMemoryPreviewService.js",
+      "base": "4335769e8f06a8df15f828f915071d5c983141ca"
+    },
+    {
+      "path": "src/api/contextLevels.js",
+      "base": "432fc84d70386ec9be5876c493a2069b7557d35a"
+    }
+  ],
+  "tests": [
+    "src/api/reflectRailwayService.recoveryRoute.test.js",
+    "src/api/sessionMemoryReplyService.test.js",
+    "src/features/Sessions/Sessions.hosted.test.jsx",
+    "src/api/reflectAssistantService.admission.test.js",
+    "src/api/reflectRailwayService.diagnostics.test.js",
+    "src/features/Sessions/Sessions.historySend.test.jsx",
+    "src/features/Sessions/Sessions.recovery.test.jsx",
+    "src/features/Sessions/Sessions.paid.test.jsx",
+    "src/features/Sessions/Sessions.autosave.test.jsx"
+  ],
+  "expectedPerSuite": [
+    7,
+    9,
+    4,
+    4,
+    10,
+    8,
+    3,
+    2,
+    8
+  ],
+  "expectedTestCount": 55,
+  "expectedNewTests": 11,
+  "notes": "Eight replacements and one new test; four runtime and five test files. Previous outer Sessions Send admission remains accepted; close specific newly identified gap during asynchronous token acquisition before signed paid transport dispatch. Pass expected owner and guard via separate local-only argument for normal/recovery/explicit history send; preserve exact payload, stable IDs, no fallback/retry, prior save and receipt ordering. Railway and history transports capture exact principal and guard before/after tokens, before dispatch and after body. Firebase callable guarded before invocation and after settlement only; cannot prove internal SDK token-to-dispatch exclusion or remote drain. Two existing Railway mock fixtures now include synthetic UID. No live provider requests, flag or CSS changes. Next distinct remaining stagingSecurityAudit, readiness/provider/precheck diagnostics, free attempt-status and local synthetic XaiDevSmoke; classify actual callsites and server effects, avoid repeated outer send implementation. Native/server/Rules/Auth gates remain open."
+}
