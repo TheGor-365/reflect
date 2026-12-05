@@ -1,0 +1,94 @@
+{
+  "base": "5a9cddc917264e1cde45103024b622ff94add971",
+  "scope": "C1 AD6.5c.3 owner scope lifecycle handoff",
+  "status": "candidate only; local validation pending",
+  "files": [
+    {
+      "path": "src/security/accountDeletionOwnerLifecycle.js",
+      "base": null,
+      "candidate": "f8a0702b12d63afda1bb35f2972f076247736fa9",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-owner-lifecycle-2026-12-05/accountDeletionOwnerLifecycle.js"
+    },
+    {
+      "path": "src/security/accountDeletionAdmission.test.js",
+      "base": "5f18259c56dd41729b442806f52c870df523d3f2",
+      "candidate": "aef98b673c8944dce49326e6dee91d2a18f2e6cc",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-owner-lifecycle-2026-12-05/accountDeletionAdmission.test.js"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/security/accountDeletionAdmission.js",
+      "base": "7d35c7da6f01d3d6a2bb5a21b5fa957fda18bd99"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.test.js",
+      "base": "2493ed9e3a294b060ddce2818a825291abab86e1"
+    },
+    {
+      "path": "src/security/accountDeletionDraftFence.js",
+      "base": "3a8ae89c592ea61d6576bfacdd4c2d2b5e907357"
+    },
+    {
+      "path": "src/security/accountDeletionRecovery.mjs",
+      "base": "ffb8600a94327a5e9edf74d9485de7c29b65fd28"
+    },
+    {
+      "path": "src/security/accountDeletionRecoveryEvents.js",
+      "base": "98458c63df40c9e98ee65bb32e46ea47f3b039ad"
+    },
+    {
+      "path": "src/api/accountDeletionTransport.mjs",
+      "base": "e8ffa86976260d9e1cbda7c189b82cc7d03e9c65"
+    },
+    {
+      "path": "src/hooks/useAuth.js",
+      "base": "e61c9967a89361607b2fbc0acdf8fd052122218f"
+    },
+    {
+      "path": "src/hooks/useAuth.test.jsx",
+      "base": "d877e39995e22d8c91ac1ac179d880c31213a08e"
+    },
+    {
+      "path": "src/hooks/useFirestore.js",
+      "base": "66f5f4aa9aed023c8df0c02e1c88f688d66fd30b"
+    },
+    {
+      "path": "src/hooks/useFirestore.test.jsx",
+      "base": "db28141e9b46af43452253bcc1a4ac4ce6214d15"
+    },
+    {
+      "path": "src/App.jsx",
+      "base": "68b56aa8899e88a56ba9cdb06283ff562ad4cc45"
+    },
+    {
+      "path": "src/App.test.jsx",
+      "base": "3971921d591c6e2cc99d301f81db1aab113c3029"
+    },
+    {
+      "path": "src/main.jsx",
+      "base": "a168009da3bc9c11a5843dc27c4c0354fd76c362"
+    }
+  ],
+  "tests": [
+    "src/security/accountDeletionAdmission.test.js",
+    "src/security/accountDeletionOwnerScope.test.js",
+    "src/hooks/useAuth.test.jsx",
+    "src/hooks/useFirestore.test.jsx",
+    "src/App.test.jsx"
+  ],
+  "expectedPerSuite": [
+    29,
+    4,
+    31,
+    4,
+    29
+  ],
+  "expectedTestCount": 97,
+  "expectedNewTests": 8,
+  "notes": "New explicit demo-only lifecycle controller and eight deterministic integration tests in admission suite. Actual Auth principal observations, synchronous retirement/detach, drain plus existing global exclusive lock barrier before fresh scope, stale/foreign event suppression, same UID object replacement, durable recovery latch, failure and disposal. No SDK identity changes, deletion transport dispatch, runtime wiring, new deletion authority or server completion claim. App and main unchanged; AD6.5c.4 composition still required. No native cross-browser exclusion claim."
+}
