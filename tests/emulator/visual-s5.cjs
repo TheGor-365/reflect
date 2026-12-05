@@ -603,6 +603,12 @@ async function runVisualAccountDialogMatrix(page){
     const panel=page.getByRole("dialog",{name:"Ваш аккаунт",exact:true});
     await panel.waitFor();
     const close=panel.getByRole("button",{name:"Закрыть",exact:true});
+    await page.waitForFunction(()=>document.activeElement?.matches('.reflect-auth-card[role="dialog"]'));
+    await close.focus();
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await panel.locator("details.reflect-owner-recovery > summary").evaluate(el=>el===document.activeElement),true,"collapsed file input excluded from focus wrap");
+    await page.keyboard.press("Tab");
+    assert.equal(await close.evaluate(el=>el===document.activeElement),true,"account forward wrap");
     await captureDialog(page,panel,dir,"account-linked-"+width+"-"+mode,close);
     const exportButton=panel.getByRole("button",{name:"Скачать мои данные (JSON)",exact:true});
     await exportButton.focus();
@@ -626,7 +632,35 @@ async function runVisualAccountDialogMatrix(page){
     await close.focus();
     await page.keyboard.press("Escape");
     await panel.waitFor({state:"hidden"});
+    await page.waitForFunction(()=>document.activeElement?.matches('.reflect-account-link, button[aria-label="Открыть меню"]'));
+    console.log("S5_ACCOUNT_FOCUS_PASS "+width+"-"+mode);
     console.log("S5_ACCOUNT_DIALOG_PASS "+width+"-"+mode);
+    if(width===390)await page.getByRole("button",{name:"Открыть меню"}).click();
+    await page.locator(".reflect-profile-button").click();
+    const profile=page.getByRole("dialog",{name:"Настройки профиля",exact:true});
+    await profile.waitFor();
+    await page.waitForFunction(()=>document.activeElement?.matches('.reflect-auth-card[role="dialog"]'));
+    const select=profile.getByRole("combobox",{name:"Пол",exact:true});
+    await select.focus();
+    await page.keyboard.press("Enter");
+    await profile.getByRole("listbox",{name:"Пол",exact:true}).waitFor();
+    await page.keyboard.press("Escape");
+    await profile.getByRole("listbox",{name:"Пол",exact:true}).waitFor({state:"hidden"});
+    assert.equal(await profile.isVisible(),true,"Escape closes select, not profile");
+    const profileClose=profile.getByRole("button",{name:"Закрыть профиль",exact:true});
+    await profileClose.focus();
+    await page.keyboard.press("Shift+Tab");
+    const save=profile.getByRole("button",{name:"Сохранить и продолжить",exact:true});
+    assert.equal(await save.evaluate(el=>el===document.activeElement),true,"profile reverse wrap");
+    await page.keyboard.press("Tab");
+    assert.equal(await profileClose.evaluate(el=>el===document.activeElement),true,"profile forward wrap");
+    await captureDialog(page,profile,dir,"profile-edit-"+width+"-"+mode,profileClose);
+    await page.keyboard.press("Escape");
+    await profile.waitFor({state:"hidden"});
+    await page.waitForFunction(()=>document.activeElement?.matches('.reflect-profile-button, button[aria-label="Открыть меню"]'));
+    if(width===390 && await page.getByRole("button",{name:"Закрыть меню"}).isVisible())
+      await page.getByRole("button",{name:"Закрыть меню"}).click();
+    console.log("S5_PROFILE_FOCUS_PASS "+width+"-"+mode);
    }
   }
  }finally{

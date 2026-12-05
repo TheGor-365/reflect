@@ -1,5 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { KeyRound } from 'lucide-react';
+import useDialogFocus from './useDialogFocus';
 import { reauthenticateDeletionOwner } from '../../hooks/accountDeletionReauth';
 
 // Only explicitly injected demo capability; App does not construct or pass it.
@@ -32,6 +33,8 @@ export default function AccountDeletionPanel({ user, demo, onBack }) {
   const email = user?.email;
   const state = ready ? demo.recovery.inspect(uid) : { status: 'attention' };
   const phase = state.status;
+  const panelRef = useDialogFocus({onEscape: ready && phase === 'idle' && !busy && onBack
+    ? () => { if (!pending.current) onBack(); } : undefined});
   const currentDraft = draft?.owner === user && draft?.uid === uid &&
     draft?.anonymous === anonymous && draft?.email === email && draft?.demo === demo ? draft : null;
   const password = currentDraft?.password || '';
@@ -84,7 +87,7 @@ export default function AccountDeletionPanel({ user, demo, onBack }) {
     }
   }
   return (
-    <section className="reflect-auth-card" role="dialog" aria-modal="true" aria-labelledby={id}>
+    <section className="reflect-auth-card" role="dialog" aria-modal="true" aria-labelledby={id} ref={panelRef} tabIndex={-1}>
       <h1 id={id}>Удаление аккаунта — демо</h1>
       <p className="reflect-auth-notice">Запрос на удаление необратим после принятия. Принятие запроса не означает завершение удаления.</p>
       {phase === 'accepted' && <p role="status">{!retained || (receipt?.owner === user && receipt?.demo === demo)

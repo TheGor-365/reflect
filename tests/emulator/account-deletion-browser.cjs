@@ -208,6 +208,14 @@ async function runDeletionBrowserSuite(browser,{protectBrowser,profile,uidInSide
     await first.getByRole("button",{name:"Удаление аккаунта (демо)"}).click();
     const panel=first.getByRole("dialog",{name:"Удаление аккаунта — демо"});
     await panel.waitFor({timeout:TIMEOUT});
+    await first.waitForFunction(()=>document.activeElement?.matches('.reflect-auth-card[role="dialog"]'));
+    await first.keyboard.press("Tab");
+    assert.equal(await panel.getByRole("checkbox").evaluate(el=>el===document.activeElement),true,"guest confirmation first keyboard stop");
+    await first.keyboard.press("Shift+Tab");
+    assert.equal(await panel.getByRole("button",{name:"Отмена",exact:true}).evaluate(el=>el===document.activeElement),true,"guest deletion reverse wrap");
+    await first.keyboard.press("Tab");
+    assert.equal(await panel.getByRole("checkbox").evaluate(el=>el===document.activeElement),true,"guest deletion forward wrap");
+    console.log("S5_DELETION_FOCUS_PASS idle");
     assert.equal(await panel.getByRole("button",{name:"Отправить запрос на удаление"}).isDisabled(),true,"guest deletion requires confirmation");
     await captureOpenDialogWidths(first,panel,"deletion-guest-idle",panel.getByRole("checkbox"));
     await panel.getByRole("checkbox").check();
@@ -242,6 +250,12 @@ async function runDeletionBrowserSuite(browser,{protectBrowser,profile,uidInSide
     await first.getByRole("button",{name:"Проверить статус запроса"}).click();
     await marker(first,"accepted",uid);
     await first.getByText("Запрос принят. Завершение удаления не подтверждено.",{exact:true}).waitFor({timeout:TIMEOUT});
+    await first.keyboard.press("Escape");
+    const acceptedPanel=first.getByRole("dialog",{name:"Удаление аккаунта — демо"});
+    assert.equal(await acceptedPanel.isVisible(),true,"accepted quarantine cannot be dismissed");
+    await first.keyboard.press("Tab");
+    assert.equal(await acceptedPanel.evaluate(el=>el===document.activeElement),true,"no-action quarantine keeps focus");
+    console.log("S5_DELETION_FOCUS_PASS accepted");
     await captureOpenDialogWidths(first,first.getByRole("dialog",{name:"Удаление аккаунта — демо"}),"deletion-guest-accepted",first.getByText("Запрос принят. Завершение удаления не подтверждено.",{exact:true}));
     await first.waitForFunction(key=>localStorage.getItem(key)===null,draftKey(uid),{timeout:TIMEOUT});
     assert.equal(await first.evaluate(key=>localStorage.getItem(key)!==null,draftKey(otherUid)),true,"foreign-owner draft retained");

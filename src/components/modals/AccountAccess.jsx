@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
 import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import OwnerDataExport from './OwnerDataExport';
+import useDialogFocus from './useDialogFocus';
 import AccountDeletionPanel, { hasDeletionDemo } from './AccountDeletionPanel';
 import { ArrowRight, KeyRound, LockKeyhole, Mail, ShieldCheck, UserRound, X } from 'lucide-react';
 import {
@@ -74,19 +75,14 @@ export default function AccountAccess({
     };
   }, []);
 
-  useEffect(() => {
-    if (busy || mode === 'delete-account' || signedOut || (welcome && !linked)) return undefined;
-    const close = welcome ? onContinue : onClose;
-    if (!close) return undefined;
-    const onKeyDown = event => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        close();
-      }
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [busy, mode, signedOut, welcome, linked, onContinue, onClose]);
+  const closeAccount = welcome ? onContinue : onClose;
+  const panelRef = useDialogFocus({
+    enabled: mode !== 'delete-account',
+    onEscape: busy || signedOut || (welcome && !linked) || !closeAccount
+      ? undefined : () => { if (!busyRef.current) closeAccount(); },
+    returnSelector: !welcome && !signedOut
+      ? '.reflect-account-link, button[aria-label="Открыть меню"]' : undefined
+  });
 
   const changeMode = nextMode => {
     if (busyRef.current) return;
@@ -288,7 +284,7 @@ export default function AccountAccess({
 
   return (
     <div className="reflect-auth-overlay">
-      <section className="reflect-auth-card" role="dialog" aria-modal="true"
+      <section className="reflect-auth-card" role="dialog" aria-modal="true" ref={panelRef} tabIndex={-1}
         aria-labelledby="reflect-auth-title" aria-describedby="reflect-auth-intro">
         {!signedOut && (!welcome || linked) && (
           <button type="button" className="reflect-auth-close" aria-label="Закрыть"
