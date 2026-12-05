@@ -327,12 +327,82 @@ async function runVisualSavedSessionMatrix(page,title){
     assert.equal(await scale.textContent(),initial);
     assert.ok(await canvas.locator(".reflect-journey-node").count()>=3);
     await capture(schema,"journey-populated-"+width+"-"+mode,canvas);
+    if(width===390){
+     // The graph intentionally clips its wide world; prove the offscreen
+     // response is reachable through the existing keyboard pan control.
+     const reply=canvas.getByRole("button").filter({hasText:"Synthetic saved response"});
+     await canvas.focus();
+     for(let n=0;n<24;n++){
+      const fits=await reply.evaluate(el=>{const a=el.getBoundingClientRect(),b=el.closest(".reflect-journey-canvas").getBoundingClientRect();return a.left>=b.left&&a.right<=b.right});
+      if(fits)break;
+      await page.keyboard.press("ArrowRight");
+     }
+     assert.ok(await reply.evaluate(el=>{const a=el.getBoundingClientRect(),b=el.closest(".reflect-journey-canvas").getBoundingClientRect();return a.left>=b.left&&a.right<=b.right}),"mobile graph response reachable by pan");
+     assert.ok(await canvas.evaluate(el=>el.scrollLeft>0),"mobile graph panned");
+     await capture(schema,"journey-panned-390-"+mode,canvas);
+     await schema.getByRole("button",{name:"Лента",exact:true}).click();
+     const feed=schema.locator("#reflect-journey-accessible-list");
+     const feedReply=feed.getByRole("button").filter({hasText:"Synthetic saved response"});
+     await feedReply.click();
+     await schema.getByRole("complementary",{name:"Источник выбранного события"}).getByRole("button",{name:"Открыть источник"}).waitFor({state:"visible"});
+     await schema.getByRole("button",{name:"Скрыть ленту",exact:true}).click();
+    }
     await schema.getByRole("button",{name:"Хронология",exact:true}).click();
     const table=schema.getByRole("table");
     await table.getByText("Synthetic saved question", {exact:true}).waitFor();
     await table.getByText("Synthetic saved response", {exact:true}).waitFor();
     assert.equal(await table.getByRole("row").count(),3);
     await capture(schema,"chronology-populated-"+width+"-"+mode,table.getByRole("row").first());
+    if(width===390){
+     const scroll=schema.getByRole("region",{name:"Прокручиваемая хронология сеанса"});
+     await scroll.focus();
+     assert.equal(await scroll.evaluate(el=>document.activeElement===el),true);
+     assert.ok(await scroll.evaluate(el=>el.scrollWidth>el.clientWidth),"mobile chronology has an internal scroll surface");
+     // Exercise the native scroll container without scrolling the whole page.
+     await scroll.evaluate(el=>{el.scrollLeft=el.scrollWidth});
+     const content=table.getByText("Synthetic saved response",{exact:true});
+     assert.ok(await content.evaluate(el=>{const a=el.getBoundingClientRect(),b=el.closest(".reflect-session-event-scroll").getBoundingClientRect();return a.left>=b.left-2&&a.right<=b.right+2}),"mobile chronology response reachable");
+     await capture(schema,"chronology-scrolled-390-"+mode);
+    }
+    // Remaining sections, using the same saved synthetic session and goal.
+    // Read-only interactions: no consent changes, preference saves or AI calls.
+    async function navigate(name){
+     if(width===390)await page.getByRole("button",{name:"Открыть меню"}).click();
+     await page.getByRole("navigation",{name:"Основные разделы"}).getByRole("button",{name,exact:true}).click();
+    }
+    await navigate("Рекомендации");
+    const inbox=page.locator(".reflect-recommendation-inbox");
+    await inbox.getByRole("heading",{name:"Пока нет рекомендаций",exact:true}).waitFor();
+    await inbox.getByRole("button",{name:"Архив рекомендаций",exact:true}).click();
+    await inbox.getByRole("heading",{name:"Архив рекомендаций пуст",exact:true}).waitFor();
+    await inbox.getByRole("button",{name:"Текущие рекомендации",exact:true}).click();
+    const info=inbox.getByRole("button",{name:"О рекомендациях и порядке отображения",exact:true});
+    await info.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await info.getAttribute("aria-expanded"),"true");
+    await capture(inbox,"recommendations-empty-"+width+"-"+mode);
+    await page.keyboard.press("Enter");
+    assert.equal(await info.getAttribute("aria-expanded"),"false");
+    await navigate("Mindspace");
+    const mind=page.locator(".reflect-mindspace");
+    const map=mind.getByRole("region",{name:"Прокручиваемое смысловое пространство"});
+    await map.waitFor({state:"visible"});
+    await capture(mind,"mindspace-map-"+width+"-"+mode,map);
+    await mind.getByRole("button",{name:"Список",exact:true}).click();
+    const list=mind.getByRole("region",{name:"Список тем, целей и AI-идей"});
+    await list.getByRole("button").filter({hasText:title}).waitFor({state:"visible"});
+    await capture(mind,"mindspace-list-"+width+"-"+mode,list);
+    await navigate("Настройки AI");
+    const settings=page.locator(".reflect-ai-settings");
+    await settings.getByRole("heading",{name:"Формат диалога",exact:true}).waitFor();
+    const help=settings.getByRole("button",{name:"Как работают настройки и разрешения",exact:true});
+    await help.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await help.getAttribute("aria-expanded"),"true");
+    await capture(settings,"ai-settings-"+width+"-"+mode);
+    await page.keyboard.press("Enter");
+    assert.equal(await help.getAttribute("aria-expanded"),"false");
+    console.log("S5_REMAINING_SECTION_PASS "+width+"-"+mode);
    }
   }
  }finally{
@@ -341,5 +411,6 @@ async function runVisualSavedSessionMatrix(page,title){
   await page.emulateMedia({reducedMotion:null});
  }
  console.log("S5_SAVED_SESSION_MATRIX_COMPLETE");
+ console.log("S5_REMAINING_SECTION_MATRIX_COMPLETE");
 }
 module.exports={runVisualS5,runVisualStateMatrix,runVisualSavedSessionMatrix};
