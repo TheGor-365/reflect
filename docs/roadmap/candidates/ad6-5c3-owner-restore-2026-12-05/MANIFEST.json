@@ -1,0 +1,72 @@
+{
+  "base": "dc70b15542cf9ad41116d60571fc6e25eb04f05c",
+  "scope": "C1 AD6.5c.3 Owner Data Restore (demo-only)",
+  "status": "candidate only; not locally executed or active-source published",
+  "files": [
+    {
+      "path": "src/components/modals/OwnerDataRecovery.jsx",
+      "base": "726dcfcb173074b4b7b9ea0fd7eab48d1fabdfec",
+      "candidate": "65e59f244770ca164f44fabd1355559708909615",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-owner-restore-2026-12-05/OwnerDataRecovery.jsx"
+    },
+    {
+      "path": "src/security/ownerDataRecovery.js",
+      "base": "edbd06498612779b73aff6d319df043580e696d4",
+      "candidate": "0341d78c1523ac4ab77d4f2fb170f43a21429d83",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-owner-restore-2026-12-05/ownerDataRecovery.js"
+    },
+    {
+      "path": "src/components/modals/OwnerDataRecovery.test.jsx",
+      "base": "68319e92ac923d507dd4970cb28bc9cfea043240",
+      "candidate": "0988b480f6117dfd72bfb193ed496dc8dd441496",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-owner-restore-2026-12-05/OwnerDataRecovery.test.jsx"
+    },
+    {
+      "path": "src/security/ownerDataRecovery.test.js",
+      "base": "f10ce1918b2c0f8e35153fed0db587cd77db9ea6",
+      "candidate": "81040f0e7e05e52dc9b3ca3fec5ab602dbb5a101",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-owner-restore-2026-12-05/ownerDataRecovery.test.js"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/security/ownerMutationAdmission.js",
+      "base": "87003b06d3cc9f446693221893c6aaf7444f6635"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/security/schemaAudit.js",
+      "base": "ccfc18977fffb22d3fba390c9f50b6ffb6107271"
+    },
+    {
+      "path": "src/security/ownerDataExport.js",
+      "base": "52024d39f0095ce5716de4c564716a97e9a84ef5"
+    },
+    {
+      "path": "src/components/modals/AccountAccess.jsx",
+      "base": "0ce66b07adaf2eb58a286ecc5180d6ffe2d25db5"
+    },
+    {
+      "path": "src/App.jsx",
+      "base": "7aebf6b962c0d05aea5a2918668e453bb352d6e9"
+    }
+  ],
+  "tests": [
+    "src/components/modals/OwnerDataRecovery.test.jsx",
+    "src/security/ownerDataRecovery.test.js"
+  ],
+  "expectedPerSuite": [
+    7,
+    17
+  ],
+  "expectedTestCount": 24,
+  "expectedNewTests": 4,
+  "notes": "Two runtime, two test files. One outer owner admission for explicitly confirmed restore, synchronous checks before allocating document refs, before/after each read, each retry and staged create; suppress stale UI and file inspection completion. Preserve localhost/emulator/project/UID gating, checkbox/typed/browser confirmation, create-only atomic conflict handling, v2 memory restore prohibited and production disabled. No actual data restore, remote drain claim, UI/CSS or flag change. Next Context Consent / HTTP writers. Memory Checkpoint direct advance caller absent in owner grep checked scope; preserve unchanged."
+}
