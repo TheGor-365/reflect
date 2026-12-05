@@ -6,13 +6,13 @@
     {
       "path": "src/security/accountDeletionOwnerLifecycle.js",
       "base": null,
-      "candidate": "f8a0702b12d63afda1bb35f2972f076247736fa9",
+      "candidate": "76eb9c90c930e829dbe00560b305c2e6be0faf46",
       "artifact": "docs/roadmap/candidates/ad6-5c3-owner-lifecycle-2026-12-05/accountDeletionOwnerLifecycle.js"
     },
     {
       "path": "src/security/accountDeletionAdmission.test.js",
       "base": "5f18259c56dd41729b442806f52c870df523d3f2",
-      "candidate": "aef98b673c8944dce49326e6dee91d2a18f2e6cc",
+      "candidate": "643d8b6309c082f560ba70eafc092f29491eaa93",
       "artifact": "docs/roadmap/candidates/ad6-5c3-owner-lifecycle-2026-12-05/accountDeletionAdmission.test.js"
     }
   ],
@@ -90,5 +90,5 @@
   ],
   "expectedTestCount": 97,
   "expectedNewTests": 8,
-  "notes": "New explicit demo-only lifecycle controller and eight deterministic integration tests in admission suite. Actual Auth principal observations, synchronous retirement/detach, drain plus existing global exclusive lock barrier before fresh scope, stale/foreign event suppression, same UID object replacement, durable recovery latch, failure and disposal. No SDK identity changes, deletion transport dispatch, runtime wiring, new deletion authority or server completion claim. App and main unchanged; AD6.5c.4 composition still required. No native cross-browser exclusion claim."
+  "notes": "New explicit demo-only lifecycle controller and eight deterministic integration tests in admission suite. Actual Auth principal observations, synchronous retirement/detach, drain plus existing global exclusive lock barrier before fresh scope, stale/foreign event suppression, same UID object replacement, durable recovery latch, failure and disposal. No SDK identity changes, deletion transport dispatch, runtime wiring, new deletion authority or server completion claim. App and main unchanged; AD6.5c.4 composition still required. No native cross-browser exclusion claim. Supersedes untested 7528ab0c: expose lifecycle-bound global admission facade, deny new work and late publication after disposal while admitted SDK promises retain underlying lock until settlement. Dispose reports only retired owner scope drain, not all global work or remote drain. Same test totals."
 }

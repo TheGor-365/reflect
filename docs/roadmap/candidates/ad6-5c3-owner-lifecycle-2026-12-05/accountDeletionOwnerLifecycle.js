@@ -17,11 +17,30 @@ export function createDemoOwnerLifecycle({
       ['start','retry','checkStatus'].some(key => typeof transport?.[key] !== 'function'))
     throw blocked();
   const recovery = createAccountDeletionRecovery({storage});
-  const authAdmission = createDemoRecoveryAuthAdmission({enabled,origin,recovery,locks,waitMs});
+  const globalGate = createDemoRecoveryAuthAdmission({enabled,origin,recovery,locks,waitMs});
   const subscribers = new Set();
   let snapshot = Object.freeze({status:'pending'});
   let current, target, pending, generation = 0, closed = false, disposed = false;
   let retirement = Promise.resolve(true);
+  // The exposed global gate belongs to this lifecycle, not to a retired
+  // workspace. Disposal/quarantine denies new work and suppresses settlement
+  // publication, while the underlying lock remains held until actual settlement.
+  const authAdmission = Object.freeze({
+    recheck: () => !disposed && !closed && globalGate.recheck(),
+    async run(operation) {
+      if (typeof operation !== 'function' || !authAdmission.recheck()) throw blocked();
+      return globalGate.run(async check => {
+        const assertCurrent = () => {
+          if (disposed || closed) throw blocked();
+          check();
+        };
+        assertCurrent();
+        const result = await operation(assertCurrent);
+        assertCurrent();
+        return result;
+      });
+    }
+  });
   const publish = (status, scope) => {
     if (snapshot.status === status && snapshot.scope === scope) return;
     snapshot = Object.freeze({status,...(scope ? {scope} : {})});

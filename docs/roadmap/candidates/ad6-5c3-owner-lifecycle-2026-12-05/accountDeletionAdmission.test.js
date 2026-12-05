@@ -437,8 +437,14 @@ test('C1 disposed lifecycle never publishes a pending scope',async()=>{
   const authWork=l.authAdmission.run(()=>{entered.resolve();return active.promise;});
   await entered.promise;
   const pending=l.observe(f.auth.currentUser);
+  const rejected=expect(authWork).rejects.toThrow('account-admission-blocked');
   await l.dispose();
-  active.resolve();await authWork;await pending;
+  const sdk=vi.fn();
+  await expect(l.authAdmission.run(sdk)).rejects.toThrow('account-admission-blocked');
+  expect(sdk).not.toHaveBeenCalled();
+  expect(f.locks.active().exclusive).toBe(true);
+  active.resolve();await rejected;await pending;
+  expect(f.locks.active().exclusive).toBe(false);
   expect(l.getSnapshot()).toEqual({status:'attention'});
   expect((await l.observe(f.auth.currentUser)).status).toBe('attention');
   expect(f.fetchImpl).not.toHaveBeenCalled();
