@@ -64,13 +64,15 @@ async function runVisualS5(page){
     return {width:document.documentElement.clientWidth,overflow:document.documentElement.scrollWidth-document.documentElement.clientWidth,
      bg:css.getPropertyValue("--reflect-bg").trim().toLowerCase(),ink:css.getPropertyValue("--reflect-ink").trim().toLowerCase(),
      dock:visible(dock),sidebar:visible(document.querySelector(".reflect-sidebar")),main:visible(main),
-     reduced:matchMedia("(prefers-reduced-motion: reduce)").matches,rootTransitionSeconds:css.transitionDuration.split(",").map(v=>parseFloat(v)),buttons,emptyReadable};
+     reduced:matchMedia("(prefers-reduced-motion: reduce)").matches,
+     rootTransition:css.transitionProperty,titleTransition:getComputedStyle(document.querySelector(".reflect-topbar-title")).transitionProperty,buttons,emptyReadable};
    });
    const label=width+"-"+mode;
    assert.ok(metrics.overflow<=2,label+": horizontal page overflow");
    assert.equal(metrics.main,true,label+": main visible");
    assert.equal(metrics.reduced,true,label+": reduced motion preference");
-   assert.ok(metrics.rootTransitionSeconds.every(seconds=>Number.isFinite(seconds)&&seconds<=0.001),label+": root honors reduced motion");
+   assert.equal(metrics.rootTransition,"none",label+": root transitions disabled under reduced motion");
+   assert.equal(metrics.titleTransition,"none",label+": title transitions disabled under reduced motion");
    assert.equal(metrics.bg,mode==="dark"?"#0a1020":"#f4f7fc",label+": background token");
    assert.equal(metrics.ink,mode==="dark"?"#ebf3ff":"#18253a",label+": text token");
    assert.equal(metrics.dock,mobile,label+": dock breakpoint");
