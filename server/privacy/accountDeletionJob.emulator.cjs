@@ -448,3 +448,131 @@ test("AD6.2b real demo Auth quarantine recovery and post-Auth denial",{timeout:9
   }finally{await db.terminate();await deleteApp(actual);}
  }
 });
+
+
+// AD6.3a feasibility, not an application auth implementation. Real demo
+// Auth, session cookie and Firestore Admin only. No live credentials, no
+// public route, no actual user migration, no claim about deployed provider.
+test("AD6.3a server-exclusive identity credential boundary feasibility", {timeout:90000},async()=>{
+ assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,"127.0.0.1:19399");
+ assert.equal(process.env.GCLOUD_PROJECT,"demo-reflect-r139");
+ const actual=initializeApp({projectId:"demo-reflect-r139"},"ad63-authority-"+randomUUID());
+ const db=getFirestore(actual),auth=require("firebase-admin/auth").getAuth(actual);
+ const {randomBytes,scryptSync,timingSafeEqual}=require("node:crypto");
+ const users=[],refs=[];
+ const newSecret=()=>randomBytes(32).toString("base64url");
+ const email=()=>randomUUID()+"@example.invalid";
+ async function authRest(action,body){
+  assert.ok(["signInWithPassword","update","lookup"].includes(action));
+  const response=await fetch("http://127.0.0.1:19399/identitytoolkit.googleapis.com/v1/accounts:"+action+"?key=synthetic-only",{
+   method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),
+   headers:{"content-type":"application/json"},body:JSON.stringify(body)});
+  const data=await response.json();
+  return {ok:response.ok,data};
+ }
+ async function readAs(token,path){
+  const response=await fetch("http://127.0.0.1:19381/v1/projects/demo-reflect-r139/databases/(default)/documents/"+path,{
+   redirect:"error",signal:AbortSignal.timeout(10000),
+   headers:{authorization:"Bearer "+token}});
+  await response.arrayBuffer();
+  return response.status;
+ }
+ async function addOwner(properties={}){
+  const uid="fixture-"+randomUUID();
+  await auth.createUser({uid,...properties});users.push(uid);
+  const ref=db.doc("artifacts/reflect-8fdc8/users/"+uid+"/diaryNotes/authority-baseline");
+  refs.push(ref);await ref.set({value:"synthetic-owner-baseline"});
+  return {uid,ref};
+ }
+ async function passwordLogin(address,password){
+  const result=await authRest("signInWithPassword",{email:address,password,returnSecureToken:true});
+  assert.equal(result.ok,true,"synthetic provider login must succeed");
+  assert.equal(typeof result.data.idToken,"string");
+  return result.data.idToken;
+ }
+ async function cookieFor(token,uid){
+  const cookie=await auth.createSessionCookie(token,{expiresIn:300000});
+  const claims=await auth.verifySessionCookie(cookie,true);
+  assert.equal(claims.uid===uid,true,"server session verified for original UID");
+  return cookie;
+ }
+ try{
+  assert.equal(db.projectId,"demo-reflect-r139");
+  // Negative control: moving the login and session cookie to the server
+  // does not stop a client that still knows a valid provider password.
+  const oldEmail=email(),oldPassword=newSecret();
+  const legacy=await addOwner({email:oldEmail,password:oldPassword});
+  const serverToken=await passwordLogin(oldEmail,oldPassword);
+  await cookieFor(serverToken,legacy.uid);
+  const direct=await passwordLogin(oldEmail,oldPassword);
+  assert.equal((await auth.verifyIdToken(direct,true)).uid===legacy.uid,true,
+   "public password still grants direct Firebase identity token");
+  assert.equal(await readAs(direct,legacy.ref.path),200,"positive control direct Firestore access");
+  console.log("AD6_3A_COOKIE_ONLY_PUBLIC_PASSWORD_BYPASS_CONFIRMED");
+
+  // New, never-exposed identity fixture. Start with server-created
+  // providerless UID and existing data, then server-owned credential
+  // enrollment preserves the UID. The user-facing password/address
+  // are deliberately not Firebase provider credentials. This is NOT
+  // a migration of a previously issued browser Auth token.
+  const owner=await addOwner(),foreign=await addOwner();
+  const before=await auth.getUser(owner.uid);
+  assert.equal(before.providerData.length,0);
+  const appEmail=email(),appPassword=newSecret(),privateEmail=email(),privatePassword=newSecret();
+  const salt=randomBytes(16),digest=scryptSync(appPassword,salt,32);
+  await auth.updateUser(owner.uid,{email:privateEmail,password:privatePassword});
+  const upgraded=await auth.getUser(owner.uid);
+  assert.equal(upgraded.uid===owner.uid,true,"server enrollment preserves UID");
+  assert.equal(upgraded.providerData.some(p=>p.providerId==="password"),true);
+  assert.deepEqual((await owner.ref.get()).data(),{value:"synthetic-owner-baseline"});
+
+  // Fixture server verifies a distinct synthetic app credential and
+  // stores the real Firebase session server-side behind an opaque key.
+  // In-memory session map here is deliberate; durability/CSRF/rate limits,
+  // recovery, verification and credential rotation are separate gates.
+  const sessions=new Map();
+  async function login(address,password){
+   if(address!==appEmail||!timingSafeEqual(scryptSync(password,salt,32),digest))return null;
+   const token=await passwordLogin(privateEmail,privatePassword);
+   const cookie=await cookieFor(token,owner.uid),opaque=newSecret();
+   sessions.set(opaque,cookie);
+   return {session:opaque};
+  }
+  async function readNote(session){
+   const cookie=sessions.get(session);
+   if(!cookie)return null;
+   const claims=await auth.verifySessionCookie(cookie,true);
+   const path="artifacts/reflect-8fdc8/users/"+claims.uid+"/diaryNotes/authority-baseline";
+   return (await db.doc(path).get()).data();
+  }
+  assert.equal(await login(appEmail,newSecret()),null);
+  const client=await login(appEmail,appPassword);
+  assert.deepEqual(Object.keys(client),["session"]);
+  assert.equal(typeof client.session,"string");
+  assert.deepEqual(await readNote(client.session),{value:"synthetic-owner-baseline"});
+  assert.equal(await readNote(newSecret()),null);
+  // Actual provider and Firestore endpoints, not synthetic HTTP results.
+  // Even knowledge of the provider email is insufficient with the app password.
+  for(const address of [appEmail,privateEmail]){
+   const result=await authRest("signInWithPassword",{email:address,password:appPassword,returnSecureToken:true});
+   assert.equal(result.ok,false,"app credential cannot mint owner provider token");
+   assert.equal(Boolean(result.data.idToken),false);
+  }
+  const denied=await authRest("update",{idToken:client.session,displayName:"unexpected-fixture-change",returnSecureToken:true});
+  assert.equal(denied.ok,false,"opaque application session cannot mutate Firebase identity");
+  assert.ok([401,403].includes(await readAs(client.session,owner.ref.path)),"opaque session is not direct Firestore authority");
+  assert.equal((await auth.getUser(owner.uid)).displayName===upgraded.displayName,true);
+  assert.deepEqual((await foreign.ref.get()).data(),{value:"synthetic-owner-baseline"});
+  sessions.delete(client.session);
+  assert.equal(await readNote(client.session),null,"application session removal blocks server read");
+  console.log("AD6_3A_FRESH_SERVER_HELD_CREDENTIAL_BOUNDARY_PASS");
+  // No assertion about legacy token expiry, provider reset channels,
+  // externally issued tokens, distributed operation fencing or production.
+  console.log("AD6_3A_FEASIBILITY_FIRST_BOUNDARY_COMPLETE");
+ }finally{
+  try{
+   const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();
+   for(const uid of users)await auth.deleteUser(uid);
+  }finally{await db.terminate();await deleteApp(actual);}
+ }
+});
