@@ -3,6 +3,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import { getIdToken, onAuthStateChanged, reload, signInAnonymously } from 'firebase/auth';
 import { auth } from '../firebase/config';
 import { useAuth } from './useAuth';
+import { createDemoOwnerLifecycle } from '../security/accountDeletionOwnerLifecycle';
 import { clearExplicitlySignedOut, setExplicitlySignedOut } from './accountSession';
 import { ACCOUNT_DELETION_RECOVERY_KEY, createAccountDeletionRecovery } from '../security/accountDeletionRecovery.mjs';
 
@@ -415,4 +416,47 @@ test('C1 unrelated storage event cannot forge durable quarantine',()=>{
   act(()=>window.dispatchEvent(new StorageEvent('storage',{key:ACCOUNT_DELETION_RECOVERY_KEY,newValue:'accepted'})));
   expect(screen.getByTestId('blocked')).toHaveTextContent('no');
   expect(screen.getByTestId('recovery-uid')).toHaveTextContent(owner);
+});
+
+// Actual hook + actual lifecycle/admission, synthetic SDK and serial lock model.
+test('C1 fresh guest boot shares exclusive admission with actual lifecycle null observation',async()=>{
+  const f=recoveryFixture();
+  let tail=Promise.resolve();
+  const locks={request(name,{mode,signal},callback){
+    const operation=tail.then(()=>{
+      if(signal.aborted)throw Error('synthetic-queued-aborted');
+      return callback({name,mode});
+    });
+    tail=operation.catch(()=>{});
+    return operation;
+  }};
+  const transport={start:vi.fn(),retry:vi.fn(),checkStatus:vi.fn()};
+  const lifecycle=createDemoOwnerLifecycle({enabled:true,origin:'http://127.0.0.1:3100',
+    auth,storage:f.storage,locks,transport,windowTarget:window,documentTarget:document});
+  const guest={uid:'fresh-guest-integrated',isAnonymous:true};
+  let observedGuest;
+  signInAnonymously.mockImplementationOnce(async()=>{
+    auth.currentUser=guest;
+    onChange(guest);
+    observedGuest=lifecycle.observe(guest);
+    return {user:guest};
+  });
+  const capture={};
+  const view=render(<React.StrictMode><RecoveryHarness recovery={lifecycle.recovery}
+    capture={capture} admission={lifecycle.authAdmission}/></React.StrictMode>);
+  try{
+    await act(async()=>{
+      onChange(null);
+      await lifecycle.observe(null);
+      if(observedGuest)await observedGuest;
+    });
+    await waitFor(()=>{
+      expect(screen.getByTestId('recovery-uid')).toHaveTextContent(guest.uid);
+      expect(lifecycle.getSnapshot().status).toBe('ready');
+    });
+    expect(lifecycle.getSnapshot().scope.isOpen(guest.uid)).toBe(true);
+    expect(signInAnonymously).toHaveBeenCalledOnce();
+    expect(screen.getByTestId('blocked')).toHaveTextContent('no');
+    expect(transport.start).not.toHaveBeenCalled();
+  }finally{view.unmount();await lifecycle.dispose();}
 });

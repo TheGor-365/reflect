@@ -72,11 +72,23 @@ async function diagnosedPage(context) {
       /dynamically imported module|module script|importing a module/i.test(m)?"module-load":
       /React|hook/i.test(m)?"react":"other-page-error");
   });
-  let moduleStatus=null,authRequests=0;
+  let moduleStatus=null,authRequests=0,authResponses=0,authFailures=0;
+  const authStatuses=[],authErrors=new Set();
+  const signup=url=>{
+    const u=new URL(url);
+    return u.origin==="http://127.0.0.1:9099" && u.pathname.endsWith("accounts:signUp");
+  };
+  page.on("request",request=>{if(signup(request.url()))authRequests++;});
+  page.on("requestfailed",request=>{if(signup(request.url()))authFailures++;});
   page.on("response",response=>{
     const url=new URL(response.url());
     if(url.origin===BASE && url.pathname===FIXTURE) moduleStatus=response.status();
-    if(url.origin==="http://127.0.0.1:9099" && url.pathname.endsWith("accounts:signUp")) authRequests++;
+    if(signup(response.url())){authResponses++;authStatuses.push(response.status());}
+  });
+  page.on("console",message=>{
+    if(message.type()!=="error")return;
+    const match=message.text().match(/^(Anonymous authentication failed:|Authentication listener failed:) (auth\/[a-z0-9-]{1,64}|unknown)$/);
+    if(match)authErrors.add((match[1].startsWith("Anonymous")?"guest:":"observer:")+match[2]);
   });
   const diagnostic=async()=>{
     const state=await page.evaluate(()=>{
@@ -84,13 +96,19 @@ async function diagnosedPage(context) {
       const boot=['module','guard-pass','entry-created'].includes(d.qaDeletionBoot)?d.qaDeletionBoot:'not-entered';
       const lifecycle=['pending','ready','signed-out','attention'].includes(d.qaDeletionLifecycle)?d.qaDeletionLifecycle:'unknown';
       const has=(text)=>document.body.innerText.includes(text);
-      return {boot,lifecycle,webLocks:!!navigator.locks,
+      let lockEvents=[];
+      try{
+        const events=JSON.parse(d.qaDeletionLocks||'[]');
+        if(Array.isArray(events))lockEvents=events.slice(0,24).filter(x=>
+          typeof x==='string' && /^(request|acquired|callback):(?:shared|exclusive|fulfilled|admission-blocked|recovery-blocked|auth\/[a-z0-9-]{1,64}|AbortError|SecurityError|NotSupportedError|InvalidStateError|TypeError|other)$/.test(x));
+      }catch{/* diagnostic unavailable */}
+      return {boot,lifecycle,lockEvents,webLocks:!!navigator.locks,
         bootScreen:!!document.querySelector('.reflect-boot'),
         welcome:has('Продолжить без регистрации'),
         failure:has('Ошибка проверки авторизации')||has('Не удалось восстановить вход'),
         quarantine:has('Удаление аккаунта — демо')||has('Доступ приостановлен')};
     }).catch(()=>({unavailable:true}));
-    console.log("AD6.5c.5a diagnostic:",JSON.stringify({moduleStatus,authRequests,errors:[...errors],state}));
+    console.log("AD6.5c.5a diagnostic:",JSON.stringify({moduleStatus,authRequests,authResponses,authFailures,authStatuses,authErrors:[...authErrors],errors:[...errors],state}));
   };
   return {page,diagnostic};
 }
