@@ -1,0 +1,118 @@
+{
+  "base": "f3bf98dbdeff4c0924bd3b189146d34356468224",
+  "scope": "C1 AD6.5c.3 Context Preview and Session Memory Preview",
+  "status": "candidate only; not locally executed or active-source published",
+  "files": [
+    {
+      "path": "src/api/contextPreviewService.js",
+      "base": "97367440e995cb3e2fde972a90abf7faa90c41e0",
+      "candidate": "0ca2915187c26abe348cf845fd866f21e6e537f2",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-context-preview-2026-12-05/contextPreviewService.js"
+    },
+    {
+      "path": "src/api/sessionMemoryPreviewService.js",
+      "base": "75b4a8a1c7a204600dc80ff767d7d9e50bbc7373",
+      "candidate": "4335769e8f06a8df15f828f915071d5c983141ca",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-context-preview-2026-12-05/sessionMemoryPreviewService.js"
+    },
+    {
+      "path": "src/features/AISettings/ContextPreviewPanel.jsx",
+      "base": "958015a70284a1f497b17a470b437cc42f5e4500",
+      "candidate": "6e72d0f7465f1a9ad114055a4af8f21c7b701709",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-context-preview-2026-12-05/ContextPreviewPanel.jsx"
+    },
+    {
+      "path": "src/features/Sessions/SessionMemoryReview.jsx",
+      "base": "fb5791d15010f51ebe3beb9d46286e7caa234a92",
+      "candidate": "be408921b345f258df55bfeb53172571c26da6e9",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-context-preview-2026-12-05/SessionMemoryReview.jsx"
+    },
+    {
+      "path": "src/features/AISettings/ContextPreviewPanel.test.jsx",
+      "base": "959a363bb792602f7e3af8ac1eea693bbe88b837",
+      "candidate": "7f7dbc172d91b3370b06b14887542b623f5052f4",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-context-preview-2026-12-05/ContextPreviewPanel.test.jsx"
+    },
+    {
+      "path": "src/features/Sessions/SessionMemoryReview.test.jsx",
+      "base": "bdbd6fe0c8282fc19349571cdd30b5cac2388259",
+      "candidate": "a23c4b4c787125dfe60d735a9ca4e03a1a2ec25c",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-context-preview-2026-12-05/SessionMemoryReview.test.jsx"
+    },
+    {
+      "path": "src/api/previewAdmission.test.js",
+      "base": null,
+      "candidate": "2b8c6aa491df0fb3374f1a2e201766d75d88ce67",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-context-preview-2026-12-05/previewAdmission.test.js"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/security/ownerMutationAdmission.js",
+      "base": "87003b06d3cc9f446693221893c6aaf7444f6635"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/api/sessionMemoryPreviewService.test.js",
+      "base": "d00cb22996859110fa4f6e16fbf97be055e2d925"
+    },
+    {
+      "path": "src/api/contextConsentService.js",
+      "base": "b0da052f656132d315f390e14499f7d8163c5d01"
+    },
+    {
+      "path": "src/api/contextLevels.js",
+      "base": "432fc84d70386ec9be5876c493a2069b7557d35a"
+    },
+    {
+      "path": "src/api/reflectRailwayService.js",
+      "base": "725d382652bc6ec6438b52b8578026481c3d486b"
+    },
+    {
+      "path": "src/api/sessionMemoryReplyService.js",
+      "base": "fbc865dacf72a9a6da72f40e06dc924f93dde8d7"
+    },
+    {
+      "path": "src/features/AISettings/ContextConsentPanel.jsx",
+      "base": "9e9123f81959741db94b4d5c31f62aca6b2985f3"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.jsx",
+      "base": "2ea0a332e115bd4892e4fbc98121ff3fb727a428"
+    },
+    {
+      "path": "server/privacy/contextPreviewQuota.cjs",
+      "base": "b9ffa4e1ab18cd3dd8a3790db6b9fb18712e6bb4"
+    },
+    {
+      "path": "server/privacy/contextPreviewHttp.cjs",
+      "base": "0eee1fee50acd64216affb607a9409738c758cf3"
+    },
+    {
+      "path": "server/ai/sessionMemoryPreviewHttp.cjs",
+      "base": "51adf2f8ebf8bda547dc0e7d73a1da59d483a80e"
+    }
+  ],
+  "tests": [
+    "src/features/AISettings/ContextPreviewPanel.test.jsx",
+    "src/features/Sessions/SessionMemoryReview.test.jsx",
+    "src/api/previewAdmission.test.js",
+    "src/api/sessionMemoryPreviewService.test.js"
+  ],
+  "expectedPerSuite": [
+    9,
+    10,
+    10,
+    4
+  ],
+  "expectedTestCount": 33,
+  "expectedNewTests": 12,
+  "notes": "Six exact replacements plus one new mocked combined transport test. Both preview HTTP endpoints consume server quota before privileged history read, so track them as owner operations. Whole requested preview admitted once in UI, bind expected owner/scope/grant/session/draft/tier, block duplicate request and stale excerpts, guard expiry and exact Firebase principal before/after token acquisition and before dispatch/after body. Settings preview invalidates when disabled during consent/QA activity. Preserve exact payloads, digest/tier/byte limits, separate explicit paid send, no real provider call, no flags or CSS changes. Existing sessionMemoryPreviewService validator/default-off regression retained. Remote quota/SDK/browser drainage and already-dispatched outcome not proven. New file base:null must be absent in both baseline and checkpoint. Next remaining HTTP/indirect writers per existing census."
+}
