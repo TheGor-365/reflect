@@ -1,0 +1,110 @@
+{
+  "base": "060b44f8d804688cf95e878cca1599fcdb38e82e",
+  "scope": "C1 AD6.5c.3 Direct staging Consent Endpoint and Preview Gate5 QA audits",
+  "status": "candidate only; not locally executed or active-source published",
+  "files": [
+    {
+      "path": "src/api/stagingConsentEndpointAudit.js",
+      "base": "ae258b4e943ff6c046737e37dea686452f620e02",
+      "candidate": "663864a775ad90b72935e7118de81910cc9222b1",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-consent-qa-audits-2026-12-05/stagingConsentEndpointAudit.js"
+    },
+    {
+      "path": "src/api/stagingPreviewGate5Audit.js",
+      "base": "01589edc85343ca5f4df36937b823c9a86b39ee2",
+      "candidate": "4d32bcd85dbfe2e2d6ebdf7dc1536e8ff2063951",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-consent-qa-audits-2026-12-05/stagingPreviewGate5Audit.js"
+    },
+    {
+      "path": "src/features/AISettings/StagingConsentEndpointAuditPanel.jsx",
+      "base": "732685b02835621912a1b5802e82692d643b5082",
+      "candidate": "9e13b1bf9ac3535275a873ee6b1fc8dbefd865f3",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-consent-qa-audits-2026-12-05/StagingConsentEndpointAuditPanel.jsx"
+    },
+    {
+      "path": "src/features/AISettings/StagingPreviewGate5AuditPanel.jsx",
+      "base": "2692c47368dae678f51884e18e631afd0ade78c0",
+      "candidate": "b505d8650d2645df70e85476a7af17da09c52501",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-consent-qa-audits-2026-12-05/StagingPreviewGate5AuditPanel.jsx"
+    },
+    {
+      "path": "src/api/stagingConsentEndpointAudit.test.js",
+      "base": "8947b928c9ecb253cd793a2b40b25fb8d183971f",
+      "candidate": "746af4215f18c9edf740253744d6fcc517a38b5e",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-consent-qa-audits-2026-12-05/stagingConsentEndpointAudit.test.js"
+    },
+    {
+      "path": "src/api/stagingPreviewGate5Audit.test.js",
+      "base": "7eafb1147a8062292cea1aeacd8834d1f15e0269",
+      "candidate": "7d4eb7f9867947a637933c63322e6cbcd11ffb3f",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-consent-qa-audits-2026-12-05/stagingPreviewGate5Audit.test.js"
+    },
+    {
+      "path": "src/features/AISettings/StagingConsentEndpointAuditPanel.test.jsx",
+      "base": "733f48cb8b08c6daff051e708d2fad850401267e",
+      "candidate": "72b87477fd25bd4b7761fb2d540cec5d5bf614c5",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-consent-qa-audits-2026-12-05/StagingConsentEndpointAuditPanel.test.jsx"
+    },
+    {
+      "path": "src/features/AISettings/StagingPreviewGate5AuditPanel.test.jsx",
+      "base": "9d1e181aba772027935f93ca44770cc851748d66",
+      "candidate": "ba06b20ec1d7b33e9af1e90fbb171fb222d9b3f6",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-consent-qa-audits-2026-12-05/StagingPreviewGate5AuditPanel.test.jsx"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/security/ownerMutationAdmission.js",
+      "base": "87003b06d3cc9f446693221893c6aaf7444f6635"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/features/AISettings/ContextConsentPanel.jsx",
+      "base": "9e9123f81959741db94b4d5c31f62aca6b2985f3"
+    },
+    {
+      "path": "src/features/AISettings/ContextConsentPanel.test.jsx",
+      "base": "fed78e68b80972f54e3b45d262463a57c3012850"
+    },
+    {
+      "path": "src/features/AISettings/AISettings.jsx",
+      "base": "ba6be81a5f1dd4d3f8217fdd67a8436005851810"
+    },
+    {
+      "path": "src/api/contextConsentService.js",
+      "base": "b0da052f656132d315f390e14499f7d8163c5d01"
+    },
+    {
+      "path": "src/api/contextPreviewService.js",
+      "base": "97367440e995cb3e2fde972a90abf7faa90c41e0"
+    },
+    {
+      "path": "src/api/reflectRailwayService.js",
+      "base": "725d382652bc6ec6438b52b8578026481c3d486b"
+    }
+  ],
+  "tests": [
+    "src/api/stagingConsentEndpointAudit.test.js",
+    "src/api/stagingPreviewGate5Audit.test.js",
+    "src/features/AISettings/StagingConsentEndpointAuditPanel.test.jsx",
+    "src/features/AISettings/StagingPreviewGate5AuditPanel.test.jsx",
+    "src/features/AISettings/ContextConsentPanel.test.jsx"
+  ],
+  "expectedPerSuite": [
+    11,
+    16,
+    7,
+    7,
+    11
+  ],
+  "expectedTestCount": 52,
+  "expectedNewTests": 6,
+  "notes": "Four runtime and four test replacements, nine unchanged paths. Whole explicit audit sequence admitted once at UI boundary; expected owner captured before unsigned probe, same principal and admission checked before/after token acquisition and each HTTP probe, including response bodies; abort check for Gate5. Preserve status-only results, no-op unknown-ID probe, explicit synthetic-only revoke, no provider call, original QA gates, fresh/consumed-token test semantics and parent invalidation. No live staging request or activation. Parent consent regression included. After dispatch an interrupted client does not establish remote outcome. Next main Context Preview and SessionMemoryReview preview path; no repeat of caller grep."
+}
