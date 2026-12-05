@@ -1,0 +1,76 @@
+{
+  "base": "0e6a2aabef9c0b2aa74c4740203e21110f517b80",
+  "scope": "C1 AD6.5c.3 owner-initiated Auth transitions",
+  "status": "candidate only; local validation pending",
+  "files": [
+    {
+      "path": "src/hooks/accountAccess.js",
+      "base": "c4c5752bd9bb321ea07c615471b8f7357f590f29",
+      "candidate": "d664265dc905a959e746c1f7b19443b58376e99b",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-auth-transitions-2026-12-05/accountAccess.js"
+    },
+    {
+      "path": "src/components/modals/AccountAccess.jsx",
+      "base": "70f9d59b89fcc9386d0837e88f7392db15b0351e",
+      "candidate": "367a5bc2808975addc884bcbf1acb6a4c3641125",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-auth-transitions-2026-12-05/AccountAccess.jsx"
+    },
+    {
+      "path": "src/hooks/accountAccess.test.js",
+      "base": "d491f91e142e58885ab878bbb2c187959a88b6dc",
+      "candidate": "1b69d35d2fbbe93075cd4c186da4bcf40d51624e",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-auth-transitions-2026-12-05/accountAccess.test.js"
+    },
+    {
+      "path": "src/components/modals/AccountAccess.test.jsx",
+      "base": "f7ae36de6b79ce301b4d3a2e15abae8252a8759b",
+      "candidate": "4157bf55ca0a8dda6b0331c75f3d7f91e2b036d8",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-auth-transitions-2026-12-05/AccountAccess.test.jsx"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/security/ownerMutationAdmission.js",
+      "base": "87003b06d3cc9f446693221893c6aaf7444f6635"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/security/accountDeletionAdmission.js",
+      "base": "98cf426b25068fef08a971d3e35b64819b75d9ec"
+    },
+    {
+      "path": "src/hooks/useAuth.js",
+      "base": "04600e74a912352967bb7b7307a0704d1b7270c1"
+    },
+    {
+      "path": "src/App.jsx",
+      "base": "7aebf6b962c0d05aea5a2918668e453bb352d6e9"
+    },
+    {
+      "path": "src/hooks/accountSession.js",
+      "base": "38228e5d563ef4574e5e94438ad8a67cf011bf61"
+    },
+    {
+      "path": "src/components/modals/AccountDeletionPanel.jsx",
+      "base": "bb9f343101dde2542f8f5867989a7c47e753aec9"
+    }
+  ],
+  "tests": [
+    "src/hooks/accountAccess.test.js",
+    "src/components/modals/AccountAccess.test.jsx"
+  ],
+  "expectedPerSuite": [
+    38,
+    26
+  ],
+  "expectedTestCount": 64,
+  "expectedNewTests": 8,
+  "notes": "Four replacements. Explicit owner scope holds intentional sign-in/sign-out and password-reset delivery through SDK settlement; old owner guard before dispatch, actual resulting principal checked for sign-in, old scope cannot authorize new workspace. Auth listener owns sign-out marker clearing after intentional identity transition. Preserve sign-out intent on ambiguous bound failure, suppress stale UI callbacks; legacy unbound behavior preserved. No nested lock. Signed-out login/guest startup and external action-code routes still require global recovery admission, stable scope handoff and event adapter; provider-level AD6.3a remains P0. No real Auth mutation, flags or deployment."
+}
