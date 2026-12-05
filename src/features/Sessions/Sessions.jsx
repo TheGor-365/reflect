@@ -274,16 +274,17 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       // No nested lock around draft discard. Re-admit each external
       // effect after that await; a sealed workspace must not start Grok.
       if (!currentWriter()) return;
-      const aiResponse = await runSessionEffect(() => railwayAiRecoveryEnabled
-        ? getAnalysisFromAI(message, requestId, {
+      const assertDispatch = () => {
+        assertWriter();
+        // A new session's ID is set by this very send, possibly batched
+        // by React. An existing session must still be the selected one.
+        if (!isNewSessionView) requireSession(durableSessionId);
+      };
+      const aiResponse = await runSessionEffect(() => getAnalysisFromAI(
+        message, requestId, railwayAiRecoveryEnabled ? {
           sessionId: durableSessionId, sourceTurnId: userTurn.id
-        })
-        : getAnalysisFromAI(message, requestId),
-        () => {
-          // A new session's ID is set by this very send, possibly batched
-          // by React. An existing session must still be the selected one.
-          if (!isNewSessionView) requireSession(durableSessionId);
-        });
+        } : null, {expectedOwner:owner, assertCurrent:assertDispatch}
+      ), assertDispatch);
       if (!currentWriter()) return;
       const assistantTurn = {
         role: 'assistant', content: aiResponse.response,
@@ -406,7 +407,9 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
         sessionId, requestId, message, grantId: approval.grantId,
         approvedDigest: approval.approvedDigest, confirmed: true,
         contextLevel: ownerContextLevel
-      }), () => requireSession(sessionId));
+      }, {expectedOwner:owner, assertCurrent:() => {
+        assertWriter(); requireSession(sessionId);
+      }}), () => requireSession(sessionId));
       if (!currentWriter()) return false;
       if (currentWriter()) {
         setLocalMessageScope({ userId: owner, sessionId });
@@ -457,7 +460,9 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     try {
       const value = await runSessionEffect(() => getAnalysisFromAI(turn.content, requestId, {
         sessionId, sourceTurnId: turn.id, retryConfirmed: true
-      }), () => requireSession(sessionId));
+      }, {expectedOwner:owner, assertCurrent:() => {
+        assertWriter(); requireSession(sessionId);
+      }}), () => requireSession(sessionId));
       assertWriter();
       if (currentWriter()) {
         const assistantTurn = {

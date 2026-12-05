@@ -64,26 +64,34 @@ export function buildSessionMemoryReplyPayload({
 
 export async function sendSessionMemoryReply({ sessionId, requestId,
   message, grantId, approvedDigest, confirmed, contextLevel
-}) {
+}, {expectedOwner, assertCurrent = () => {}} = {}) {
   const payload = buildSessionMemoryReplyPayload({
     sessionId, requestId, message, grantId, approvedDigest, confirmed, contextLevel
   });
   if (!appCheckClient || !auth.currentUser) throw new Error('unauthenticated');
   const principal = auth.currentUser;
+  const uid = expectedOwner === undefined ? principal.uid : expectedOwner;
+  const check = () => {
+    assertCurrent();
+    if (!uid || principal.uid !== uid || auth.currentUser !== principal ||
+        auth.currentUser?.uid !== uid) throw Error('unauthenticated');
+  };
+  check();
   let token, attestation;
   try {
     [token, attestation] = await Promise.all([
       principal.getIdToken(), getLimitedUseToken(appCheckClient)
     ]);
   } catch { throw new Error('unauthenticated'); }
-  if (!token || !attestation?.token ||
-      auth.currentUser?.uid !== principal.uid) throw new Error('unauthenticated');
+  check();
+  if (!token || !attestation?.token) throw new Error('unauthenticated');
 
   // Network outcome is ambiguous after dispatch. Never resubmit here, even
   // after an HTTP error, timeout, parse error or a page refresh.
   const abort = new AbortController();
   const timeout = setTimeout(() => abort.abort(), 44000);
   try {
+    check();
     const response = await fetch(origin + '/v1/ai/session-memory-reply', {
       method: 'POST', mode: 'cors', cache: 'no-store', credentials: 'omit',
       headers: {
@@ -93,9 +101,8 @@ export async function sendSessionMemoryReply({ sessionId, requestId,
       body: JSON.stringify(payload), signal: abort.signal
     });
     const data = await response.json().catch(() => null);
-    if (auth.currentUser?.uid !== principal.uid) {
-      throw new Error('history-result-unknown');
-    }
+    try { check(); }
+    catch { throw new Error('history-result-unknown'); }
     if (response.status !== 200) {
       throw new Error(SAFE_ERRORS.includes(data?.error) ?
         data.error : 'history-result-unknown');
