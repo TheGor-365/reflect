@@ -12,7 +12,7 @@ const attention = () => Object.freeze({ outcome: 'attention', status: 'unconfirm
 
 export function createDemoOwnerAdmission({
   enabled = false, origin, ownerUid, auth, storage, locks, scope, transport,
-  waitMs = 15000, cleanupAcceptedDrafts = false
+  waitMs = 15000, cleanupAcceptedDrafts = false, reauthenticate, deletionCurrent = () => true
 } = {}) {
   if (enabled === false) return null;
   let url;
@@ -23,7 +23,8 @@ export function createDemoOwnerAdmission({
       typeof storage?.setItem !== 'function' ||
       typeof scope?.isOpen !== 'function' || typeof scope?.sealAndDrain !== 'function' ||
       typeof scope?.draftFence?.run !== 'function' ||
-      typeof cleanupAcceptedDrafts !== 'boolean' ||
+      typeof cleanupAcceptedDrafts !== 'boolean' || typeof deletionCurrent !== 'function' ||
+      (reauthenticate !== undefined && typeof reauthenticate !== 'function') ||
       ['start', 'retry', 'checkStatus'].some(k => typeof transport?.[k] !== 'function') ||
       !Number.isSafeInteger(waitMs) || waitMs < 1 || waitMs > 15000) throw blocked();
   const owner = auth?.currentUser;
@@ -96,7 +97,7 @@ export function createDemoOwnerAdmission({
   }
 
   function permitted(operation) {
-    if (!same()) return false;
+    if (!same() || deletionCurrent(operation) !== true) return false;
     const state = recovery.inspect(ownerUid);
     return operation === 'start' ? state.status === 'idle' :
       operation === 'retry' ? state.canExplicitRetry === true :
@@ -106,7 +107,8 @@ export function createDemoOwnerAdmission({
   async function runDeletion(operation, input = {}) {
     if (!['start','retry','checkStatus'].includes(operation) ||
         input?.ownerUid !== ownerUid || (operation !== 'checkStatus' && input.confirmed !== true) ||
-        deletionBusy || !permitted(operation)) return attention();
+        deletionBusy || !permitted(operation) ||
+        (reauthenticate !== undefined && typeof input.password !== 'string')) return attention();
     deletionBusy = true;
     // Synchronously close this workspace before queuing exclusive access.
     // Existing admitted writers keep their shared locks until settlement.
@@ -114,10 +116,16 @@ export function createDemoOwnerAdmission({
     try {
       return await withLock('exclusive', async () => {
         if (!permitted(operation) || !await drainedScope() || !permitted(operation)) return attention();
+        // Explicit retained lane reauth runs inside the SAME exclusive lock.
+        // Do not invoke the ordinary global Auth gate, which is now closed.
+        if (reauthenticate !== undefined) {
+          if (await reauthenticate({auth,owner,ownerUid,password:input.password,confirmed:true}) !== true ||
+              !permitted(operation)) return attention();
+        }
         // Existing transport persists intent, correlates original Auth object
         // and updates recovery. No second state machine or automatic retry.
         const result = await transport[operation]({ ownerUid, ...(operation === 'checkStatus' ? {} : { confirmed: true }) });
-        if (!same()) return attention();
+        if (!same() || deletionCurrent() !== true) return attention();
         const phase = recovery.inspect(ownerUid).status;
         if (phase === 'attention' || phase === 'other-owner') return attention();
         if (result?.outcome === 'accepted' &&
@@ -128,8 +136,8 @@ export function createDemoOwnerAdmission({
         // marker alone, timeout, rejection or a forged storage event cannot.
         if (cleanupAcceptedDrafts && result?.outcome === 'accepted') {
           const cleanup = cleanupAcceptedOwnerDrafts({storage,ownerUid,currentUid:owner.uid,
-            writersQuiesced:true,isCurrent:same});
-          if (!same() || recovery.inspect(ownerUid).status !== 'accepted') return attention();
+            writersQuiesced:true,isCurrent:()=>same() && deletionCurrent() === true});
+          if (!same() || deletionCurrent() !== true || recovery.inspect(ownerUid).status !== 'accepted') return attention();
           // Acceptance and local cleanup are separate evidence. Never claim
           // server completion, global cache erasure or automatic retry.
           return Object.freeze({...result,localCleanup:cleanup.status});

@@ -8,11 +8,14 @@ import { attachAccountRecoveryEvents } from './accountDeletionRecoveryEvents';
 // interprets recovery as server completion. Not a native SDK exclusion fence.
 export function createDemoOwnerLifecycle({
   enabled = false, origin, auth, storage, locks, transport,
-  windowTarget, documentTarget, waitMs = 15000
+  windowTarget, documentTarget, waitMs = 15000,
+  enableDeletionLane = false, reauthenticate, cleanupAcceptedDrafts = false
 } = {}) {
   if (enabled === false) return null;
   const blocked = () => Error('account-admission-blocked');
-  if (!auth || !('currentUser' in auth) ||
+  if (typeof enableDeletionLane !== 'boolean' || typeof cleanupAcceptedDrafts !== 'boolean' ||
+      (enableDeletionLane && typeof reauthenticate !== 'function') ||
+      (!enableDeletionLane && cleanupAcceptedDrafts) || !auth || !('currentUser' in auth) ||
       typeof storage?.getItem !== 'function' || typeof storage?.setItem !== 'function' ||
       ['start','retry','checkStatus'].some(key => typeof transport?.[key] !== 'function'))
     throw blocked();
@@ -20,7 +23,8 @@ export function createDemoOwnerLifecycle({
   const globalGate = createDemoRecoveryAuthAdmission({enabled,origin,recovery,locks,waitMs});
   const subscribers = new Set();
   let snapshot = Object.freeze({status:'pending'});
-  let current, target, pending, generation = 0, closed = false, disposed = false;
+  let current, retained, target, pending, generation = 0, closed = false, disposed = false;
+  let everBound = false;
   let retirement = Promise.resolve(true);
   // The exposed global gate belongs to this lifecycle, not to a retired
   // workspace. Disposal/quarantine denies new work and suppresses settlement
@@ -66,12 +70,20 @@ export function createDemoOwnerLifecycle({
       closed = true;
       generation++;
       target = undefined;
+      if (enableDeletionLane && current) retained = current;
       retire();
     }
     publish('attention');
   }
   function recheck() {
-    if (disposed || closed) return false;
+    if (disposed) return false;
+    if (closed) {
+      if (retained) {
+        if (!same(retained.principal,retained.uid)) retained = undefined;
+        else if (recovery.inspect(retained.uid).status !== 'idle') retained.allowIdle = false;
+      }
+      return false;
+    }
     if (!authAdmission.recheck()) { quarantine(); return false; }
     if (current) {
       if (!current.scope.isOpen(current.uid)) { quarantine(); return false; }
@@ -89,8 +101,65 @@ export function createDemoOwnerLifecycle({
   }
   const same = (principal, uid) => auth.currentUser === principal &&
     (principal === null || principal?.uid === uid);
+  const laneAttention = () => Object.freeze({outcome:'attention',status:'unconfirmed'});
+  function makeEntry(principal,uid) {
+    const scope = createOwnerDeletionScope(uid);
+    const entry = {principal,uid,scope,unsubscribe:()=>{},allowIdle:false};
+    const active = () => !disposed && (current === entry || retained === entry) && same(principal,uid);
+    entry.admission = createDemoOwnerAdmission({
+      enabled,origin,ownerUid:uid,auth,storage,locks,scope,transport,waitMs,
+      cleanupAcceptedDrafts,
+      ...(enableDeletionLane ? {reauthenticate,deletionCurrent: operation =>
+        active() && (operation !== 'start' || entry.allowIdle)} : {})
+    });
+    if (enableDeletionLane) {
+      entry.lane = Object.freeze({
+        async run(operation,input = {}) {
+          recheck();
+          if (!active() || input?.ownerUid !== uid ||
+              typeof input.password !== 'string' ||
+              (operation !== 'checkStatus' && input.confirmed !== true))
+            return laneAttention();
+          const phase = recovery.inspect(uid).status;
+          if (phase !== 'idle') entry.allowIdle = false;
+          if (operation === 'start') {
+            if (phase !== 'idle' || (current !== entry && !entry.allowIdle)) return laneAttention();
+            // Allow an explicit renewed start if reauth fails before intent.
+            // Never reopen the ordinary workspace; once intent is observed,
+            // a missing marker is not permission for a fresh start.
+            entry.allowIdle = true;
+          } else if (!['retry','checkStatus'].includes(operation) || phase !== 'unconfirmed') {
+            return laneAttention();
+          }
+          const result = await entry.admission.runDeletion(operation,{
+            ownerUid:uid,confirmed:input.confirmed,password:input.password
+          });
+          recheck();
+          return active() ? result : laneAttention();
+        }
+      });
+    }
+    everBound = true;
+    return entry;
+  }
+  function getDeletionLane(principal) {
+    if (!enableDeletionLane || disposed) return undefined;
+    const entry = current || retained;
+    if (!entry || entry.principal !== principal || !same(principal,entry.uid)) return undefined;
+    const phase = recovery.inspect(entry.uid).status;
+    return phase === 'unconfirmed' || phase === 'accepted' ||
+      (phase === 'idle' && (current === entry || entry.allowIdle)) ? entry.lane : undefined;
+  }
   function observe(principal) {
-    if (!recheck()) return Promise.resolve(snapshot);
+    if (!recheck()) {
+      // A fresh lifecycle can recover only an actual same-owner pending
+      // principal. No ordinary scope is exposed; no automatic network call.
+      if (enableDeletionLane && !disposed && !everBound && principal &&
+          same(principal,principal.uid) && recovery.inspect(principal.uid).status === 'unconfirmed') {
+        retained = makeEntry(principal,principal.uid);
+      }
+      return Promise.resolve(snapshot);
+    }
     const uid = principal?.uid;
     // Ignore stale callbacks rather than treating them as signed-out evidence.
     if (!same(principal,uid)) return Promise.resolve(snapshot);
@@ -113,12 +182,9 @@ export function createDemoOwnerLifecycle({
         await authAdmission.run(check => { check(); if (!active()) throw blocked(); });
         if (!active() || !recheck()) return snapshot;
         if (principal === null) { publish('signed-out'); return snapshot; }
-        const scope = createOwnerDeletionScope(uid);
-        const admission = createDemoOwnerAdmission({
-          enabled,origin,ownerUid:uid,auth,storage,locks,scope,transport,waitMs
-        });
+        const entry = makeEntry(principal,uid);
+        const {scope,admission} = entry;
         if (!admission.recheck()) { quarantine(); return snapshot; }
-        const entry = {principal,uid,scope,admission,unsubscribe:()=>{}};
         current = entry;
         entry.unsubscribe = scope.subscribe(() => {
           if (current === entry && scope.getSnapshot()) quarantine();
@@ -138,11 +204,11 @@ export function createDemoOwnerLifecycle({
   function dispose() {
     if (disposed) return retirement;
     disposed = true; generation++; target = undefined;
-    detach(); retire(); publish('attention'); subscribers.clear();
+    detach(); retire(); retained = undefined; publish('attention'); subscribers.clear();
     return retirement;
   }
   return Object.freeze({
-    recovery,authAdmission,observe,recheck,dispose,
+    recovery,authAdmission,observe,recheck,dispose,getDeletionLane,
     getSnapshot:()=>snapshot,
     subscribe(notify) {
       if (typeof notify !== 'function' || disposed) throw blocked();

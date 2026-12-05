@@ -550,3 +550,134 @@ test('AD6.5c.4 cleanup remains explicitly off by default and invalid capability 
   expect(await legacy.runDeletion('start',{ownerUid:uid,confirmed:true})).toEqual({outcome:'accepted',status:'accepted'});
   expect(f.storage.removeItem).not.toHaveBeenCalled();
 });
+
+
+function retainedFixture(options = {}, pending = false) {
+  const f=cleanupFixture(),events=eventFixture();
+  if(pending) f.recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true});
+  const reauthenticate=vi.fn(async()=>true);
+  const lifecycle=createDemoOwnerLifecycle({...f.options,...events,enableDeletionLane:true,
+    cleanupAcceptedDrafts:true,reauthenticate,...options});
+  return {...f,...events,lifecycle,reauthenticate};
+}
+const laneInput={ownerUid:uid,confirmed:true,password:'synthetic-password'};
+test('AD6.5c.4 retained lane requires explicit opt-in and reauth capability',async()=>{
+  const f=lifecycleFixture();
+  expect(()=>createDemoOwnerLifecycle({...f.lifecycleOptions,enableDeletionLane:true})).toThrow();
+  await f.lifecycle.observe(f.auth.currentUser);
+  expect(f.lifecycle.getDeletionLane(f.auth.currentUser)).toBeUndefined();
+  await f.lifecycle.dispose();
+});
+test('AD6.5c.4 retained lane seals workspace, waits writer and reauthenticates under same exclusive lock',async()=>{
+  const f=retainedFixture(),l=f.lifecycle,user=f.auth.currentUser;
+  const scope=(await l.observe(user)).scope,lane=l.getDeletionLane(user);
+  const active=deferred(),entered=deferred();
+  const work=scope.runWriter(uid,()=>{entered.resolve();return active.promise;});
+  await entered.promise;
+  f.reauthenticate.mockImplementationOnce(async()=>{expect(f.locks.active()).toEqual({shared:0,exclusive:true});return true;});
+  const deletion=lane.run('start',laneInput);
+  expect(scope.isOpen(uid)).toBe(false);
+  expect(l.getSnapshot().status).toBe('attention');
+  expect(l.getDeletionLane(user)).toBe(lane);
+  expect(f.reauthenticate).not.toHaveBeenCalled();
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  active.resolve();await work;
+  expect(await deletion).toEqual({outcome:'accepted',status:'accepted',localCleanup:'owner-drafts-cleared'});
+  expect(f.reauthenticate).toHaveBeenCalledExactlyOnceWith({auth:f.auth,owner:user,ownerUid:uid,password:'synthetic-password',confirmed:true});
+  expect(f.fetchImpl).toHaveBeenCalledOnce();
+  expect(l.getSnapshot().scope).toBeUndefined();
+  await l.dispose();
+});
+test('AD6.5c.4 failed reauth never sends; renewed explicit start cannot reopen workspace',async()=>{
+  const f=retainedFixture(),l=f.lifecycle,user=f.auth.currentUser;
+  const scope=(await l.observe(user)).scope,lane=l.getDeletionLane(user);
+  f.reauthenticate.mockRejectedValueOnce(Error('synthetic'));
+  expect(await lane.run('start',laneInput)).toEqual(attention);
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  expect(f.recovery.inspect(uid).status).toBe('idle');
+  expect(l.getDeletionLane(user)).toBe(lane);
+  expect(scope.isOpen(uid)).toBe(false);
+  expect(await lane.run('start',{...laneInput,confirmed:false})).toEqual(attention);
+  expect(await lane.run('start',laneInput)).toMatchObject({outcome:'accepted'});
+  expect(f.reauthenticate).toHaveBeenCalledTimes(2);
+  expect(l.getSnapshot().status).toBe('attention');
+  await l.dispose();
+});
+test('AD6.5c.4 fresh pending recovery exposes status lane without creating workspace or auto dispatch',async()=>{
+  const f=retainedFixture({},true),l=f.lifecycle,user=f.auth.currentUser;
+  expect((await l.observe(user)).status).toBe('attention');
+  const lane=l.getDeletionLane(user);
+  expect(l.getSnapshot().scope).toBeUndefined();
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  expect(await lane.run('start',laneInput)).toEqual(attention);
+  f.fetchImpl.mockResolvedValueOnce({status:200,json:async()=>({status:'accepted'})});
+  expect(await lane.run('checkStatus',{ownerUid:uid,password:'synthetic-password'})).toMatchObject({outcome:'accepted',localCleanup:'owner-drafts-cleared'});
+  expect(f.fetchImpl.mock.calls[0][0]).toMatch(/\/status$/);
+  await l.dispose();
+});
+test('AD6.5c.4 retained lane rejects foreign or replaced principal even during reauth',async()=>{
+  const f=retainedFixture(),l=f.lifecycle,user=f.auth.currentUser;
+  await l.observe(user);const lane=l.getDeletionLane(user);
+  f.reauthenticate.mockImplementationOnce(async()=>{f.auth.currentUser={...user};return true;});
+  expect(await lane.run('start',laneInput)).toEqual(attention);
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  expect(l.getDeletionLane(f.auth.currentUser)).toBeUndefined();
+  f.auth.currentUser=user;await l.observe(user);
+  expect(l.getDeletionLane(user)).toBeUndefined();
+  expect(await lane.run('start',laneInput)).toEqual(attention);
+  await l.dispose();
+});
+test('AD6.5c.4 clearing pending marker never grants retained fresh start',async()=>{
+  const f=retainedFixture(),l=f.lifecycle,user=f.auth.currentUser;
+  await l.observe(user);const lane=l.getDeletionLane(user);
+  f.fetchImpl.mockRejectedValueOnce(Error('lost'));
+  expect(await lane.run('start',laneInput)).toMatchObject({outcome:'unknown'});
+  f.storage.removeItem(ACCOUNT_DELETION_RECOVERY_KEY);
+  expect(await lane.run('start',laneInput)).toEqual(attention);
+  expect(l.getDeletionLane(user)).toBeUndefined();
+  expect(f.fetchImpl).toHaveBeenCalledOnce();
+  await l.dispose();
+});
+test('AD6.5c.4 disposal while queued denies reauth and dispatch without releasing active writer',async()=>{
+  const f=retainedFixture(),l=f.lifecycle,user=f.auth.currentUser;
+  const scope=(await l.observe(user)).scope,lane=l.getDeletionLane(user);
+  const active=deferred(),entered=deferred();
+  const work=scope.runWriter(uid,()=>{entered.resolve();return active.promise;});
+  await entered.promise;
+  const deletion=lane.run('start',laneInput);
+  const disposed=l.dispose();
+  expect(f.locks.active().shared).toBe(1);
+  active.resolve();await work;await disposed;
+  expect(await deletion).toEqual(attention);
+  expect(f.reauthenticate).not.toHaveBeenCalled();
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+});
+test('AD6.5c.4 retained lane does not reconstruct foreign or accepted recovery',async()=>{
+  const f=retainedFixture({},true),l=f.lifecycle,user=f.auth.currentUser;
+  f.auth.currentUser={uid:'foreign-owner'};
+  await l.observe(f.auth.currentUser);
+  expect(l.getDeletionLane(f.auth.currentUser)).toBeUndefined();
+  f.recovery.observeResponse({ownerUid:uid,operation:'intake',httpStatus:202,body:{status:'accepted'}});
+  f.auth.currentUser=user;await l.observe(user);
+  expect(l.getDeletionLane(user)).toBeUndefined();
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  expect(f.storage.removeItem).not.toHaveBeenCalled();
+  await l.dispose();
+});
+
+
+test('AD6.5c.4 observed and removed recovery during reauth cannot authorize fresh dispatch',async()=>{
+  const f=retainedFixture(),l=f.lifecycle,user=f.auth.currentUser;
+  await l.observe(user);const lane=l.getDeletionLane(user);
+  const active=deferred(),entered=deferred();
+  f.reauthenticate.mockImplementationOnce(()=>{entered.resolve();return active.promise;});
+  const deleting=lane.run('start',laneInput);
+  await entered.promise;
+  f.recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true});
+  f.storage.removeItem(ACCOUNT_DELETION_RECOVERY_KEY);
+  active.resolve(true);
+  expect(await deleting).toEqual(attention);
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  expect(l.getDeletionLane(user)).toBeUndefined();
+  await l.dispose();
+});
