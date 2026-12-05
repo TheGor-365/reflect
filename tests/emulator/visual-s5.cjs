@@ -190,4 +190,75 @@ async function runVisualS5(page){
  await page.setViewportSize(originalViewport);
  await page.emulateMedia({reducedMotion:null});
 }
-module.exports={runVisualS5};
+// Capture actual populated states at existing smoke checkpoints, without new writes.
+async function runVisualStateMatrix(page,kind){
+ assert.ok(["composer","goal"].includes(kind));
+ const app=page.locator(".reflect-app");
+ const originalTheme=await app.getAttribute("data-theme");
+ const originalViewport=page.viewportSize();
+ assert.ok(originalViewport&&["dark","light"].includes(originalTheme));
+ const originalReduced=await page.evaluate(()=>matchMedia("(prefers-reduced-motion: reduce)").matches);
+ const dir=process.env.CI==="true"&&process.env.RUNNER_TEMP
+  ?path.join(process.env.RUNNER_TEMP,"reflect-s5-visual")
+  :fs.mkdtempSync(path.join(os.tmpdir(),"reflect-s5-state-"));
+ fs.mkdirSync(dir,{recursive:true});
+ const composer=page.getByRole("textbox",{name:"Сообщение для сеанса"});
+ const goal=page.locator(".reflect-goal-card").filter({hasText:"Synthetic goal without deadline"});
+ const draft=kind==="composer"?await composer.inputValue():null;
+ async function theme(mode){
+  if(await app.getAttribute("data-theme")!==mode)
+   await page.getByRole("button",{name:mode==="light"?"Включить светлую тему":"Включить тёмную тему"}).click();
+  await page.waitForFunction(expected=>document.querySelector(".reflect-app")?.dataset.theme===expected,mode);
+ }
+ async function settle(){
+  await page.evaluate(async()=>{
+   await document.fonts.ready;
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  });
+ }
+ await page.emulateMedia({reducedMotion:"reduce"});
+ try{
+  for(const width of [1440,390]){
+   await page.setViewportSize({width,height:width===390?844:900});
+   for(const mode of ["dark","light"]){
+    await theme(mode);
+    const label=kind+"-populated-"+width+"-"+mode;
+    if(kind==="composer"){
+     assert.equal(await composer.inputValue(),draft,label+": draft preserved");
+     assert.equal(await page.getByRole("button",{name:"Отправить сообщение"}).isEnabled(),false,label+": no provider traffic");
+     assert.equal(await page.getByRole("button",{name:"Сохранить текст в дневник"}).isEnabled(),true,label+": diary action available");
+     await settle();
+     const geometry=await page.evaluate(()=>{
+      const p=document.querySelector(".reflect-session-compose-dock").getBoundingClientRect();
+      const field=document.querySelector(".reflect-session-textarea").getBoundingClientRect();
+      const dock=document.querySelector(".reflect-mobile-dock");
+      return {left:p.left,right:p.right,top:p.top,bottom:p.bottom,height:field.height,
+       limit:dock.getClientRects().length?dock.getBoundingClientRect().top:innerHeight,
+       viewport:document.documentElement.clientWidth};
+     });
+     assert.ok(geometry.left>=-2&&geometry.right<=geometry.viewport+2,label+": composer horizontal bounds");
+     assert.ok(geometry.top>=-2&&geometry.bottom<=geometry.limit+3,label+": composer within usable viewport");
+     assert.ok(geometry.height>=44&&geometry.height<=281,label+": multiline height cap");
+    }else{
+     await goal.waitFor({state:"visible"});
+     await goal.scrollIntoViewIfNeeded();
+     assert.equal(await goal.getByRole("checkbox",{name:"Synthetic task for progress"}).isChecked(),true,label+": task persisted");
+     assert.equal(await goal.getByRole("button",{name:"На паузе"}).getAttribute("aria-pressed"),"true",label+": status persisted");
+     assert.equal(await goal.getByRole("progressbar").getAttribute("aria-valuenow"),"100",label+": progress persisted");
+     await settle();
+     const bounds=await goal.evaluate(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,width:document.documentElement.clientWidth}});
+     assert.ok(bounds.left>=-2&&bounds.right<=bounds.width+2,label+": goal horizontal bounds");
+    }
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth<=2),label+": no horizontal page overflow");
+    await page.screenshot({path:path.join(dir,label+".png"),animations:"disabled",caret:"hide"});
+    console.log("S5_VISUAL_STATE_PASS "+label);
+   }
+  }
+ }finally{
+  await page.setViewportSize(originalViewport);
+  await theme(originalTheme);
+  await page.emulateMedia({reducedMotion:originalReduced?"reduce":null});
+ }
+ console.log("S5_VISUAL_STATE_MATRIX_COMPLETE "+kind);
+}
+module.exports={runVisualS5,runVisualStateMatrix};

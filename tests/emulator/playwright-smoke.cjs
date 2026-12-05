@@ -556,6 +556,7 @@ async function runBrowserSuite() {
     if (await first.getByRole("button", { name: "Отправить сообщение" }).isEnabled()) {
       throw new Error("AI send is unexpectedly enabled without secure backend");
     }
+    await require("./visual-s5.cjs").runVisualStateMatrix(first,"composer");
     await first.getByRole("button", { name: "Сохранить текст в дневник" }).click();
     await first.getByRole("status").getByText("Сохранено").waitFor({ timeout: 30000 });
     await dock.getByRole("button", { name: "Дневник" }).click();
@@ -628,6 +629,7 @@ async function runBrowserSuite() {
       .getAttribute("aria-pressed") !== "true") {
       throw new Error("Goal pause status was not restored");
     }
+    await require("./visual-s5.cjs").runVisualStateMatrix(first,"goal");
     await second.locator(".reflect-side-nav")
       .getByRole("button", { name: "Цели" }).click();
     await second.getByRole("heading", { name: "Ваши цели" }).waitFor();
