@@ -1,0 +1,54 @@
+{
+  "base": "07fae30e5d56dbb8262dc3d66358123396d8980d",
+  "scope": "C1 AD6.5c.3 AI preferences",
+  "status": "candidate only; not locally executed or active-source published",
+  "files": [
+    {
+      "path": "src/features/AISettings/AISettings.jsx",
+      "base": "f595eba321cac72fbfc98da13dac221529c7c3ee",
+      "candidate": "ba6be81a5f1dd4d3f8217fdd67a8436005851810",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-ai-preferences-2026-12-05/AISettings.jsx"
+    },
+    {
+      "path": "src/features/AISettings/AISettings.test.jsx",
+      "base": "486b8f6ea365b00976f2ee2f05f923c4d11e6793",
+      "candidate": "8609d98fd7266147d08ac8e079a50aca5513e290",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-ai-preferences-2026-12-05/AISettings.test.jsx"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/features/AISettings/aiSettingsModel.js",
+      "base": "3cfdf1076be86e5ea8e3505ca643208417163157"
+    },
+    {
+      "path": "src/features/AISettings/ContextConsentPanel.jsx",
+      "base": "194380bcfbfb92154f05e6af791e02c9e5edab23"
+    },
+    {
+      "path": "src/security/ownerMutationAdmission.js",
+      "base": "87003b06d3cc9f446693221893c6aaf7444f6635"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/App.jsx",
+      "base": "7aebf6b962c0d05aea5a2918668e453bb352d6e9"
+    }
+  ],
+  "tests": [
+    "src/features/AISettings/AISettings.test.jsx"
+  ],
+  "expectedPerSuite": [
+    15
+  ],
+  "expectedTestCount": 15,
+  "expectedNewTests": 2,
+  "notes": "One runtime and one test file. Existing owner admission wraps setDoc and authoritative server readback. Owner/scope binding and duplicate pending guard; stale load/save completion suppressed, no write or readback after admission closes. Preserve explicit save, invalid schema handling, retry draft, safe error codes, default mode, readback mismatch and separate consent. No UI/CSS or flag changes. Two new deterministic tests for delayed write and delayed readback during seal/drain. Native/backend drain not proven. Next inspect demo memory projection call sites, owner restore and remaining actual HTTP/indirect writers; no duplicate census."
+}
