@@ -300,6 +300,8 @@ async function runVisualSavedSessionMatrix(page,title){
     if(width===390)await page.getByRole("button",{name:"Открыть меню"}).click();
     await page.locator(".reflect-sidebar").getByRole("button",{name:"Все сеансы",exact:true}).click();
     const library=page.locator(".reflect-session-library");
+    // Distinguish an unintended conversation auto-open from a missing record.
+    await library.waitFor({state:"visible"});
     const card=library.locator(".reflect-session-library-card").filter({hasText:title});
     await card.waitFor({state:"visible"});
     const search=library.getByRole("searchbox",{name:"Поиск по сохранённым сеансам"});

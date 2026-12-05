@@ -157,23 +157,27 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
     setReturnGoalIntent(null);
   }, [userId]);
   const [sessionLibraryRequested, setSessionLibraryRequested] = useState(true);
+  // Explicit library navigation wins over implicit latest-thread restoration.
+  // Owner-scoped, ephemeral UI intent; never persisted or used as authorization.
+  const [explicitLibraryOwner, setExplicitLibraryOwner] = useState(null);
 
   useEffect(() => {
     // A signed-in user must never inherit the previous owner's open thread.
     setCurrentSessionId(null);
     setSessionLibraryRequested(true);
+    setExplicitLibraryOwner(null);
   }, [userId]);
 
   useEffect(() => {
     // Restore the newest genuinely saved thread after browser refresh.
     // Resolve only from the authenticated owner's Firestore subscription:
     // no private identifiers, transcripts or profile in URL/localStorage.
-    if (!userId || currentSessionId !== null || activeTab !== 'sessions') return;
+    if (!userId || explicitLibraryOwner === userId || currentSessionId !== null || activeTab !== 'sessions') return;
     const latest = buildSessionLibrary(sessions.filter(s => !isArchivedRecord(s)))[0];
     if (!latest) return;
     setCurrentSessionId(latest.id);
     setSessionLibraryRequested(false);
-  }, [userId, currentSessionId, activeTab, sessions]);
+  }, [userId, explicitLibraryOwner, currentSessionId, activeTab, sessions]);
 
   // --- Modal State ---
   const [viewingContent, setViewingContent] = useState(null);
@@ -393,17 +397,22 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
   };
   const changeTab = (tab) => {
     setReturnGoalIntent(null);
-    if (tab === 'sessions') setSessionLibraryRequested(!currentSessionId);
+    if (tab === 'sessions') {
+      setExplicitLibraryOwner(null);
+      setSessionLibraryRequested(!currentSessionId);
+    }
     if (tab === 'diary') setFocusDiaryNoteSource(null);
     navigateToTab(tab);
   };
   const openSessionLibrary = () => {
+    setExplicitLibraryOwner(userId);
     setReturnGoalIntent(null);
     setFocusTurnId(null);
     setSessionLibraryRequested(true);
     navigateToTab('sessions');
   };
   const selectSession = (id, turnId = null) => {
+    setExplicitLibraryOwner(null);
     setReturnGoalIntent(null);
     setFocusTurnId(turnId);
     setSessionLibraryRequested(false);
@@ -411,6 +420,7 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
     navigateToTab('sessions');
   };
   const handleNewSession = () => {
+    setExplicitLibraryOwner(null);
     setReturnGoalIntent(null);
     setFocusTurnId(null);
     setSessionLibraryRequested(false);

@@ -23,11 +23,12 @@ vi.mock('firebase/firestore', () => ({
 vi.mock('./hooks/useAuth', () => ({ useAuth: vi.fn() }));
 vi.mock('./hooks/useFirestore', () => ({ useFirestore: vi.fn() }));
 vi.mock('./components/layout/Sidebar', () => ({
-  default: ({ changeTab }) => <nav aria-label="Test section nav">
+  default: ({ changeTab, onOpenSessionLibrary }) => <nav aria-label="Test section nav">
     <button type="button" onClick={() => changeTab('aiSettings')}>AI Settings nav</button>
     <button type="button" onClick={() => changeTab('diary')}>Diary nav</button>
     <button type="button" onClick={() => changeTab('goals')}>Goals nav</button>
     <button type="button" onClick={() => changeTab('sessions')}>Sessions nav</button>
+    <button type="button" onClick={onOpenSessionLibrary}>All sessions nav</button>
     <button type="button" onClick={() => changeTab('recommendations')}>Recommendations nav</button>
   </nav>
 }));
@@ -52,8 +53,8 @@ vi.mock('./features/Goals/Goals', () => ({
   </>
 }));
 vi.mock('./features/Sessions/Sessions', () => ({
-  default: ({ returnGoalIntent, currentSessionId,onSetArchived }) =>
-    <div data-testid="session-intent">
+  default: ({ returnGoalIntent, currentSessionId,onSetArchived,libraryRequested }) =>
+    <div data-testid="session-intent" data-library-requested={String(libraryRequested)}>
       {currentSessionId}|{returnGoalIntent?.goalId || 'none'}
       <button type="button" onClick={()=>onSetArchived('session1',false).catch(()=>{})}>Test restore session</button>
     </div>
@@ -485,4 +486,39 @@ test('C1 queued archive cannot dispatch after recovery intent',async()=>{
   tab.intent();await act(async()=>release());
   expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
   expect(runTransaction).not.toHaveBeenCalled();
+});
+
+
+test('S5 explicit All sessions opens library rather than implicitly restoring latest thread', async () => {
+  getDoc.mockResolvedValue({exists:()=>true,data:()=>({name:'Demo'})});
+  useFirestore.mockImplementation(name=>({data:name==='sessions'?[{id:'saved',title:'Saved synthetic'}]:[],loading:false,error:null}));
+  render(<App />);
+  fireEvent.click(await screen.findByRole('button',{name:'All sessions nav'}));
+  expect(await screen.findByTestId('session-intent')).toHaveAttribute('data-library-requested','true');
+  expect(screen.getByTestId('session-intent')).not.toHaveTextContent('saved|');
+  fireEvent.click(screen.getByRole('button',{name:'Sessions nav'}));
+  await waitFor(()=>expect(screen.getByTestId('session-intent')).toHaveTextContent('saved|'));
+  expect(screen.getByTestId('session-intent')).toHaveAttribute('data-library-requested','false');
+});
+
+test('S5 explicit library remains open when owner session snapshot arrives later', async () => {
+  getDoc.mockResolvedValue({exists:()=>true,data:()=>({name:'Demo'})});
+  let rows=[];
+  useFirestore.mockImplementation(name=>({data:name==='sessions'?rows:[],loading:false,error:null}));
+  const view=render(<App />);
+  fireEvent.click(await screen.findByRole('button',{name:'All sessions nav'}));
+  expect(await screen.findByTestId('session-intent')).toHaveAttribute('data-library-requested','true');
+  rows=[{id:'late-saved',title:'Late synthetic'}];
+  view.rerender(<App />);
+  await waitFor(()=>expect(screen.getByTestId('session-intent')).toHaveAttribute('data-library-requested','true'));
+  expect(screen.getByTestId('session-intent')).not.toHaveTextContent('late-saved|');
+});
+
+test('S5 direct reload of sessions still restores latest saved conversation', async () => {
+  window.history.replaceState(null,'','/?view=sessions');
+  getDoc.mockResolvedValue({exists:()=>true,data:()=>({name:'Demo'})});
+  useFirestore.mockImplementation(name=>({data:name==='sessions'?[{id:'saved',title:'Saved synthetic'}]:[],loading:false,error:null}));
+  render(<App />);
+  await waitFor(()=>expect(screen.getByTestId('session-intent')).toHaveTextContent('saved|'));
+  expect(screen.getByTestId('session-intent')).toHaveAttribute('data-library-requested','false');
 });
