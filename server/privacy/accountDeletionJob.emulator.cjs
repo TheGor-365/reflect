@@ -473,9 +473,33 @@ test("AD6.3a server-exclusive identity credential boundary feasibility", {timeou
  async function readAs(token,path){
   const response=await fetch("http://127.0.0.1:19381/v1/projects/demo-reflect-r139/databases/(default)/documents/"+path,{
    redirect:"error",signal:AbortSignal.timeout(10000),
-   headers:{authorization:"Bearer "+token}});
-  await response.arrayBuffer();
-  return response.status;
+   headers:token===null?{}:{authorization:"Bearer "+token}});
+  let data;
+  try{data=await response.json();}catch{/* redacted classification only */}
+  const error=data?.error;
+  const canonical=["UNAUTHENTICATED","PERMISSION_DENIED","INVALID_ARGUMENT","UNKNOWN","INTERNAL"];
+  const category=canonical.includes(error?.status)?error.status:"other";
+  const tokenRejected=typeof error?.message==="string"&&/token|jwt|authenticat|credential|bearer/i.test(error.message);
+  // Retain only fixed categories and booleans, never document text, raw
+  // error messages, credentials or request headers.
+  return {status:response.status,category,tokenRejected,
+   errorOnly:!!data&&typeof data==="object"&&Object.keys(data).length===1&&
+    !!error&&typeof error==="object"&&error.code===response.status,
+   document:!!data&&typeof data==="object"&&
+    (Object.hasOwn(data,"name")||Object.hasOwn(data,"fields")),
+   baseline:data?.fields?.value?.stringValue==="synthetic-owner-baseline"};
+ }
+ function assertDenied(label,result){
+  console.log("AD6_3A_FIRESTORE_BOUNDARY "+label+" "+JSON.stringify(result));
+  assert.equal(result.document,false,label+": no document returned");
+  assert.equal(result.baseline,false,label+": no baseline returned");
+  assert.equal(result.errorOnly,true,label+": structured error required");
+  // A syntactically malformed bearer may be rejected before Rules.
+  // Do not accept arbitrary 400, 5xx, missing documents or redirect.
+  const rejected=(result.status===401&&result.category==="UNAUTHENTICATED")||
+   (result.status===403&&result.category==="PERMISSION_DENIED")||
+   (result.status===400&&result.category==="INVALID_ARGUMENT"&&result.tokenRejected);
+  assert.equal(rejected,true,label+": explicit auth or malformed-token rejection required");
  }
  async function addOwner(properties={}){
   const uid="fixture-"+randomUUID();
@@ -507,7 +531,8 @@ test("AD6.3a server-exclusive identity credential boundary feasibility", {timeou
   const direct=await passwordLogin(oldEmail,oldPassword);
   assert.equal((await auth.verifyIdToken(direct,true)).uid===legacy.uid,true,
    "public password still grants direct Firebase identity token");
-  assert.equal(await readAs(direct,legacy.ref.path),200,"positive control direct Firestore access");
+  const positive=await readAs(direct,legacy.ref.path);
+  assert.equal(positive.status===200&&positive.document&&positive.baseline,true,"positive control direct Firestore access");
   console.log("AD6_3A_COOKIE_ONLY_PUBLIC_PASSWORD_BYPASS_CONFIRMED");
 
   // New, never-exposed identity fixture. Start with server-created
@@ -560,7 +585,14 @@ test("AD6.3a server-exclusive identity credential boundary feasibility", {timeou
   }
   const denied=await authRest("update",{idToken:client.session,displayName:"unexpected-fixture-change",returnSecureToken:true});
   assert.equal(denied.ok,false,"opaque application session cannot mutate Firebase identity");
-  assert.ok([401,403].includes(await readAs(client.session,owner.ref.path)),"opaque session is not direct Firestore authority");
+  // First prove that the target exists and the same REST endpoint
+  // enforces Rules for a valid foreign token and absent credentials.
+  const targetToken=await passwordLogin(privateEmail,privatePassword);
+  const own=await readAs(targetToken,owner.ref.path);
+  assert.equal(own.status===200&&own.document&&own.baseline,true,"target positive control");
+  assertDenied("foreign-valid-token",await readAs(direct,owner.ref.path));
+  assertDenied("no-bearer",await readAs(null,owner.ref.path));
+  assertDenied("opaque-session",await readAs(client.session,owner.ref.path));
   assert.equal((await auth.getUser(owner.uid)).displayName===upgraded.displayName,true);
   assert.deepEqual((await foreign.ref.get()).data(),{value:"synthetic-owner-baseline"});
   sessions.delete(client.session);
