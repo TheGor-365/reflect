@@ -48,12 +48,16 @@ async function verifyRemoteNotes(page,uid) {
 }
 async function setup(context,protectBrowser,onReceipt) {
   await protectBrowser(context);
-  await context.route(BASE+"/",async route=>{
-    const response=await route.fetch({maxRedirects:0});
-    const html=await response.text();
-    if (!response.ok() || !html.includes('src="/src/main.jsx"'))
-      throw Error("QA entry substitution failed");
-    await route.fulfill({response,body:html.replace('src="/src/main.jsx"','src="'+FIXTURE+'"')});
+  // Keep the original browser navigation, HTTP document and Vite HTML
+  // transformations. Only replace the exact local main module in this
+  // isolated context. No route.fetch navigation replay, no Auth mock and
+  // no modifications to the normal entry on disk or production bundle.
+  await context.route(BASE+"/src/main.jsx",async route=>{
+    if(route.request().method()!=="GET" || route.request().resourceType()!=="script")
+      throw Error("unexpected QA main module request");
+    await route.fulfill({status:200,contentType:"application/javascript; charset=utf-8",
+      headers:{"Cache-Control":"no-store"},
+      body:'import '+JSON.stringify(FIXTURE)+';'});
   });
   // Only these exact loopback URLs, no endpoint or network fallback.
   for (const url of [API,API+"/status"])
@@ -73,13 +77,42 @@ async function diagnosedPage(context) {
       /React|hook/i.test(m)?"react":"other-page-error");
   });
   let moduleStatus=null,authRequests=0,authResponses=0,authFailures=0;
-  const authStatuses=[],authErrors=new Set();
+  const authStatuses=[],authErrors=new Set(),networkFailures=new Set(),nativeFailures=[];
+  let authPreflights=0;
   const signup=url=>{
     const u=new URL(url);
     return u.origin==="http://127.0.0.1:9099" && u.pathname.endsWith("accounts:signUp");
   };
   page.on("request",request=>{if(signup(request.url()))authRequests++;});
-  page.on("requestfailed",request=>{if(signup(request.url()))authFailures++;});
+  page.on("requestfailed",request=>{
+    if(!signup(request.url()))return;
+    authFailures++;
+    const code=request.failure()?.errorText||'';
+    networkFailures.add(/^net::ERR_[A-Z0-9_]{1,64}$/.test(code)?code:'other');
+  });
+  // CDP captures browser-level CORS/preflight errors that Playwright's
+  // requestfailed summary may collapse to ERR_FAILED. Record no URLs,
+  // headers, credentials, request bodies or failedParameter values.
+  const cdp=await context.newCDPSession(page);
+  const authIds=new Map();
+  await cdp.send("Network.enable");
+  cdp.on("Network.requestWillBeSent",event=>{
+    if(!signup(event.request.url))return;
+    if(event.request.method==="OPTIONS")authPreflights++;
+    authIds.set(event.requestId,event.request.method==="OPTIONS"?"preflight":"signup");
+  });
+  cdp.on("Network.loadingFinished",event=>authIds.delete(event.requestId));
+  cdp.on("Network.loadingFailed",event=>{
+    const kind=authIds.get(event.requestId);
+    if(!kind)return;
+    authIds.delete(event.requestId);
+    if(nativeFailures.length>=12)return;
+    const category=(value,pattern)=>typeof value==="string" && pattern.test(value)?value:undefined;
+    nativeFailures.push({kind,canceled:event.canceled===true,
+      network:category(event.errorText,/^net::ERR_[A-Z0-9_]{1,64}$/),
+      blocked:category(event.blockedReason,/^[a-z-]{1,64}$/),
+      cors:category(event.corsErrorStatus?.corsError,/^[A-Za-z0-9]{1,80}$/)});
+  });
   page.on("response",response=>{
     const url=new URL(response.url());
     if(url.origin===BASE && url.pathname===FIXTURE) moduleStatus=response.status();
@@ -108,7 +141,7 @@ async function diagnosedPage(context) {
         failure:has('Ошибка проверки авторизации')||has('Не удалось восстановить вход'),
         quarantine:has('Удаление аккаунта — демо')||has('Доступ приостановлен')};
     }).catch(()=>({unavailable:true}));
-    console.log("AD6.5c.5a diagnostic:",JSON.stringify({moduleStatus,authRequests,authResponses,authFailures,authStatuses,authErrors:[...authErrors],errors:[...errors],state}));
+    console.log("AD6.5c.5a diagnostic:",JSON.stringify({moduleStatus,authRequests,authResponses,authFailures,authPreflights,authStatuses,networkFailures:[...networkFailures],nativeFailures,authErrors:[...authErrors],errors:[...errors],state}));
   };
   return {page,diagnostic};
 }
