@@ -1,0 +1,78 @@
+{
+  "base": "450c315f733b5f7048da30d25966ec35ab47d8e7",
+  "scope": "C1 AD6.5c.3 Session Return (first bounded sub-slice of Session Return / Delete)",
+  "status": "candidate only; not locally executed or active-source published",
+  "files": [
+    {
+      "path": "src/features/Sessions/sessionReturn.js",
+      "base": "ed468a0d6e14e64e59156d27b81d5373f2e7acac",
+      "candidate": "387b2cb9dd21dfdec18826903659a00a14432044",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-session-return-2026-12-05/sessionReturn.js"
+    },
+    {
+      "path": "src/features/Sessions/SessionReturnCheckIn.jsx",
+      "base": "d867b82622ad51b294931394085b6256c06bcafa",
+      "candidate": "4ce0df9c954ddf6de19ab6b5bed61b164e20aef9",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-session-return-2026-12-05/SessionReturnCheckIn.jsx"
+    },
+    {
+      "path": "src/features/Sessions/sessionReturn.test.js",
+      "base": "cc867b7aba8c39d3bb40452e53d54213541abb83",
+      "candidate": "e5c1a8298caede4bef166a6a886b89cc7facb398",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-session-return-2026-12-05/sessionReturn.test.js"
+    },
+    {
+      "path": "src/features/Sessions/SessionReturnCheckIn.test.jsx",
+      "base": "36c47ba828237dad1ae8ac07ce6b794ae55ccf69",
+      "candidate": "14a8d87beb5df9d8d307896867370d60948aabfd",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-session-return-2026-12-05/SessionReturnCheckIn.test.jsx"
+    },
+    {
+      "path": "src/features/Memory/memoryLedgerOperations.r101.test.js",
+      "base": "b0f3aa1d5c0b40306060d1ac990e26744d7ab77b",
+      "candidate": "d16944ff613a254a20a58c899cb0ec6fcf3c6d65",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-session-return-2026-12-05/memoryLedgerOperations.r101.test.js"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/features/Memory/memoryErasureIsolation.r103c2b3b.test.js",
+      "base": "47aea40ebd76ce2641755ad2f2af2fce96d6d72c"
+    },
+    {
+      "path": "src/features/Memory/memoryLedgerOperations.js",
+      "base": "af4fbf439253c89c5bdebf822db0aa44b71ba4d0"
+    },
+    {
+      "path": "src/security/ownerMutationAdmission.js",
+      "base": "87003b06d3cc9f446693221893c6aaf7444f6635"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/components/common/ProtectedDraftControls.jsx",
+      "base": "b925ef119212d35feafa4f4684e152a62462d2be"
+    },
+    {
+      "path": "src/features/Sessions/Sessions.jsx",
+      "base": "47da34fd0a38dfe29a597bfb3f82500c57b66669"
+    }
+  ],
+  "tests": [
+    "src/features/Sessions/sessionReturn.test.js",
+    "src/features/Sessions/SessionReturnCheckIn.test.jsx",
+    "src/features/Memory/memoryLedgerOperations.r101.test.js",
+    "src/features/Memory/memoryErasureIsolation.r103c2b3b.test.js"
+  ],
+  "expectedPerSuite": [
+    11,
+    10,
+    14,
+    8
+  ],
+  "expectedTestCount": 43,
+  "expectedNewTests": 6,
+  "notes": "2 runtime files, 3 test files. Single outer owner admission for actual return transaction; recheck session/goal reads and ledger, SDK retries and stale completion. Draft cleanup outside writer lock; keep authored text, goal provenance, stable visit ID, no provider calls. No CSS/visual changes. Session Delete is the immediate next bounded sub-slice, separate secure HTTP dispatch and Firestore deletion guard; not yet implemented. No server/native drain claim. Always postflight even if count differs; record actual result."
+}
