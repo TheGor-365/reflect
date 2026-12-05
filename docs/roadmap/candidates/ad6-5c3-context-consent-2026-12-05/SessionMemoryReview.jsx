@@ -1,0 +1,228 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { LockKeyhole, ShieldCheck } from 'lucide-react';
+import { requestContextConsent, CONTEXT_SCOPE } from '../../api/contextConsentService';
+import {
+  sessionMemoryPreviewUiEnabled, requestSessionMemoryPreview
+} from '../../api/sessionMemoryPreviewService';
+import { sessionMemoryReplyUiEnabled } from '../../api/sessionMemoryReplyService';
+import { contextLevelPolicy } from '../../api/contextLevels';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
+
+/**
+ * M3d.2a: owner-driven, preview-only inspector. Never sends any transcript
+ * to Grok and never writes an external-dispatch approval. Existing one-message
+ * composer remains the only SEND pathway.
+ */
+export default function SessionMemoryReview({
+  sessionId, userId, draftMessage = '', disabled = false,
+  onConfirmHistory = null, contextLevel, expanded = false
+}) {
+  const [grant, setGrant] = useState(null);
+  const [preview, setPreview] = useState(null);
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [externalApproved, setExternalApproved] = useState(false);
+  const [submitted, setSubmitted] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const generation = useRef(0);
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, sessionId, draftMessage, contextLevel, ownerScope}),
+    [userId, sessionId, draftMessage, contextLevel, ownerScope]);
+  const activeBinding = useRef(binding);
+  activeBinding.current = binding;
+  const pendingLookup = useRef(null);
+  const current = () => activeBinding.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
+
+  useEffect(() => {
+    generation.current++;
+    activeBinding.current = binding;
+    pendingLookup.current = null;
+    setGrant(null); setPreview(null); setAcknowledged(false);
+    setExternalApproved(false); setSubmitted(false);
+    setBusy(false); setNotice('');
+    return () => { if (activeBinding.current === binding) activeBinding.current = null; };
+  }, [binding]);
+
+  if (!sessionMemoryPreviewUiEnabled || !userId || !sessionId) return null;
+
+  const policy = contextLevel === undefined
+    ? { label: 'Подробный', maxTurns: 4, maxBytes: 1200 }
+    : contextLevelPolicy(contextLevel);
+  const bytes = new TextEncoder().encode(draftMessage.trim()).length;
+  const draftReady = bytes > 0 && bytes <= 2000;
+  const safeGrant = grant && grant.sourceId === sessionId &&
+    grant.scope === CONTEXT_SCOPE && grant.expiresAtMs > Date.now();
+  const canInteract = current() && !disabled && !busy && !submitted;
+  const failMessage = 'Просмотр не подтверждён. Разрешение могло истечь или быть отозвано. ' +
+    'Проверьте его заново; история не отправлялась в Grok.';
+
+  const refreshGrant = async () => {
+    if (!canInteract || !current() || pendingLookup.current === binding) return;
+    pendingLookup.current = binding;
+    const marker = generation.current;
+    setGrant(null); setPreview(null); setAcknowledged(false);
+    setExternalApproved(false);
+    setBusy(true); setNotice('');
+    try {
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertCurrent();
+        return requestContextConsent({ action: 'list' }, {expectedOwner:userId, assertCurrent});
+      });
+      if (!current() || marker !== generation.current) return;
+      const valid = (result.grants || []).filter(item =>
+        item.sourceId === sessionId && item.scope === CONTEXT_SCOPE &&
+        Number.isSafeInteger(item.expiresAtMs) && item.expiresAtMs > Date.now()
+      ).sort((a,b) => a.expiresAtMs - b.expiresAtMs);
+      if (!valid.length) {
+        setNotice('Действующего разрешения на эту беседу нет. ' +
+          'Выдайте его в «Настройках AI → Контекст и доступ к истории».');
+      } else {
+        setGrant(valid[0]);
+        setNotice('Разрешение найдено. Просмотр выбранных фрагментов требует отдельного нажатия.');
+      }
+    } catch { if (current() && marker === generation.current) setNotice(failMessage); }
+    finally {
+      if (pendingLookup.current === binding) pendingLookup.current = null;
+      if (current() && marker === generation.current) setBusy(false);
+    }
+  };
+
+  const inspect = async () => {
+    if (!canInteract || !draftReady || !safeGrant) return;
+    const marker = generation.current;
+    const requestId = globalThis.crypto?.randomUUID?.();
+    if (!requestId) { setNotice('Предпросмотр на этом устройстве недоступен.'); return; }
+    setBusy(true); setPreview(null); setAcknowledged(false);
+    setExternalApproved(false); setNotice('');
+    try {
+      const result = await requestSessionMemoryPreview({
+        grantId: grant.grantId, sourceId: sessionId, requestId,
+        message: draftMessage.trim(),
+        ...(contextLevel === undefined ? {} : { contextLevel })
+      });
+      if (marker !== generation.current) return;
+      if (contextLevel !== undefined && result.contextLevel !== contextLevel) {
+        throw new Error('preview-tier-mismatch');
+      }
+      setPreview(result);
+      setNotice('Выдержки получены только с сервера Reflect. В Grok они не отправлялись.');
+    } catch { if (marker === generation.current) setNotice(failMessage); }
+    finally { if (marker === generation.current) setBusy(false); }
+  };
+
+  const sendWithHistory = async () => {
+    if (!sessionMemoryReplyUiEnabled || typeof onConfirmHistory !== 'function' ||
+        !canInteract || !safeGrant || !preview || !acknowledged ||
+        !externalApproved || !draftReady || submitted ||
+        (contextLevel !== undefined && preview.contextLevel !== contextLevel)) return;
+    const snapshot = Object.freeze({
+      sourceId: sessionId, message: draftMessage.trim(),
+      requestId: preview.requestId, approvedDigest: preview.approvalDigest,
+      grantId: grant.grantId, confirmed: true,
+      ...(contextLevel === undefined ? {} : { contextLevel })
+    });
+    // One deliberate click consumes this UI authorization irreversibly.
+    // A failed or ambiguous response cannot be sent again with this preview.
+    setSubmitted(true); setBusy(true);
+    setPreview(null); setAcknowledged(false); setExternalApproved(false);
+    setNotice('Отправка инициирована один раз. Если ответ не появится, ' +
+      'проверьте квитанцию бесплатно. Не повторяйте платный запрос.');
+    try { await onConfirmHistory(snapshot); }
+    catch {
+      setNotice('Результат не подтверждён. Проверьте бесплатный статус ' +
+        'сохранённой реплики. Повторная отправка отключена.');
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <details open={expanded} className="reflect-evidence-ledger reflect-memory-review"
+      aria-label="Просмотр истории перед отправкой">
+      <summary><ShieldCheck size={17} aria-hidden="true"/>
+        Контекст текущей беседы — отдельное разрешение</summary>
+      <div className="reflect-evidence-ledger-content">
+        <p>Для просмотра выдержек нужно выдать разрешение на конкретный сеанс
+          в настройках AI. Сначала мы проверим его на сервере. Текст текущего
+          черновика при просмотре передаётся только на сервер Reflect, не в Grok.</p>
+        <p><LockKeyhole size={15} aria-hidden="true"/>
+          <strong>Это предварительный просмотр, не разрешение передать историю в xAI.</strong>
+          Обычная кнопка «Отправить» передаёт Grok только текст поля.
+          Для контекста потребуется отдельное подтверждение ниже;
+          никаких автоматических отправок или повторов.</p>
+        <p><strong>Выбранный уровень: {policy.label}.</strong>
+          Максимум {policy.maxTurns} реплик, {policy.maxBytes} байт
+          только из текущего сеанса. Изменить уровень можно в «Настройках AI»,
+          затем сделать новый предпросмотр.</p>
+        <div className="reflect-memory-review-actions">
+          <button type="button" disabled={!canInteract}
+            onClick={refreshGrant}>Проверить разрешение</button>
+          <button type="button" onClick={inspect}
+            disabled={!canInteract || !draftReady || !safeGrant}>
+            {contextLevel === undefined
+              ? 'Посмотреть до четырёх реплик'
+              : 'Посмотреть до ' + policy.maxTurns + ' реплик'}
+          </button>
+        </div>
+        {!draftReady && <p>Чтобы проверить контекст, сначала напишите
+          сообщение в поле ввода (не больше 2000 байт).</p>}
+        {notice && <p role="status">{notice}</p>}
+        {preview && safeGrant && (
+          <section aria-label="Просмотр разрешённой истории">
+            <p>Источники: {preview.turns.length} ·
+              объём {preview.totalBytes} байт.
+              {preview.truncated ? ' Некоторые фрагменты сокращены.' : ''}</p>
+            <ol className="reflect-memory-review-turns">
+              {preview.turns.map(turn => (
+                <li key={turn.sourceTurnId}>
+                  <strong>{turn.role === 'user' ? 'Ваше сообщение' : 'Ответ Reflect'}</strong>
+                  <p>{turn.content}</p>
+                  {turn.truncated && <small>Фрагмент сокращён</small>}
+                </li>
+              ))}
+            </ol>
+            <label><input type="checkbox"
+              checked={acknowledged}
+              onChange={event => setAcknowledged(event.target.checked)} />
+              Я ознакомился с показанными фрагментами. Это пока не разрешение
+              отправить их в Grok.
+            </label>
+            {acknowledged && <p role="status">
+              Просмотр отмечен только на этом экране. Само по себе
+              ознакомление не разрешает передачу данных провайдеру.</p>}
+            {sessionMemoryReplyUiEnabled &&
+              typeof onConfirmHistory === 'function' && acknowledged && (
+                <div className="reflect-memory-review-confirm" role="group"
+                  aria-label="Отдельное разрешение отправить историю в Grok">
+                  <p><strong>Передача внешнему провайдеру xAI / Grok.</strong>
+                    Будет передан ваш новый вопрос и только показанные
+                    выдержки текущего сеанса (максимум {policy.maxTurns}).
+                    xAI может хранить API-запрос и ответ до 30 дней.
+                    Это один потенциально платный запрос; повтор не производится
+                    автоматически. Разрешение можно отозвать до отправки,
+                    сняв отметку или закрыв предпросмотр.</p>
+                  <label><input type="checkbox"
+                    checked={externalApproved}
+                    onChange={event => setExternalApproved(event.target.checked)}/>
+                    Я отдельно разрешаю передать именно эти выдержки
+                    и мой текущий вопрос в xAI для одного ответа.
+                  </label>
+                  <button type="button" onClick={sendWithHistory}
+                    disabled={!canInteract || !safeGrant || !externalApproved ||
+                      !acknowledged || !draftReady}>
+                    Отправить в Grok с историей (один платный запрос)
+                  </button>
+                </div>
+              )}
+            <button type="button" onClick={() => {
+              setPreview(null); setAcknowledged(false);
+              setExternalApproved(false);
+            }}>Скрыть просмотр</button>
+          </section>
+        )}
+      </div>
+    </details>
+  );
+}

@@ -1,0 +1,98 @@
+{
+  "base": "5644a1ed633b6da1347dc7aa91741093e8a683a4",
+  "scope": "C1 AD6.5c.3 Main Context Consent and session grant lookup",
+  "status": "candidate only; not locally executed or active-source published",
+  "files": [
+    {
+      "path": "src/features/AISettings/ContextConsentPanel.jsx",
+      "base": "194380bcfbfb92154f05e6af791e02c9e5edab23",
+      "candidate": "9e9123f81959741db94b4d5c31f62aca6b2985f3",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-context-consent-2026-12-05/ContextConsentPanel.jsx"
+    },
+    {
+      "path": "src/features/AISettings/ContextConsentPanel.test.jsx",
+      "base": "e7ef4361e36c7ceb1734cb874235de490545feca",
+      "candidate": "fed78e68b80972f54e3b45d262463a57c3012850",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-context-consent-2026-12-05/ContextConsentPanel.test.jsx"
+    },
+    {
+      "path": "src/features/Sessions/SessionMemoryReview.jsx",
+      "base": "742fa04312835547b219d84519b8a2227e4e0f2b",
+      "candidate": "fb5791d15010f51ebe3beb9d46286e7caa234a92",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-context-consent-2026-12-05/SessionMemoryReview.jsx"
+    },
+    {
+      "path": "src/features/Sessions/SessionMemoryReview.test.jsx",
+      "base": "aebb03a7a4b643430ceadc904ed3e4502d610aad",
+      "candidate": "bdbd6fe0c8282fc19349571cdd30b5cac2388259",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-context-consent-2026-12-05/SessionMemoryReview.test.jsx"
+    },
+    {
+      "path": "src/api/contextConsentService.js",
+      "base": "03cd043321e530827fb3e0a1c07a7fe169a7ec9b",
+      "candidate": "b0da052f656132d315f390e14499f7d8163c5d01",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-context-consent-2026-12-05/contextConsentService.js"
+    },
+    {
+      "path": "src/api/contextConsentService.test.js",
+      "base": null,
+      "candidate": "777543839be6fa784ad7ba01175e5fe4f188b94c",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-context-consent-2026-12-05/contextConsentService.test.js"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/security/ownerMutationAdmission.js",
+      "base": "87003b06d3cc9f446693221893c6aaf7444f6635"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/features/AISettings/AISettings.jsx",
+      "base": "ba6be81a5f1dd4d3f8217fdd67a8436005851810"
+    },
+    {
+      "path": "src/features/AISettings/ContextPreviewPanel.jsx",
+      "base": "958015a70284a1f497b17a470b437cc42f5e4500"
+    },
+    {
+      "path": "src/api/sessionMemoryPreviewService.js",
+      "base": "75b4a8a1c7a204600dc80ff767d7d9e50bbc7373"
+    },
+    {
+      "path": "server/privacy/contextConsent.cjs",
+      "base": "8d4d599ddfd516f742d46d7a9db232086d8b6b7c"
+    },
+    {
+      "path": "server/privacy/contextConsentHttp.cjs",
+      "base": "1b5751fa52d7205febe753ff70643f5d7e6262e9"
+    },
+    {
+      "path": "src/api/stagingConsentEndpointAudit.js",
+      "base": "ae258b4e943ff6c046737e37dea686452f620e02"
+    },
+    {
+      "path": "src/api/stagingPreviewGate5Audit.js",
+      "base": "01589edc85343ca5f4df36937b823c9a86b39ee2"
+    }
+  ],
+  "tests": [
+    "src/features/AISettings/ContextConsentPanel.test.jsx",
+    "src/features/Sessions/SessionMemoryReview.test.jsx",
+    "src/api/contextConsentService.test.js"
+  ],
+  "expectedPerSuite": [
+    11,
+    9,
+    6
+  ],
+  "expectedTestCount": 26,
+  "expectedNewTests": 9,
+  "notes": "Five replacements plus one new mocked transport test (base:null must be absent from base AND checkpoint; do not hash nonexistent file). Three runtime and three test files. One outer owner admission tracks grant/revoke and authoritative list readback; separate session grant lookup admission; transport captures expected owner and exact principal, guards before tokens/dispatch and after body; unchanged request JSON, no provider dispatch, no automatic retry. Preserve consent rules and ambiguous-outcome messaging. Existing direct QA audit and preview HTTP paths remain OPEN; do not claim server/native drain or flag activation. Next separate QA audit transports then preview and other HTTP writers. No repeat of accepted call-site grep."
+}
