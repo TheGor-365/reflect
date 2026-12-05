@@ -1,8 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { doc, getDocFromServer, serverTimestamp, setDoc } from 'firebase/firestore';
 import { BrainCircuit, Check, Lightbulb,
   RotateCcw, ShieldCheck, Sparkles } from 'lucide-react';
 import { db, appId } from '../../firebase/config';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import ContextConsentPanel from './ContextConsentPanel';
 import ReflectSelectRow from './ReflectSelectRow';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
@@ -44,24 +46,37 @@ export default function AISettings({ userId, sessions = [] }) {
   const [status, setStatus] = useState('loading');
   const [feedback, setFeedback] = useState('');
   const [loadErrorCode, setLoadErrorCode] = useState(null);
-  const activeOwner = useRef(userId);
-  activeOwner.current = userId;
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, ownerScope}), [userId, ownerScope]);
+  const activeBinding = useRef(binding);
+  activeBinding.current = binding;
+  const pendingSave = useRef(null);
+  const current = () => activeBinding.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
 
   useEffect(() => {
     let cancelled = false;
+    activeBinding.current = binding;
+    pendingSave.current = null;
     setDraft({ ...AI_SETTINGS_DEFAULTS });
     setSaved({ ...AI_SETTINGS_DEFAULTS });
     setFeedback('');
     setLoadErrorCode(null);
     setStatus('loading');
-    if (!userId || !db) {
+    const cleanup = () => {
+      cancelled = true;
+      if (activeBinding.current === binding) activeBinding.current = null;
+    };
+    if (!current() || !db) {
       setStatus('load-error');
-      return undefined;
+      return cleanup;
     }
     // A cached document is insufficient for account-level persistence verification.
     // On network failure block writes rather than display defaults as server state.
     getDocFromServer(doc(db, settingsPath(userId))).then(snapshot => {
-      if (cancelled) return;
+      if (cancelled || !current()) return;
       if (!snapshot.exists()) {
         setStatus('ready');
         return;
@@ -73,13 +88,13 @@ export default function AISettings({ userId, sessions = [] }) {
       }
       setDraft(parsed); setSaved(parsed); setStatus('ready');
     }).catch(error => {
-      if (!cancelled) {
+      if (!cancelled && current()) {
         setLoadErrorCode(safeFirestoreErrorCode(error));
         setStatus('load-error');
       }
     });
-    return () => { cancelled = true; };
-  }, [userId]);
+    return cleanup;
+  }, [binding]);
 
   const change = (name, value) => {
     setFeedback('');
@@ -88,40 +103,50 @@ export default function AISettings({ userId, sessions = [] }) {
 
   const save = async event => {
     event.preventDefault();
-    if (!userId || !db || !['ready', 'invalid', 'save-error'].includes(status)) return;
+    if (!current() || pendingSave.current === binding || !db ||
+        !['ready', 'invalid', 'save-error'].includes(status)) return;
     const validated = parseAiSettings(draft);
     if (!validated) {
       setFeedback('Некорректные параметры. Сохранение отменено.');
       return;
     }
     const savingUid = userId;
+    pendingSave.current = binding;
     setStatus('saving'); setFeedback('');
     let writeAcknowledged = false;
     try {
-      const preferenceRef = doc(db, settingsPath(savingUid));
-      await setDoc(preferenceRef, {
-        ...validated, updatedAt: serverTimestamp()
+      const confirmed = await runOwnerMutation(ownerScope, savingUid, async () => {
+        assertCurrent();
+        const preferenceRef = doc(db, settingsPath(savingUid));
+        await setDoc(preferenceRef, {
+          ...validated, updatedAt: serverTimestamp()
+        });
+        writeAcknowledged = true;
+        assertCurrent();
+        // Verify the server document, not a possibly stale local Firestore cache.
+        const serverSnapshot = await getDocFromServer(preferenceRef);
+        assertCurrent();
+        const result = serverSnapshot.exists()
+          ? parseAiSettings(serverSnapshot.data()) : null;
+        if (!result || !settingsEqual(result, validated)) {
+          throw Object.assign(new Error('Settings readback mismatch'),
+            { code: 'readback-mismatch' });
+        }
+        return result;
       });
-      writeAcknowledged = true;
-      // Verify the server document, not a possibly stale local Firestore cache.
-      const serverSnapshot = await getDocFromServer(preferenceRef);
-      const confirmed = serverSnapshot.exists()
-        ? parseAiSettings(serverSnapshot.data()) : null;
-      if (!confirmed || !settingsEqual(confirmed, validated)) {
-        throw Object.assign(new Error('Settings readback mismatch'),
-          { code: 'readback-mismatch' });
-      }
-      if (activeOwner.current !== savingUid) return;
+      if (!current()) return;
       setSaved(confirmed);
       setStatus('ready');
       setFeedback('Настройки сохранены и подтверждены Firebase. Сервер Reflect применяет их к новым структурированным ответам; история доступна только по отдельному разрешению.');
     } catch (error) {
-      if (activeOwner.current !== savingUid) return;
+      if (!current()) return;
       const code = safeFirestoreErrorCode(error);
       setStatus('save-error');
       setFeedback(writeAcknowledged
         ? `Запись отправлена, но серверное чтение не подтвердило значения (код: ${code}). Изменения сохранены в форме; повторите проверку позже.`
         : `Сохранение не подтверждено (код: ${code}). Изменения оставлены в форме, можно повторить.`);
+    } finally {
+      if (pendingSave.current === binding) pendingSave.current = null;
     }
   };
 
