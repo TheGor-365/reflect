@@ -255,6 +255,7 @@ async function runDeletionBrowserSuite(browser,{protectBrowser,profile,uidInSide
     console.log("PASS AD6.5c.5a: same-owner reload and explicit status receipt, scoped local cleanup, accepted quarantine and separate actual Auth/Firestore owner preserved");
     console.log("C1_NATIVE_BROWSER_COMPOSITION_PASS");
     await runOfflineDeletionSuite(browser,{protectBrowser,profile,uidInSidebar});
+    await runRegisteredDeletionSuite(browser,{protectBrowser,profile,uidInSidebar});
   } finally {
     await Promise.allSettled([shared.close(),independent.close()]);
   }
@@ -360,6 +361,122 @@ async function runOfflineDeletionSuite(browser,{protectBrowser,profile,uidInSide
     assert.equal(await writer.getByRole("button",{name:"Сохранить заметку"}).count(),0,"writer workspace quarantined after receipt");
     console.log("PASS AD6.5c.5b: actual SDK reconnect commits offline note, explicit renewed intake only, scoped cleanup and cross-tab quarantine");
     console.log("C1_NATIVE_OFFLINE_ADMISSION_PASS");
+  }finally{await context.close();}
+}
+
+// AD6.5c.5c: real password provider reauthentication under the retained
+// lane; synthetic HTTP only. Not proof of provider-level identity exclusion.
+async function runRegisteredDeletionSuite(browser,{protectBrowser,profile,uidInSidebar}) {
+  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:"block"});
+  const password="Synthetic-Deletion-Reauth-2026!";
+  const wrong="Synthetic-Wrong-Deletion-2026!";
+  const baseline="Synthetic AD65c5c registered baseline";
+  const authStatuses=[];
+  let uid,starts=0,statuses=0,unexpected=0;
+  try{
+    await setup(context,protectBrowser,async route=>{
+      const request=route.request(),isStatus=request.url()===API+"/status";
+      let valid=false;
+      try{
+        const authorization=request.headers()["authorization"]||"";
+        const payload=JSON.parse(Buffer.from(authorization.split(".")[1],"base64url").toString());
+        valid=authorization.startsWith("Bearer ") && payload.sub===uid &&
+          request.headers()["x-firebase-appcheck"]==="synthetic-local-browser-fixture-only" &&
+          request.method()==="POST" && request.postData()===(isStatus?'{}':'{"confirmed":true}') &&
+          authStatuses.at(-1)===200;
+      }catch{/* no credentials or payload diagnostics */}
+      if(!valid){unexpected++;await route.abort("blockedbyclient");return;}
+      if(isStatus){statuses++;await route.fulfill({status:200,json:{status:"accepted"}});}
+      else{starts++;await route.abort("failed");}
+    });
+    const boot=await diagnosedPage(context),page=boot.page;
+    page.on("response",response=>{
+      const url=new URL(response.url());
+      if(url.origin==="http://127.0.0.1:9099" &&
+         url.pathname.endsWith("accounts:signInWithPassword") &&
+         response.request().method()==="POST")authStatuses.push(response.status());
+    });
+    try{
+      await page.goto(BASE,{waitUntil:"domcontentloaded"});
+      await profile(page,"Synthetic Registered Deletion");
+    }catch(error){await boot.diagnostic();throw error;}
+    uid=await uidInSidebar(page);
+    await note(page,baseline);
+    await visibleNote(page,baseline);
+    await page.getByRole("button",{name:"Аккаунт и вход"}).click();
+    await page.getByLabel("Email").fill("reflect-synthetic-deletion-reauth@example.test");
+    await page.getByLabel("Пароль",{exact:true}).fill(password);
+    await page.getByLabel("Повторите пароль",{exact:true}).fill(password);
+    await page.getByRole("button",{name:"Создать аккаунт"}).click();
+    await page.getByText("Email ещё не подтверждён",{exact:true}).waitFor({timeout:TIMEOUT});
+    await page.getByRole("button",{name:"Закрыть"}).click();
+    await page.getByRole("dialog").waitFor({state:"hidden",timeout:TIMEOUT});
+    await page.reload({waitUntil:"domcontentloaded"});
+    await page.getByRole("button",{name:"Synthetic Registered Deletion"}).waitFor({timeout:TIMEOUT});
+    assert.equal(await getUid(page)===uid,true,"registration and reload preserve actual UID");
+    assert.equal(await page.evaluate(async()=>{
+      const {auth}=await import("/src/firebase/config.js");
+      return auth.currentUser?.isAnonymous===false &&
+        auth.currentUser.providerData.some(p=>p.providerId==="password");
+    }),true,"actual password provider required");
+    assert.ok((await remoteNotes(page,uid)).includes(baseline),"registered owner baseline retained");
+    authStatuses.length=0;
+    await page.evaluate(key=>localStorage.setItem(key,"synthetic registered draft"),draftKey(uid));
+    await page.getByRole("button",{name:"Аккаунт и вход"}).click();
+    await page.getByRole("button",{name:"Удаление аккаунта (демо)"}).click();
+    const panel=page.getByRole("dialog",{name:"Удаление аккаунта — демо"});
+    const input=panel.getByLabel("Текущий пароль для удаления");
+    const start=panel.getByRole("button",{name:"Отправить запрос на удаление"});
+    const status=panel.getByRole("button",{name:"Проверить статус запроса"});
+    const attention=panel.getByText("Операция не подтверждена. Проверьте состояние запроса.",{exact:true});
+    await panel.getByRole("checkbox").check();
+    assert.equal(await start.isDisabled(),true,"registered deletion needs password");
+    await input.fill(wrong);
+    await start.click();
+    await attention.waitFor({timeout:TIMEOUT});
+    assert.equal(authStatuses.length,1,"one real incorrect-password SDK request");
+    assert.equal(authStatuses[0]>=400,true,"emulator rejected incorrect password");
+    assert.equal(await input.inputValue(),"","password cleared after failed attempt");
+    assert.equal(await getUid(page)===uid,true,"incorrect password does not replace principal");
+    assert.equal(starts===0&&statuses===0&&unexpected===0,true,"no deletion HTTP after failed reauth");
+    assert.equal(await page.evaluate(key=>localStorage.getItem(key)===null,RECOVERY),true,"no durable intent from failed reauth");
+    assert.equal(await page.evaluate(key=>localStorage.getItem(key)!==null,draftKey(uid)),true,"draft preserved");
+    await input.fill(password);
+    await panel.getByRole("checkbox").check();
+    await start.click();
+    await marker(page,"unconfirmed",uid);
+    await attention.waitFor({timeout:TIMEOUT});
+    assert.deepEqual(authStatuses.slice(1),[200],"real successful reauth before intake");
+    assert.equal(starts,1,"one explicitly authorized intake");
+    assert.equal(await getUid(page)===uid,true,"successful reauth preserves actual UID");
+    assert.equal(await page.evaluate(key=>localStorage.getItem(key)!==null,draftKey(uid)),true,"uncertain intake preserves draft");
+    console.log("PASS AD6.5c.5c: real password provider rejects incorrect credential before intake; renewed valid reauth preserves UID and authorizes one uncertain intake");
+
+    await page.reload({waitUntil:"domcontentloaded"});
+    await status.waitFor({timeout:TIMEOUT});
+    assert.equal(await getUid(page)===uid,true,"same registered owner restored during recovery");
+    assert.equal(starts===1&&statuses===0,true,"no automatic intake or status on reload");
+    assert.equal(await status.isDisabled(),true,"registered status needs password again");
+    await input.fill(wrong);
+    await status.click();
+    await attention.waitFor({timeout:TIMEOUT});
+    assert.equal(authStatuses.length,3,"one additional incorrect-password reauth for status");
+    assert.equal(authStatuses[2]>=400,true,"wrong status credential rejected by emulator");
+    assert.equal(statuses,0,"no status HTTP after failed reauth");
+    await marker(page,"unconfirmed",uid);
+    assert.equal(await input.inputValue(),"","failed status password cleared");
+    await input.fill(password);
+    await status.click();
+    await marker(page,"accepted",uid);
+    await panel.getByText("Запрос принят. Завершение удаления не подтверждено.",{exact:true}).waitFor({timeout:TIMEOUT});
+    await page.waitForFunction(key=>localStorage.getItem(key)===null,draftKey(uid),{timeout:TIMEOUT});
+    assert.equal(authStatuses.length===4&&authStatuses[3]===200,true,"explicit status reauth succeeded");
+    assert.equal(starts===1&&statuses===1&&unexpected===0,true,"strict synthetic receipt traffic");
+    assert.equal(await getUid(page)===uid,true,"same registered UID after status receipt");
+    assert.equal(await page.getByRole("button",{name:"Сохранить заметку"}).count(),0,"workspace quarantined");
+    assert.ok((await remoteNotes(page,uid)).includes(baseline),"synthetic receipt is not actual deletion");
+    console.log("PASS AD6.5c.5c: registered recovery reload requires fresh password reauth; invalid credential sends no status, valid credential correlates synthetic receipt and scoped cleanup");
+    console.log("C1_NATIVE_REGISTERED_REAUTH_PASS");
   }finally{await context.close();}
 }
 module.exports={runDeletionBrowserSuite};
