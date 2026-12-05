@@ -25,3 +25,6 @@ Reduced-motion correction (C1/S5): do not assign a positive transition duration 
 
 
 Saved-session navigation (C1/S5): explicit All sessions library navigation takes priority over implicit newest-thread restoration even when the owner snapshot arrives later. Preserve normal Sessions navigation and direct refresh resume behavior, owner-scoped ephemeral intent, no private URL or persistent storage. Use existing sidebar/library and routes; no visual redesign. Navigation correction scoped acceptance at 1d6a7e90: App 32/32 and actual saved library opening PASS; remaining map/chronology matrix pending due to QA locator collision, not a visual redesign.
+
+
+Deletion dialog S5 correction (2026-12-06): use the existing reflect-auth-field password wrapper and reflect-auth-warning confirmation label, with decorative KeyRound and adjacent confirmation text. No new palette, confirmation wording or lifecycle changes. Preserve explicit user confirmation, masked nonempty credentials and the distinction between accepted and completed deletion. Browser acceptance includes 320/390/1440 and existing dark guest/light registered states; remaining full focus and complementary theme coverage must be assessed separately.

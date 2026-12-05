@@ -542,8 +542,26 @@ async function captureDialog(page,panel,dir,label,target){
   const b=p.getBoundingClientRect();
   return a.left>=b.left-2&&a.right<=b.right+2&&a.top>=b.top-2&&a.bottom<=b.bottom+2;
  }),label+": target reachable inside dialog");
+ const passwords=panel.locator('input[type="password"]');
+ // Never expose a filled password. An empty field can be reviewed as rendered.
+ const passwordPresent=await passwords.evaluateAll(elements=>elements.some(el=>el.value.length>0));
+ if(label.startsWith("deletion-")){
+  const formGeometry=await panel.evaluate(el=>{
+   const checkbox=el.querySelector('input[type="checkbox"]');
+   const label=checkbox?.closest('label');
+   const text=label?.querySelector('span');
+   const password=el.querySelector('input[type="password"]');
+   const field=password?.closest('.reflect-auth-field');
+   const a=checkbox?.getBoundingClientRect(),b=text?.getBoundingClientRect();
+   return {consent:!checkbox||Boolean(a&&b&&label&&getComputedStyle(label).display==="flex"&&a.right<=b.left&&Math.abs(a.top-b.top)<=8&&label.getBoundingClientRect().height>=44),
+    password:!password||Boolean(field&&field.getBoundingClientRect().height>=44&&password.getBoundingClientRect().height>=44)};
+  });
+  assert.equal(formGeometry.consent,true,label+": aligned full-size confirmation label");
+  assert.equal(formGeometry.password,true,label+": themed password field");
+  console.log("S5_DELETION_FORM_GEOMETRY_PASS "+label);
+ }
  await page.screenshot({path:path.join(dir,label+".png"),animations:"disabled",caret:"hide",
-  mask:[panel.locator('input[type="password"]')]});
+  mask:passwordPresent?[passwords]:[]});
  console.log("S5_DIALOG_VISUAL_PASS "+label);
 }
 async function captureOpenDialogWidths(page,panel,label,target){
@@ -553,8 +571,9 @@ async function captureOpenDialogWidths(page,panel,label,target){
  const scroll=await panel.evaluate(el=>el.scrollTop);
  const dir=dialogArtifactDir();
  try{
-  for(const width of [1440,390]){
-   await page.setViewportSize({width,height:width===390?844:900});
+  const widths=label.startsWith("deletion-")&&!label.endsWith("-accepted")?[1440,390,320]:[1440,390];
+  for(const width of widths){
+   await page.setViewportSize({width,height:width===1440?900:width===390?844:740});
    await captureDialog(page,panel,dir,label+"-"+width+"-"+mode,target);
   }
  }finally{

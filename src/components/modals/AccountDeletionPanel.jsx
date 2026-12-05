@@ -1,4 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
+import { KeyRound } from 'lucide-react';
 import { reauthenticateDeletionOwner } from '../../hooks/accountDeletionReauth';
 
 // Only explicitly injected demo capability; App does not construct or pass it.
@@ -100,13 +101,16 @@ export default function AccountDeletionPanel({ user, demo, onBack }) {
         (state.canCheckStatus || state.canExplicitRetry))) && (
         <div className="reflect-auth-form">
           {passwordRequired && <label>Текущий пароль для удаления
-            <input type="password" autoComplete="current-password" value={password}
-              disabled={busy} onChange={e => update({ password: e.target.value })}/>
+            <span className="reflect-auth-field">
+              <KeyRound size={19} aria-hidden="true" />
+              <input type="password" autoComplete="current-password" value={password}
+                disabled={busy} onChange={e => update({ password: e.target.value })}/>
+            </span>
           </label>}
-          {(phase === 'idle' || state.canExplicitRetry) && <label>
+          {(phase === 'idle' || state.canExplicitRetry) && <label className="reflect-auth-warning">
             <input type="checkbox" checked={confirmed} disabled={busy}
               onChange={e => update({ confirmed: e.target.checked })}/>
-            Подтверждаю запрос на удаление текущего аккаунта и его данных
+            <span>Подтверждаю запрос на удаление текущего аккаунта и его данных</span>
           </label>}
           {phase === 'idle' && <button type="button" className="reflect-auth-secondary"
             disabled={busy || !eligible('start')} onClick={() => void perform('start')}>
