@@ -1,8 +1,10 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ProtectedDraftControls from '../../components/common/ProtectedDraftControls';
 import ReflectSelect from '../../components/ReflectSelect';
 import { saveSessionReturn } from './sessionReturn';
 import { isArchivedRecord } from '../Archive/archiveSelectors';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 
 const formatDay = value => {
   try {
@@ -25,18 +27,30 @@ export default function SessionReturnCheckIn({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const busyRef = useRef(false);
+  const busyRef = useRef(null);
   const pendingVisitId = useRef(null);
   const protectedDraft = useRef(null);
   const consumedRequestRef = useRef(null);
   const ownerContext = `${userId}:${session?.id || ''}`;
-  const contextRef = useRef(ownerContext);
-  contextRef.current = ownerContext;
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, sessionId: session?.id, ownerScope}),
+    [userId, session?.id, ownerScope]);
+  const active = useRef(binding);
+  active.current = binding;
   useEffect(() => {
+    active.current = binding;
+    busyRef.current = null;
     pendingVisitId.current = null;
+    consumedRequestRef.current = null;
+    setBusy(false);
     setNote(''); setNextStep(''); setGoalId('');
     setError(''); setNotice('');
-  }, [ownerContext]);
+    return () => { if (active.current === binding) active.current = null; };
+  }, [binding]);
+  const current = () => active.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
   // UI options are only owner-loaded, saved, explicitly accepted goals.
   // The Firestore transaction independently revalidates their provenance.
   const archivedSession = isArchivedRecord(session);
@@ -59,7 +73,7 @@ export default function SessionReturnCheckIn({
     consumedRequestRef.current = key;
     setGoalId(requestedGoalId);
     setError('');
-  }, [ownerContext, requestId, requestedGoalId, goals, session]);
+  }, [binding, ownerContext, requestId, requestedGoalId, goals, session]);
   if (!session?.id || !userId) return null;
   const chosenGoalId = acceptedGoals.some(goal => goal.id === goalId) ? goalId : '';
   const entries = Array.isArray(session.returnCheckIns)
@@ -67,7 +81,7 @@ export default function SessionReturnCheckIn({
       entry?.author === 'user' && typeof entry?.text === 'string') : [];
   const submit = async event => {
     event.preventDefault();
-    if (!note.trim() || busyRef.current || archivedSession) return;
+    if (!current() || !note.trim() || busyRef.current === binding || archivedSession) return;
     if (goalId && !chosenGoalId) {
       setError('Связанная цель недоступна. Выберите актуальную цель.');
       return;
@@ -76,29 +90,34 @@ export default function SessionReturnCheckIn({
       setError('Для связанной цели укажите собственный следующий шаг.');
       return;
     }
-    const before = ownerContext;
     pendingVisitId.current ||= crypto.randomUUID();
     const visitId = pendingVisitId.current;
-    busyRef.current = true;
+    busyRef.current = binding;
     setBusy(true); setError(''); setNotice('');
     try {
-      await saveSessionReturn({
+      const args = {
         userId, sessionId: session.id, visitId, note,
         goalId: chosenGoalId || null, nextStep
+      };
+      await runOwnerMutation(ownerScope, userId, () => {
+        assertCurrent();
+        return saveSessionReturn(ownerScope === undefined ? args : {...args, assertCurrent});
       });
-      if (contextRef.current !== before) return;
+      if (!current()) return;
       setNote(''); setNextStep(''); setGoalId('');
       pendingVisitId.current = null;
+      // Draft cleanup has its own admission; do not nest writer locks.
       await protectedDraft.current?.clearAfterCommit();
+      if (!current()) return;
       setNotice('Наблюдение записано. Оно не отправлялось Grok.');
     } catch (failure) {
-      if (contextRef.current === before) {
+      if (current()) {
         setError(failure?.message || 'Не удалось записать наблюдение. Текст сохранён.');
       }
       // Keep both the exact text and visit ID for an explicit safe retry.
     } finally {
-      busyRef.current = false;
-      if (contextRef.current === before) setBusy(false);
+      if (busyRef.current === binding) busyRef.current = null;
+      if (current()) setBusy(false);
     }
   };
   return (
