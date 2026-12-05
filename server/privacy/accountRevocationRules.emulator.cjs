@@ -121,3 +121,87 @@ test("A5.2 client transaction crossing marker commit cannot restore data; earlie
   finally{await fs.terminate(store);await web.deleteApp(client);await db.terminate();await admin.deleteApp(app);}
  }
 });
+
+
+// Actual SDK offline queue crossing a durable server marker. Unlike the
+// browser cooperative-lock case, this writer uses the SDK directly; it
+// must be refused by Rules even though it was enqueued before revocation.
+// No assertion that all internal SDK work or persistent crash queues drain.
+test("C1 actual offline SDK queue cannot commit after server revocation", {timeout:60000},async()=>{
+ const app=admin.initializeApp({projectId:"demo-reflect-r139"},"c1-offline-rules-admin");
+ const db=getFirestore(app),clients=[],refs=[];
+ async function client(name){
+   const app=web.initializeApp({projectId:"demo-reflect-r139",apiKey:"synthetic-only"},name);
+   const a=auth.getAuth(app),store=fs.getFirestore(app);
+   auth.connectAuthEmulator(a,"http://127.0.0.1:19399",{disableWarnings:true});
+   fs.connectFirestoreEmulator(store,"127.0.0.1",19381);
+   const item={app,store,uid:null};clients.push(item);
+   item.uid=(await auth.signInAnonymously(a)).user.uid;
+   return item;
+ }
+ const track=path=>{const ref=db.doc(path);refs.push(ref);return ref;};
+ const root=uid=>"artifacts/reflect-8fdc8/users/"+uid;
+ let stop;
+ try{
+   assert.equal(db.projectId,"demo-reflect-r139");
+   const owner=await client("c1-offline-rules-owner"),foreign=await client("c1-offline-rules-foreign");
+   const old=track(root(owner.uid)+"/diaryNotes/existing"),fresh=track(root(owner.uid)+"/diaryNotes/queued");
+   const other=track(root(foreign.uid)+"/diaryNotes/independent");
+   const marker=track(ROOT+"/"+owner.uid);
+   const oldRef=fs.doc(owner.store,old.path),freshRef=fs.doc(owner.store,fresh.path);
+   await fs.setDoc(oldRef,{value:"baseline"});
+   await fs.setDoc(fs.doc(foreign.store,other.path),{value:"foreign-baseline"});
+   await fs.disableNetwork(owner.store);
+   // Observe actual pending SDK metadata for both update and create.
+   const seen=new Set();
+   let resolvePending,rejectPending,timer;
+   const pending=new Promise((resolve,reject)=>{resolvePending=resolve;rejectPending=reject;});
+   timer=setTimeout(()=>rejectPending(Error("offline SDK metadata deadline")),10000);
+   stop=fs.onSnapshot(fs.collection(owner.store,root(owner.uid)+"/diaryNotes"),
+     {includeMetadataChanges:true},snapshot=>{
+       for(const row of snapshot.docs){
+         if(row.metadata.hasPendingWrites &&
+           ((row.id==="existing"&&row.data().value==="offline-update")||
+            (row.id==="queued"&&row.data().value==="offline-create")))seen.add(row.id);
+       }
+       if(seen.size===2)resolvePending();
+     },rejectPending);
+   let settled=0;
+   const outcome=promise=>promise.then(()=>({ok:true}),error=>({ok:false,code:error.code}))
+     .then(value=>{settled++;return value;});
+   const update=outcome(fs.updateDoc(oldRef,{value:"offline-update"}));
+   const create=outcome(fs.setDoc(freshRef,{value:"offline-create"}));
+   try{await pending;}finally{clearTimeout(timer);stop();stop=undefined;}
+   assert.equal(settled,0,"actual offline SDK promises are still pending");
+   assert.deepEqual((await old.get()).data(),{value:"baseline"});
+   assert.equal((await fresh.get()).exists,false);
+   // Commit the trusted Admin fence while both real SDK mutations are
+   // queued. This is not synthetic browser localStorage or a fake lock.
+   await db.runTransaction(async tx=>{
+     assert.equal((await tx.get(marker)).exists,false);
+     tx.create(marker,{schemaVersion:1});
+   });
+   assert.equal((await marker.get()).exists,true);
+   assert.equal(settled,0,"offline mutations not settled at marker commit");
+   await fs.enableNetwork(owner.store);
+   assert.deepEqual(await Promise.all([update,create]),[
+     {ok:false,code:"permission-denied"},{ok:false,code:"permission-denied"}
+   ]);
+   assert.deepEqual((await old.get()).data(),{value:"baseline"});
+   assert.equal((await fresh.get()).exists,false,"offline create must not resurrect owner data");
+   await assert.rejects(fs.getDocFromServer(oldRef),{code:"permission-denied"});
+   await assert.rejects(fs.setDoc(freshRef,{value:"late"}),{code:"permission-denied"});
+   await fs.updateDoc(fs.doc(foreign.store,other.path),{value:"foreign-updated"});
+   assert.deepEqual((await other.get()).data(),{value:"foreign-updated"});
+   console.log("C1_SDK_OFFLINE_SERVER_FENCE_PASS");
+ }finally{
+   stop?.();
+   try{
+     const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();
+     for(const c of clients)if(c.uid)await getAuth(app).deleteUser(c.uid);
+   }finally{
+     await Promise.all(clients.map(async c=>{await fs.terminate(c.store);await web.deleteApp(c.app);}));
+     await db.terminate();await admin.deleteApp(app);
+   }
+ }
+});
