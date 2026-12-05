@@ -319,7 +319,7 @@ async function runVisualSavedSessionMatrix(page,title){
     const canvas=schema.getByRole("region",{name:"Интерактивная диаграмма связей"});
     await canvas.waitFor({state:"visible"});
     await schema.getByRole("button",{name:"Сбросить масштаб и смещение"}).click();
-    const scale=schema.getByLabel("Масштаб");
+    const scale=schema.getByLabel("Масштаб",{exact:true});
     const initial=await scale.textContent();
     await schema.getByRole("button",{name:"Увеличить масштаб"}).click();
     assert.notEqual(await scale.textContent(),initial);
