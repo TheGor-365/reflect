@@ -608,3 +608,117 @@ test("AD6.3a server-exclusive identity credential boundary feasibility", {timeou
   }finally{await db.terminate();await deleteApp(actual);}
  }
 });
+
+
+// AD6.3a legacy cutover diagnostic: deliberately measure residual provider
+// powers after Admin credential rotation/revocation. Success means the
+// experiment obtained and checked outcomes, NOT that cutover is safe.
+// All accounts and out-of-band codes are generated inside the demo emulator.
+test("AD6.3a legacy credential cutover and pre-issued reset code feasibility", {timeout:90000},async()=>{
+ assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,"127.0.0.1:19399");
+ assert.equal(process.env.GCLOUD_PROJECT,"demo-reflect-r139");
+ const actual=initializeApp({projectId:"demo-reflect-r139"},"ad63-cutover-"+randomUUID());
+ const db=getFirestore(actual),auth=require("firebase-admin/auth").getAuth(actual);
+ const {randomBytes}=require("node:crypto");
+ const secret=()=>randomBytes(32).toString("base64url");
+ const address=()=>randomUUID()+"@example.invalid";
+ const uid="fixture-"+randomUUID(),oldEmail=address(),oldPassword=secret(),newEmail=address(),newPassword=secret();
+ const ref=db.doc("artifacts/reflect-8fdc8/users/"+uid+"/diaryNotes/cutover-baseline");
+ let created=false;
+ const allowedErrors=new Set(["EMAIL_NOT_FOUND","INVALID_PASSWORD","INVALID_LOGIN_CREDENTIALS","INVALID_ID_TOKEN","TOKEN_EXPIRED","USER_DISABLED","USER_NOT_FOUND","INVALID_REFRESH_TOKEN","INVALID_GRANT","INVALID_OOB_CODE","EXPIRED_OOB_CODE","CREDENTIAL_TOO_OLD_LOGIN_AGAIN","INVALID_EMAIL","INVALID_CREDENTIAL"]);
+ async function post(url,body,form=false){
+  const res=await fetch("http://127.0.0.1:19399/"+url,{method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),headers:{"content-type":form?"application/x-www-form-urlencoded":"application/json"},body:form?new URLSearchParams(body).toString():JSON.stringify(body)});
+  const data=await res.json();
+  return {ok:res.ok,status:res.status,data};
+ }
+ const rest=(action,body)=>post("identitytoolkit.googleapis.com/v1/accounts:"+action+"?key=synthetic-only",body);
+ const login=(email,password)=>rest("signInWithPassword",{email,password,returnSecureToken:true});
+ function rejected(label,r){
+  const raw=r.data?.error?.message;
+  const code=typeof raw==="string"?raw.split(" : ")[0]:"";
+  assert.equal(!r.ok&&[400,401,403].includes(r.status)&&allowedErrors.has(code),true,label+": expected explicit provider rejection");
+  assert.equal(Boolean(r.data?.idToken||r.data?.id_token),false,label+": no token");
+  return code;
+ }
+ function mark(label,value){console.log("AD6_3A_LEGACY_CUTOVER "+label+" "+JSON.stringify(value));}
+ try{
+  assert.equal(db.projectId,"demo-reflect-r139");
+  await auth.createUser({uid,email:oldEmail,password:oldPassword});created=true;
+  await ref.set({value:"synthetic-cutover-baseline"});
+  const old=await login(oldEmail,oldPassword);
+  assert.equal(old.ok,true);assert.equal(typeof old.data.idToken,"string");assert.equal(typeof old.data.refreshToken,"string");
+  const claims=await auth.verifyIdToken(old.data.idToken,true);
+  assert.equal(claims.uid===uid,true);
+  // Create a real password-reset action code BEFORE cutover. The emulator
+  // admin inspection API is used only to retrieve this synthetic code.
+  const requested=await rest("sendOobCode",{requestType:"PASSWORD_RESET",email:oldEmail});
+  assert.equal(requested.ok,true,"pre-cutover reset code requested");
+  const codesResponse=await fetch("http://127.0.0.1:19399/emulator/v1/projects/demo-reflect-r139/oobCodes",{redirect:"error",signal:AbortSignal.timeout(10000)});
+  assert.equal(codesResponse.ok,true);
+  const codes=(await codesResponse.json()).oobCodes;
+  const matches=codes.filter(c=>c.email===oldEmail&&c.requestType==="PASSWORD_RESET");
+  assert.equal(matches.length,1,"one synthetic pre-issued reset code");
+  const code=matches[0].oobCode;
+  assert.equal(typeof code,"string");
+  // Use a later whole second so revocation cannot be mistaken for a
+  // boundary equal to the original authentication timestamp.
+  const delay=(claims.auth_time+1)*1000-Date.now()+50;
+  if(delay>0)await new Promise(resolve=>setTimeout(resolve,delay));
+  await auth.updateUser(uid,{email:newEmail,password:newPassword});
+  await auth.revokeRefreshTokens(uid);
+  const migrated=await auth.getUser(uid);
+  assert.equal(migrated.uid===uid&&migrated.email===newEmail,true);
+  assert.ok(Date.parse(migrated.tokensValidAfterTime)>claims.auth_time*1000);
+  assert.deepEqual((await ref.get()).data(),{value:"synthetic-cutover-baseline"});
+  for(const [label,email,password] of [["old-pair",oldEmail,oldPassword],["new-email-old-password",newEmail,oldPassword]]){
+   const r=await login(email,password);mark(label,{denied:rejected(label,r)});
+  }
+  const fresh=await login(newEmail,newPassword);
+  assert.equal(fresh.ok,true);assert.equal((await auth.verifyIdToken(fresh.data.idToken,true)).uid===uid,true);
+  let oldAdminRejected=false;
+  try{await auth.verifyIdToken(old.data.idToken,true);}catch(e){assert.equal(e.code,"auth/id-token-revoked");oldAdminRejected=true;}
+  assert.equal(oldAdminRejected,true,"revocation-aware Admin verifies old token rejected");
+  mark("admin-revocation",{rejected:true});
+  const refresh=await post("securetoken.googleapis.com/v1/token?key=synthetic-only",{grant_type:"refresh_token",refresh_token:old.data.refreshToken},true);
+  if(refresh.ok){
+   assert.equal(typeof refresh.data.id_token,"string");
+   assert.equal((await auth.verifyIdToken(refresh.data.id_token,false)).uid===uid,true);
+   mark("old-refresh",{accepted:true});
+  }else mark("old-refresh",{accepted:false,reason:rejected("old-refresh",refresh)});
+  // Auth REST and Firestore do not necessarily use Admin's revocation
+  // check. Probe benign profile mutation, not deletion or real user data.
+  const change=await rest("update",{idToken:old.data.idToken,displayName:"synthetic-stale-token-change",returnSecureToken:true});
+  if(change.ok){
+   assert.equal((await auth.getUser(uid)).displayName==="synthetic-stale-token-change",true);
+   mark("old-id-mutation",{accepted:true});
+  }else{
+   assert.equal((await auth.getUser(uid)).displayName===migrated.displayName,true);
+   mark("old-id-mutation",{accepted:false,reason:rejected("old-id-mutation",change)});
+  }
+  const read=await fetch("http://127.0.0.1:19381/v1/projects/demo-reflect-r139/databases/(default)/documents/"+ref.path,{redirect:"error",signal:AbortSignal.timeout(10000),headers:{authorization:"Bearer "+old.data.idToken}});
+  const payload=await read.json();
+  if(read.ok){
+   assert.equal(payload?.fields?.value?.stringValue==="synthetic-cutover-baseline",true);
+   mark("old-id-firestore",{accepted:true,status:read.status});
+  }else{
+   assert.equal([401,403].includes(read.status)&&["UNAUTHENTICATED","PERMISSION_DENIED"].includes(payload?.error?.status)&&!payload?.fields,true);
+   mark("old-id-firestore",{accepted:false,status:read.status});
+  }
+  // Apply exactly the code generated before rotation. If it still works,
+  // prove whether it restores a usable password for the SAME UID.
+  const resetPassword=secret();
+  const reset=await rest("resetPassword",{oobCode:code,newPassword:resetPassword});
+  if(reset.ok){
+   const observed=await auth.getUser(uid);
+   const regained=await login(observed.email,resetPassword);
+   assert.equal(regained.ok,true,"accepted reset must grant usable credential");
+   assert.equal((await auth.verifyIdToken(regained.data.idToken,false)).uid===uid,true);
+   mark("preissued-reset",{accepted:true,sameUid:true});
+  }else mark("preissued-reset",{accepted:false,reason:rejected("preissued-reset",reset)});
+  assert.deepEqual((await ref.get()).data(),{value:"synthetic-cutover-baseline"});
+  console.log("AD6_3A_LEGACY_CUTOVER_DIAGNOSTIC_COMPLETE");
+ }finally{
+  try{await ref.delete();if(created)await auth.deleteUser(uid);}
+  finally{await db.terminate();await deleteApp(actual);}
+ }
+});
