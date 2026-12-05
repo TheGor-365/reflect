@@ -837,6 +837,37 @@ async function runBrowserSuite() {
     if (await history.locator(".reflect-journal-version").count() !== 2) {
       throw new Error("Note revision history must preserve original and current versions");
     }
+    // S5 saved session fixture: exactly one synthetic record, only in the
+    // authenticated local demo; never send a provider request or alter Rules.
+    verifyEmulatorProcess();
+    if (!/^[A-Za-z0-9_-]+$/.test(firstUid) || await uidInSidebar(recovered) !== firstUid) {
+      throw new Error("Synthetic saved session owner mismatch");
+    }
+    const savedTitle = "Synthetic saved session visual QA";
+    const savedUrl = "http://127.0.0.1:18081/v1/projects/demo-reflect-auth-qa/databases/(default)/documents/" +
+      "artifacts/reflect-8fdc8/users/" + firstUid + "/sessions/synthetic-s5-visual";
+    const savedToken = await recovered.evaluate(async () => {
+      const { auth } = await import("/src/firebase/config.js");
+      return auth.currentUser?.getIdToken();
+    });
+    if (!savedToken) throw new Error("Missing synthetic saved session token");
+    const string = value => ({stringValue:value});
+    const stamp = value => ({timestampValue:value});
+    const turn = (id,role,content,timestamp) => ({mapValue:{fields:{id:string(id),role:string(role),content:string(content),timestamp:stamp(timestamp)}}});
+    const savedHeaders = {Authorization:"Bearer "+savedToken,"content-type":"application/json"};
+    const saved = await fetch(savedUrl+"?currentDocument.exists=false", {
+      method:"PATCH", headers:savedHeaders, signal:AbortSignal.timeout(15000),
+      body:JSON.stringify({fields:{title:string(savedTitle),createdAt:stamp("2026-11-10T12:00:00Z"),
+        chatHistory:{arrayValue:{values:[turn("synthetic-u","user","Synthetic saved question","2026-11-10T12:00:00Z"),
+          turn("synthetic-a","assistant","Synthetic saved response","2026-11-10T12:01:00Z")]}}}})
+    });
+    if (!saved.ok) throw new Error("Synthetic saved session create failed: HTTP "+saved.status);
+    try {
+      await require("./visual-s5.cjs").runVisualSavedSessionMatrix(recovered,savedTitle);
+    } finally {
+      const removed = await fetch(savedUrl,{method:"DELETE",headers:savedHeaders,signal:AbortSignal.timeout(15000)});
+      if (!removed.ok) throw new Error("Synthetic saved session cleanup failed: HTTP "+removed.status);
+    }
     await recoveredContext.close();
     await recoveryContext.close();
     console.log("PASS: Firestore persisted authored title and immutable original history after same-UID reload");

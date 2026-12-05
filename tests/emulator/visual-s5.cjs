@@ -261,4 +261,83 @@ async function runVisualStateMatrix(page,kind){
  }
  console.log("S5_VISUAL_STATE_MATRIX_COMPLETE "+kind);
 }
-module.exports={runVisualS5,runVisualStateMatrix};
+// Real App with one explicitly synthetic saved session, seeded by the existing
+// authenticated localhost emulator smoke after all prior fixture assertions.
+async function runVisualSavedSessionMatrix(page,title){
+ const app=page.locator(".reflect-app");
+ const originalTheme=await app.getAttribute("data-theme");
+ const originalViewport=page.viewportSize();
+ assert.ok(originalViewport&&["dark","light"].includes(originalTheme));
+ const dir=process.env.CI==="true"&&process.env.RUNNER_TEMP
+  ?path.join(process.env.RUNNER_TEMP,"reflect-s5-visual")
+  :fs.mkdtempSync(path.join(os.tmpdir(),"reflect-s5-saved-"));
+ fs.mkdirSync(dir,{recursive:true});
+ async function theme(mode){
+  if(await app.getAttribute("data-theme")!==mode)
+   await page.getByRole("button",{name:mode==="light"?"Включить светлую тему":"Включить тёмную тему"}).click();
+  await page.waitForFunction(expected=>document.querySelector(".reflect-app")?.dataset.theme===expected,mode);
+ }
+ async function capture(root,label,focus){
+  await root.waitFor({state:"visible"});
+  await page.evaluate(()=>window.scrollTo(0,0));
+  if(focus)await focus.scrollIntoViewIfNeeded();
+  await page.evaluate(async()=>{
+   await document.fonts.ready;
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+  });
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth<=2),label+": no page overflow");
+  const bounds=await root.evaluate(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,width:document.documentElement.clientWidth}});
+  assert.ok(bounds.left>=-2&&bounds.right<=bounds.width+2,label+": screen bounds");
+  await page.screenshot({path:path.join(dir,label+".png"),animations:"disabled",caret:"hide"});
+  console.log("S5_SAVED_SESSION_VISUAL_PASS "+label);
+ }
+ await page.emulateMedia({reducedMotion:"reduce"});
+ try{
+  for(const width of [1440,390]){
+   await page.setViewportSize({width,height:width===390?844:900});
+   for(const mode of ["dark","light"]){
+    await theme(mode);
+    if(width===390)await page.getByRole("button",{name:"Открыть меню"}).click();
+    await page.locator(".reflect-sidebar").getByRole("button",{name:"Все сеансы",exact:true}).click();
+    const library=page.locator(".reflect-session-library");
+    const card=library.locator(".reflect-session-library-card").filter({hasText:title});
+    await card.waitFor({state:"visible"});
+    const search=library.getByRole("searchbox",{name:"Поиск по сохранённым сеансам"});
+    await search.fill(title);
+    assert.equal(await library.locator(".reflect-session-library-card").count(),1);
+    await library.getByRole("button",{name:"Без ответа",exact:true}).click();
+    await library.getByRole("status").filter({hasText:"Не найдено совпадений"}).waitFor();
+    await library.getByRole("button",{name:"С ответом Reflect",exact:true}).click();
+    await card.waitFor({state:"visible"});
+    await search.fill("");
+    await library.getByRole("button",{name:"Все",exact:true}).click();
+    await capture(library,"library-populated-"+width+"-"+mode);
+    await card.getByRole("button",{name:"Хронология: "+title}).click();
+    const schema=page.locator(".reflect-session-schema");
+    const canvas=schema.getByRole("region",{name:"Интерактивная диаграмма связей"});
+    await canvas.waitFor({state:"visible"});
+    await schema.getByRole("button",{name:"Сбросить масштаб и смещение"}).click();
+    const scale=schema.getByLabel("Масштаб");
+    const initial=await scale.textContent();
+    await schema.getByRole("button",{name:"Увеличить масштаб"}).click();
+    assert.notEqual(await scale.textContent(),initial);
+    await schema.getByRole("button",{name:"Сбросить масштаб и смещение"}).click();
+    assert.equal(await scale.textContent(),initial);
+    assert.ok(await canvas.locator(".reflect-journey-node").count()>=3);
+    await capture(schema,"journey-populated-"+width+"-"+mode,canvas);
+    await schema.getByRole("button",{name:"Хронология",exact:true}).click();
+    const table=schema.getByRole("table");
+    await table.getByText("Synthetic saved question", {exact:true}).waitFor();
+    await table.getByText("Synthetic saved response", {exact:true}).waitFor();
+    assert.equal(await table.getByRole("row").count(),3);
+    await capture(schema,"chronology-populated-"+width+"-"+mode,table.getByRole("row").first());
+   }
+  }
+ }finally{
+  await page.setViewportSize(originalViewport);
+  await theme(originalTheme);
+  await page.emulateMedia({reducedMotion:null});
+ }
+ console.log("S5_SAVED_SESSION_MATRIX_COMPLETE");
+}
+module.exports={runVisualS5,runVisualStateMatrix,runVisualSavedSessionMatrix};
