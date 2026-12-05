@@ -92,26 +92,38 @@ export default function SessionMemoryReview({
   };
 
   const inspect = async () => {
-    if (!canInteract || !draftReady || !safeGrant) return;
+    if (!current() || !canInteract || pendingLookup.current === binding || !draftReady || !safeGrant) return;
     const marker = generation.current;
     const requestId = globalThis.crypto?.randomUUID?.();
     if (!requestId) { setNotice('Предпросмотр на этом устройстве недоступен.'); return; }
+    pendingLookup.current = binding;
+    const assertPreviewCurrent = () => {
+      assertCurrent();
+      if (marker !== generation.current || grant.expiresAtMs <= Date.now()) throw Error('permission-denied');
+    };
     setBusy(true); setPreview(null); setAcknowledged(false);
     setExternalApproved(false); setNotice('');
     try {
-      const result = await requestSessionMemoryPreview({
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertPreviewCurrent();
+        return requestSessionMemoryPreview({
         grantId: grant.grantId, sourceId: sessionId, requestId,
         message: draftMessage.trim(),
-        ...(contextLevel === undefined ? {} : { contextLevel })
+          ...(contextLevel === undefined ? {} : { contextLevel })
+        }, {expectedOwner:userId, assertCurrent:assertPreviewCurrent});
       });
-      if (marker !== generation.current) return;
+      if (!current() || marker !== generation.current) return;
+      if (grant.expiresAtMs <= Date.now()) throw Error('permission-denied');
       if (contextLevel !== undefined && result.contextLevel !== contextLevel) {
         throw new Error('preview-tier-mismatch');
       }
       setPreview(result);
       setNotice('Выдержки получены только с сервера Reflect. В Grok они не отправлялись.');
-    } catch { if (marker === generation.current) setNotice(failMessage); }
-    finally { if (marker === generation.current) setBusy(false); }
+    } catch { if (current() && marker === generation.current) setNotice(failMessage); }
+    finally {
+      if (pendingLookup.current === binding) pendingLookup.current = null;
+      if (current() && marker === generation.current) setBusy(false);
+    }
   };
 
   const sendWithHistory = async () => {

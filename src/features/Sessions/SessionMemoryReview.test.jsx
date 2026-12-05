@@ -240,3 +240,29 @@ test('C1 session grant lookup drains and cannot enable preview after seal', asyn
   expect(screen.queryByText(/Разрешение найдено/)).not.toBeInTheDocument();
   expect(mocks.preview).not.toHaveBeenCalled();
 });
+
+
+test('C1 session memory preview holds owner admission and cannot authorize stale history after seal', async () => {
+  const scope=createOwnerDeletionScope(props.userId);
+  const onConfirmHistory=vi.fn();
+  let finish,check,drain,drained=false;
+  mocks.preview.mockImplementationOnce((_payload,options)=>{
+    check=options.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={props.userId}>
+    <SessionMemoryReview {...props} onConfirmHistory={onConfirmHistory}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('button',{name:'Проверить разрешение',hidden:true}));
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Посмотреть до четырёх реплик',hidden:true})).toBeEnabled());
+  fireEvent.click(screen.getByRole('button',{name:'Посмотреть до четырёх реплик',hidden:true}));
+  await waitFor(()=>expect(mocks.preview).toHaveBeenCalledOnce());
+  expect(mocks.preview.mock.lastCall[1]).toEqual(expect.objectContaining({expectedOwner:props.userId,assertCurrent:expect.any(Function)}));
+  await act(async()=>{drain=scope.sealAndDrain(props.userId).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish(one);await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByText('Ранее я уже объяснил ограничение.')).not.toBeInTheDocument();
+  expect(onConfirmHistory).not.toHaveBeenCalled();
+});

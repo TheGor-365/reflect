@@ -1,4 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import { Eye, LockKeyhole } from 'lucide-react';
 import { CONTEXT_SCOPE } from '../../api/contextConsentService';
 import {
@@ -27,18 +29,28 @@ export default function ContextPreviewPanel({
   const [busy, setBusy] = useState(false);
   const [errorCode, setErrorCode] = useState('');
   const generation = useRef(0);
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, grants, loaded, disabled, ownerScope}),
+    [userId, grants, loaded, disabled, ownerScope]);
+  const activeBinding = useRef(binding);
+  activeBinding.current = binding;
+  const pending = useRef(null);
+  const current = () => activeBinding.current === binding && ownerMutationOpen(ownerScope, userId);
 
   // A list refresh, account change or grant revoke invalidates all previews
   // and local confirmation. Do not display a stale preview after revocation.
   useEffect(() => {
     generation.current += 1;
+    activeBinding.current = binding;
+    pending.current = null;
     setSelected('');
     setPreview(null);
     setChecked(false);
     setApprovedHash('');
     setBusy(false);
     setErrorCode('');
-  }, [userId, grants, loaded]);
+    return () => { if (activeBinding.current === binding) activeBinding.current = null; };
+  }, [binding]);
 
   if (!contextPreviewUiEnabled) return null;
   const active = grants.filter(g =>
@@ -65,32 +77,41 @@ export default function ContextPreviewPanel({
   };
 
   const load = async () => {
-    if (!userId || disabled || busy || !selectedGrant) return;
+    if (!current() || disabled || !loaded || busy || pending.current === binding || !selectedGrant) return;
     const marker = generation.current;
     const grant = selectedGrant;
+    pending.current = binding;
+    const assertPreviewCurrent = () => {
+      if (!current() || marker !== generation.current) throw Error('account-admission-blocked');
+      if (grant.expiresAtMs <= Date.now()) throw Error('permission-denied');
+    };
     setBusy(true); setPreview(null); setChecked(false);
     setApprovedHash(''); setErrorCode('');
     try {
-      const result = await requestContextPreview({
-        grantId: grant.grantId, sourceId: grant.sourceId, scope: CONTEXT_SCOPE
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertPreviewCurrent();
+        return requestContextPreview({
+          grantId: grant.grantId, sourceId: grant.sourceId, scope: CONTEXT_SCOPE
+        }, {expectedOwner:userId, assertCurrent:assertPreviewCurrent});
       });
-      if (marker !== generation.current) return;
+      if (!current() || marker !== generation.current) return;
       if (grant.expiresAtMs <= Date.now() || result.sourceId !== grant.sourceId ||
           active.find(g => g.grantId === grant.grantId)?.sourceId !== grant.sourceId) {
         throw new Error('permission-denied');
       }
       setPreview({ ...result, grantId: grant.grantId, expiresAtMs: grant.expiresAtMs });
     } catch (error) {
-      if (marker !== generation.current) return;
+      if (!current() || marker !== generation.current) return;
       setErrorCode(SAFE_CODES.includes(error?.message)
         ? error.message : 'preview-unavailable');
     } finally {
-      if (marker === generation.current) setBusy(false);
+      if (pending.current === binding) pending.current = null;
+      if (current() && marker === generation.current) setBusy(false);
     }
   };
 
   const confirm = () => {
-    if (!preview || !checked || busy ||
+    if (!current() || disabled || !preview || !checked || busy ||
         preview.grantId !== selectedGrant?.grantId ||
         preview.sourceId !== selectedGrant?.sourceId ||
         preview.expiresAtMs <= Date.now()) return;

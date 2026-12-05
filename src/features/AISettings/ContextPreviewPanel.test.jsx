@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import ContextPreviewPanel from './ContextPreviewPanel';
 import { requestContextPreview } from '../../api/contextPreviewService';
 
@@ -59,7 +61,7 @@ test('requires a currently active owner grant and exact source selection', async
   expect(requestContextPreview).toHaveBeenCalledTimes(1);
   expect(requestContextPreview).toHaveBeenCalledWith({
     grantId: GRANT, sourceId: SOURCE, scope: 'session-turns'
-  });
+  }, expect.objectContaining({expectedOwner:'owner-A',assertCurrent:expect.any(Function)}));
   expect(screen.getByText(/Часть истории обрезана/)).toBeInTheDocument();
   const pieces = screen.getAllByText(/Точный текст|Ответ/);
   expect(pieces.length).toBeGreaterThanOrEqual(2);
@@ -132,4 +134,28 @@ test('expired grant cannot be chosen for preview even if stale list is present',
   renderPanel({ grants: [{ ...grants[0], expiresAtMs: 1 }] });
   expect(screen.getByText('Действующих разрешений для просмотра нет.')).toBeInTheDocument();
   expect(requestContextPreview).not.toHaveBeenCalled();
+});
+
+
+test('C1 context preview holds owner admission and hides stale excerpts after seal', async () => {
+  const owner='owner-A',scope=createOwnerDeletionScope(owner);
+  let finish,check,drain,drained=false;
+  requestContextPreview.mockImplementationOnce((_payload,options)=>{
+    check=options.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}>
+    <ContextPreviewPanel userId={owner} loaded grants={grants} choices={choices}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.change(screen.getByRole('combobox'),{target:{value:GRANT}});
+  fireEvent.click(screen.getByRole('button',{name:'Показать точный фрагмент'}));
+  await waitFor(()=>expect(requestContextPreview).toHaveBeenCalledOnce());
+  expect(requestContextPreview).toHaveBeenCalledWith({grantId:GRANT,sourceId:SOURCE,scope:'session-turns'},expect.objectContaining({expectedOwner:owner}));
+  await act(async()=>{drain=scope.sealAndDrain(owner).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish(preview());await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByText(/Точный текст/)).not.toBeInTheDocument();
+  expect(requestContextPreview).toHaveBeenCalledOnce();
 });
