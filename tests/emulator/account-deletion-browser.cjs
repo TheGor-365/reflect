@@ -34,7 +34,7 @@ async function marker(page,phase,uid) {
     return row.schemaVersion===1 && row.uid===uid && row.phase===phase;
   },{key:RECOVERY,phase,uid},{timeout:TIMEOUT});
 }
-async function verifyRemoteNotes(page,uid) {
+async function remoteNotes(page,uid) {
   const token=await page.evaluate(async()=>{
     const {auth}=await import("/src/firebase/config.js");
     return auth.currentUser?.getIdToken();
@@ -42,7 +42,10 @@ async function verifyRemoteNotes(page,uid) {
   assert.ok(token,"same-owner demo SDK token required");
   const response=await fetch("http://127.0.0.1:18081/v1/projects/demo-reflect-auth-qa/databases/(default)/documents/artifacts/reflect-8fdc8/users/"+encodeURIComponent(uid)+"/diaryNotes",{headers:{Authorization:"Bearer "+token},signal:AbortSignal.timeout(10000)});
   assert.equal(response.status,200,"same-owner Firestore read must succeed");
-  const body=JSON.stringify(await response.json());
+  return JSON.stringify(await response.json());
+}
+async function verifyRemoteNotes(page,uid) {
+  const body=await remoteNotes(page,uid);
   assert.ok(body.includes(ORIGINAL),"baseline actually persisted");
   assert.ok(!body.includes(QUEUED),"queued writer must not reach Firestore");
 }
@@ -251,8 +254,112 @@ async function runDeletionBrowserSuite(browser,{protectBrowser,profile,uidInSide
     assert.equal(starts===1 && statuses===1 && unexpected===0,true,"strict synthetic receipt traffic");
     console.log("PASS AD6.5c.5a: same-owner reload and explicit status receipt, scoped local cleanup, accepted quarantine and separate actual Auth/Firestore owner preserved");
     console.log("C1_NATIVE_BROWSER_COMPOSITION_PASS");
+    await runOfflineDeletionSuite(browser,{protectBrowser,profile,uidInSidebar});
   } finally {
     await Promise.allSettled([shared.close(),independent.close()]);
   }
+}
+
+// AD6.5c.5b: actual pending SDK offline mutation; not a synthetic held lock.
+// Only one cooperating browser partition. No crash or remote drain claim.
+async function runOfflineDeletionSuite(browser,{protectBrowser,profile,uidInSidebar}) {
+  const context=await browser.newContext({viewport:{width:1440,height:900},serviceWorkers:"block"});
+  const baseline="Synthetic AD65c5b baseline";
+  const pendingText="Synthetic AD65c5b pending offline note";
+  let uid,starts=0,unexpected=0;
+  try {
+    await setup(context,protectBrowser,async route=>{
+      const request=route.request();
+      let valid=false;
+      try {
+        const authorization=request.headers()["authorization"]||"";
+        const payload=JSON.parse(Buffer.from(authorization.split(".")[1],"base64url").toString());
+        valid=request.url()===API && request.method()==="POST" &&
+          authorization.startsWith("Bearer ") && payload.sub===uid &&
+          request.headers()["x-firebase-appcheck"]==="synthetic-local-browser-fixture-only" &&
+          request.postData()==='{"confirmed":true}';
+      }catch{/* no credentials or payload diagnostics */}
+      if(!valid){unexpected++;await route.abort("blockedbyclient");return;}
+      starts++;
+      await route.fulfill({status:202,json:{status:"accepted"}});
+    });
+    const boot=await diagnosedPage(context);
+    const writer=boot.page;
+    try{
+      await writer.goto(BASE,{waitUntil:"domcontentloaded"});
+      await profile(writer,"Synthetic Offline Deletion");
+    }catch(error){await boot.diagnostic();throw error;}
+    uid=await uidInSidebar(writer);
+    await note(writer,baseline);
+    await visibleNote(writer,baseline);
+    assert.ok((await remoteNotes(writer,uid)).includes(baseline),"baseline confirmed remotely before offline");
+    const deleting=await context.newPage();
+    await deleting.goto(BASE,{waitUntil:"domcontentloaded"});
+    await deleting.getByRole("button",{name:"Synthetic Offline Deletion"}).waitFor({timeout:TIMEOUT});
+    await visibleNote(deleting,baseline);
+    assert.equal(await getUid(deleting)===uid,true,"same real owner in second tab");
+    await writer.evaluate(async key=>{
+      localStorage.setItem(key,"synthetic opaque offline draft");
+      const {db}=await import("/src/firebase/config.js");
+      const {disableNetwork}=await import("/tests/emulator/account-deletion-entry.jsx");
+      await disableNetwork(db);
+    },draftKey(uid));
+    await note(writer,pendingText);
+    // Actual Firestore pending-writes metadata, not optimistic UI alone.
+    await writer.evaluate(async({uid,text})=>{
+      const {db,appId}=await import("/src/firebase/config.js");
+      const {collection,onSnapshot}=await import("/tests/emulator/account-deletion-entry.jsx");
+      await new Promise((resolve,reject)=>{
+        let stop;
+        const finish=(error)=>{clearTimeout(timer);stop?.();error?reject(error):resolve();};
+        const timer=setTimeout(()=>finish(Error("pending SDK write not observed")),10000);
+        stop=onSnapshot(collection(db,"artifacts",appId,"users",uid,"diaryNotes"),
+          {includeMetadataChanges:true},snapshot=>{
+            if(snapshot.docs.some(doc=>doc.metadata.hasPendingWrites &&
+                JSON.stringify(doc.data()).includes(text)))finish();
+          },()=>finish(Error("offline metadata observation failed")));
+      });
+    },{uid,text:pendingText});
+    await deleting.waitForFunction(async lock=>(await navigator.locks.query()).held.some(x=>x.name===lock&&x.mode==="shared"),LOCK,{timeout:TIMEOUT});
+    assert.ok(!(await remoteNotes(deleting,uid)).includes(pendingText),"offline mutation not yet committed");
+    await deleting.getByRole("button",{name:"Аккаунт и вход"}).click();
+    await deleting.getByRole("button",{name:"Удаление аккаунта (демо)"}).click();
+    const panel=deleting.getByRole("dialog",{name:"Удаление аккаунта — демо"});
+    await panel.getByRole("checkbox").check();
+    await panel.getByRole("button",{name:"Отправить запрос на удаление"}).click();
+    await deleting.waitForFunction(async lock=>(await navigator.locks.query()).pending.some(x=>x.name===lock&&x.mode==="exclusive"),LOCK,{timeout:TIMEOUT});
+    assert.equal(starts,0,"no dispatch while real offline SDK promise pending");
+    // Existing admission deadline: only the queued exclusive request aborts.
+    await panel.getByText("Операция не подтверждена. Проверьте состояние запроса.",{exact:true}).waitFor({timeout:TIMEOUT});
+    const locks=await deleting.evaluate(lock=>navigator.locks.query().then(q=>({
+      held:q.held.some(x=>x.name===lock&&x.mode==="shared"),
+      queued:q.pending.some(x=>x.name===lock&&x.mode==="exclusive")
+    })),LOCK);
+    assert.deepEqual(locks,{held:true,queued:false},"offline writer retains lock after deletion queue timeout");
+    assert.equal(starts,0,"timeout never dispatches intake");
+    assert.equal(await deleting.evaluate(key=>localStorage.getItem(key)===null,RECOVERY),true,"no intent before actual dispatch");
+    assert.equal(await deleting.evaluate(key=>localStorage.getItem(key)!==null,draftKey(uid)),true,"timeout preserves local draft");
+    assert.ok(!(await remoteNotes(deleting,uid)).includes(pendingText),"no remote write while SDK offline");
+    console.log("PASS AD6.5c.5b: actual pending offline SDK write retains native shared lock after exclusive queue timeout; no deletion dispatch, recovery marker or draft cleanup");
+    await writer.evaluate(async()=>{
+      const {db}=await import("/src/firebase/config.js");
+      const {enableNetwork,waitForPendingWrites}=await import("/tests/emulator/account-deletion-entry.jsx");
+      await enableNetwork(db);
+      await waitForPendingWrites(db);
+    });
+    await deleting.waitForFunction(async lock=>{const q=await navigator.locks.query();return ![...q.held,...q.pending].some(x=>x.name===lock);},LOCK,{timeout:TIMEOUT});
+    assert.ok((await remoteNotes(deleting,uid)).includes(pendingText),"actual offline write committed after reconnect");
+    assert.equal(starts,0,"reconnect never automatically retries deletion");
+    await panel.getByRole("checkbox").check();
+    await panel.getByRole("button",{name:"Отправить запрос на удаление"}).click();
+    await marker(deleting,"accepted",uid);
+    await panel.getByText("Запрос принят. Завершение удаления не подтверждено.",{exact:true}).waitFor({timeout:TIMEOUT});
+    await writer.getByRole("dialog",{name:"Удаление аккаунта — демо"}).waitFor({timeout:TIMEOUT});
+    await deleting.waitForFunction(key=>localStorage.getItem(key)===null,draftKey(uid),{timeout:TIMEOUT});
+    assert.equal(starts===1&&unexpected===0,true,"exactly one renewed explicit intake after settlement");
+    assert.equal(await writer.getByRole("button",{name:"Сохранить заметку"}).count(),0,"writer workspace quarantined after receipt");
+    console.log("PASS AD6.5c.5b: actual SDK reconnect commits offline note, explicit renewed intake only, scoped cleanup and cross-tab quarantine");
+    console.log("C1_NATIVE_OFFLINE_ADMISSION_PASS");
+  }finally{await context.close();}
 }
 module.exports={runDeletionBrowserSuite};

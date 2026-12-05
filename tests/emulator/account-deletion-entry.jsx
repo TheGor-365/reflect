@@ -62,3 +62,6 @@ root.render(<React.StrictMode><AppErrorBoundary>{entry}</AppErrorBoundary></Reac
 window.addEventListener('pagehide',event=>{
   if (!event.persisted) {unsubscribe();root.unmount();void dispose();}
 },{once:true});
+
+// Test-only canonical Vite SDK exports for offline QA; same module instance as App.
+export { disableNetwork, enableNetwork, waitForPendingWrites, collection, onSnapshot } from 'firebase/firestore';
