@@ -17,7 +17,7 @@ import {
  */
 export default function AccountAccess({
     user, hasLocalData = false, guestProfileOnly = false, welcome = false,
-    signedOut = false, onGuest, onClose, onContinue, onAccountChanged, deletionDemo
+    signedOut = false, onGuest, onClose, onContinue, onAccountChanged, deletionDemo, runSignedOutAuth
 }) {
   const [mode, setMode] = useState(signedOut ? 'login' : 'register');
   const [email, setEmail] = useState('');
@@ -38,15 +38,22 @@ export default function AccountAccess({
     active.current = binding;
     return () => { if (active.current === binding) active.current = null; };
   }, [binding]);
-  const current = () => ownerScope === undefined ||
-    (active.current === binding && ownerMutationOpen(ownerScope, user?.uid));
+  const globalBound = signedOut && ownerScope === undefined && runSignedOutAuth !== undefined;
+  const current = () => ownerScope === undefined
+    ? (!globalBound || active.current === binding)
+    : (active.current === binding && ownerMutationOpen(ownerScope, user?.uid));
   const assertCurrent = () => { if (!current()) throw Error('account-admission-blocked'); };
   // Track owner-initiated operations through SDK settlement, including
   // explicit identity transitions. A new identity is NOT admitted by the
   // old scope; the Auth listener and lifecycle composition own that handoff.
   // Signed-out guest creation and external action codes are separate paths.
   const runBound = (operation, ...args) => ownerScope === undefined
-    ? operation(...args)
+    ? globalBound
+      ? runSignedOutAuth(assertGlobal => {
+        assertCurrent(); assertGlobal();
+        return operation(...args, {assertGlobal: () => { assertCurrent(); assertGlobal(); }});
+      })
+      : operation(...args)
     : runOwnerMutation(ownerScope, user?.uid, () => {
       assertCurrent();
       return operation(...args, {expectedOwner:user?.uid, assertCurrent});

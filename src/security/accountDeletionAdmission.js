@@ -137,3 +137,48 @@ export function createDemoOwnerAdmission({
   });
   return Object.freeze({ assertOpen, recheck, runWriter, runDeletion, workspaceScope });
 }
+
+// Explicit demo-only Auth admission for operations which can start without a
+// UID. Reuse the deletion coordinator's lock, exclusively: do not nest this
+// inside an admitted owner writer. The storage partition and cooperative SDK
+// boundary are the limit of this contract, not provider-level exclusion.
+export function createDemoRecoveryAuthAdmission({
+  enabled = false, origin, recovery, locks, waitMs = 15000
+} = {}) {
+  if (enabled === false) return null;
+  let url;
+  try { url = new URL(origin); } catch { throw blocked(); }
+  if (enabled !== true || url.protocol !== 'http:' || url.hostname !== '127.0.0.1' ||
+      !url.port || url.origin !== origin || typeof recovery?.inspect !== 'function' ||
+      typeof locks?.request !== 'function' || !Number.isSafeInteger(waitMs) ||
+      waitMs < 1 || waitMs > 15000) throw blocked();
+  let sealed = false;
+  function recheck() {
+    if (!sealed) {
+      try {
+        const state = recovery.inspect(null);
+        sealed = state?.status !== 'idle' || state?.suppressAutomaticGuest !== false;
+      } catch { sealed = true; }
+    }
+    return !sealed;
+  }
+  function assertOpen() { if (!recheck()) throw blocked(); }
+  async function run(operation) {
+    if (typeof operation !== 'function') throw blocked();
+    assertOpen();
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), waitMs);
+    try {
+      return await locks.request(ACCOUNT_ADMISSION_LOCK, { mode:'exclusive', signal:controller.signal }, async lock => {
+        clearTimeout(timer);
+        if (controller.signal.aborted || lock?.name !== ACCOUNT_ADMISSION_LOCK || lock.mode !== 'exclusive') throw blocked();
+        assertOpen();
+        const result = await operation(assertOpen);
+        assertOpen();
+        return result;
+      });
+    } finally { clearTimeout(timer); }
+  }
+  recheck();
+  return Object.freeze({ run, recheck });
+}

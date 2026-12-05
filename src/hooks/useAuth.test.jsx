@@ -175,8 +175,8 @@ function recoveryFixture() {
     httpStatus: 202, body: { status: 'accepted' } });
   return { map, storage, recovery, begin, accept };
 }
-function RecoveryHarness({ recovery, capture }) {
-  const state = useAuth({ deletionRecovery: recovery });
+function RecoveryHarness({ recovery, capture, admission }) {
+  const state = useAuth({ deletionRecovery: recovery, authAdmission: admission });
   capture.current = state;
   return <div>
     <span data-testid="blocked">{state.deletionRecoveryBlocked ? 'yes' : 'no'}</span>
@@ -184,9 +184,9 @@ function RecoveryHarness({ recovery, capture }) {
     <span data-testid="recovery-ready">{state.isAuthReady ? 'yes' : 'no'}</span>
   </div>;
 }
-function mountRecovery(recovery) {
+function mountRecovery(recovery, admission) {
   const capture = {};
-  const view = render(<RecoveryHarness recovery={recovery} capture={capture}/>);
+  const view = render(<RecoveryHarness recovery={recovery} capture={capture} admission={admission}/>);
   return { capture, view };
 }
 test.each(['unconfirmed', 'accepted', 'corrupt', 'unavailable'])(
@@ -320,4 +320,66 @@ test('AD6.6 malformed explicit capability fails closed', () => {
   act(() => onChange(null));
   expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
   expect(signInAnonymously).not.toHaveBeenCalled();
+});
+
+
+test('C1 queued automatic guest cannot dispatch after recovery starts',async()=>{
+  const f=recoveryFixture();
+  let release;
+  const admission={recheck:()=>true,run:vi.fn(operation=>new Promise((resolve,reject)=>{
+    release=()=>Promise.resolve().then(()=>operation(()=>{})).then(resolve,reject);
+  }))};
+  mountRecovery(f.recovery,admission);
+  act(()=>onChange(null));
+  expect(admission.run).toHaveBeenCalledOnce();
+  expect(signInAnonymously).not.toHaveBeenCalled();
+  f.begin();
+  await act(async()=>release());
+  expect(signInAnonymously).not.toHaveBeenCalled();
+  expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
+});
+test('C1 explicit guest uses admission and requires actual new principal',async()=>{
+  const f=recoveryFixture();
+  const admission={recheck:()=>true,run:vi.fn(operation=>operation(()=>{}))};
+  const {capture}=mountRecovery(f.recovery,admission);
+  setExplicitlySignedOut();
+  act(()=>onChange(null));
+  const guest={uid:'new-guest',isAnonymous:true};
+  signInAnonymously.mockImplementationOnce(async()=>{auth.currentUser=guest;return {user:guest};});
+  await act(async()=>{await capture.current.startGuestSession();});
+  expect(admission.run).toHaveBeenCalledOnce();
+  expect(screen.getByTestId('recovery-uid')).toHaveTextContent('new-guest');
+});
+test('C1 queued signed-out operation is blocked by durable recovery before dispatch',async()=>{
+  const f=recoveryFixture(),sdk=vi.fn();
+  let release;
+  const admission={recheck:()=>true,run:vi.fn(operation=>new Promise((resolve,reject)=>{
+    release=()=>Promise.resolve().then(()=>operation(()=>{})).then(resolve,reject);
+  }))};
+  const {capture}=mountRecovery(f.recovery,admission);
+  let result;
+  act(()=>{result=capture.current.runSignedOutAuth(sdk);});
+  const rejected=expect(result).rejects.toThrow('account-deletion-recovery-blocked');
+  f.begin();
+  await act(async()=>{await release();await rejected;});
+  expect(sdk).not.toHaveBeenCalled();
+});
+test('C1 global admission rejects malformed capability instead of silently using legacy flow',()=>{
+  const f=recoveryFixture();
+  mountRecovery(f.recovery,null);
+  act(()=>onChange(null));
+  expect(screen.getByTestId('blocked')).toHaveTextContent('yes');
+  expect(signInAnonymously).not.toHaveBeenCalled();
+});
+test('C1 verification recheck does not refresh token for a replaced same-UID principal',async()=>{
+  const f=recoveryFixture();
+  const admission={recheck:()=>true,run:vi.fn(operation=>operation(()=>{}))};
+  const linked={uid:owner,isAnonymous:false,email:'qa@example.test',emailVerified:false};
+  auth.currentUser=linked;
+  reload.mockImplementationOnce(async()=>{linked.emailVerified=true;auth.currentUser={...linked};});
+  mountRecovery(f.recovery,admission);
+  act(()=>onChange(linked));
+  await act(async()=>window.dispatchEvent(new Event('focus')));
+  expect(admission.run).toHaveBeenCalledOnce();
+  expect(getIdToken).not.toHaveBeenCalled();
 });

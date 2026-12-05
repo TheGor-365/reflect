@@ -37,10 +37,10 @@ function LoadErrorView({ message }) {
   return <AppFailureView code={503} message={message} />;
 }
 
-export default function App({ ownerDeletionScope, deletionRecovery } = {}) {
+export default function App({ ownerDeletionScope, deletionRecovery, authAdmission } = {}) {
   // Keep Auth alive outside the optional owner workspace. No production
   // caller passes this capability; AD6.6/6.7 own Auth and intake integration.
-  const authState = useAuth({ deletionRecovery });
+  const authState = useAuth({ deletionRecovery, ...(authAdmission === undefined ? {} : {authAdmission}) });
   if (authState.deletionRecoveryBlocked) return (
     <div role="status">Доступ приостановлен. Завершение удаления не подтверждено.</div>
   );
@@ -52,7 +52,7 @@ export default function App({ ownerDeletionScope, deletionRecovery } = {}) {
 
 function AppWorkspace({ authState }) {
   // --- Auth & Core Data ---
-  const { user, isAuthReady, authError, signedOut, refreshUser, startGuestSession } = authState;
+  const { user, isAuthReady, authError, signedOut, refreshUser, startGuestSession, runSignedOutAuth } = authState;
   const userId = user?.uid;
   const activeOwnerRef = useRef(userId);
   activeOwnerRef.current = userId;
@@ -452,7 +452,7 @@ function AppWorkspace({ authState }) {
   if (signedOut && !userId) {
     return (
       <div className="reflect-app" data-theme={theme}>
-        <AccountAccess user={null} signedOut onGuest={startGuestSession}
+        <AccountAccess user={null} signedOut onGuest={startGuestSession} runSignedOutAuth={runSignedOutAuth}
           onAccountChanged={account => refreshUser?.(account)} />
       </div>
     );

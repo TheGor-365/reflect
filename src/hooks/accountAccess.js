@@ -101,7 +101,7 @@ export async function registerCurrentAnonymous(email, password, { onVerification
   return result.user;
 }
 
-export async function signInExisting(email, password, { hasLocalData = false, expectedOwner, assertCurrent } = {}) {
+export async function signInExisting(email, password, { hasLocalData = false, expectedOwner, assertCurrent, assertGlobal } = {}) {
   validateCredentials(email, password, { creating: false });
   if (hasLocalData) {
     throw new Error('В этом гостевом аккаунте уже есть записи. Сначала привяжите к нему email: вход в другой UID может сделать эти данные недоступными.');
@@ -110,8 +110,13 @@ export async function signInExisting(email, password, { hasLocalData = false, ex
   const options = {expectedOwner, assertCurrent};
   const bound = expectedOwner !== undefined || assertCurrent !== undefined;
   assertBoundAuth(current, options);
+  if (assertGlobal !== undefined) {
+    if (typeof assertGlobal !== 'function' || current || bound) throw Error('account-admission-blocked');
+    assertGlobal();
+  }
   const account = (await signInWithEmailAndPassword(auth, normalizeEmail(email), password)).user;
-  if (bound) {
+  if (assertGlobal !== undefined) assertGlobal();
+  if (bound || assertGlobal !== undefined) {
     // Intentional UID transition: never use the OLD owner as proof of the
     // new identity. Auth listener owns sign-out marker and new workspace.
     // Keep the old admission held until the SDK promise settles.
@@ -156,11 +161,19 @@ export async function requestPasswordReset(email, options) {
     throw new Error('Введите корректный email.');
   }
   const current = auth.currentUser;
-  assertBoundAuth(current, options);
+  const check = () => {
+    assertBoundAuth(current, options);
+    if (options?.assertGlobal !== undefined) {
+      if (typeof options.assertGlobal !== 'function' || current || auth.currentUser !== current)
+        throw Error('account-admission-blocked');
+      options.assertGlobal();
+    }
+  };
+  check();
   applyAuthEmailLocale(auth);
-  assertBoundAuth(current, options);
+  check();
   await sendPasswordResetEmail(auth, normalized);
-  assertBoundAuth(current, options);
+  check();
 }
 
 export async function requestEmailVerification(options) {

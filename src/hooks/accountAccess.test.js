@@ -401,3 +401,24 @@ describe('C1 bound owner-initiated Auth transitions',()=>{
     expect(sendPasswordResetEmail).toHaveBeenCalledOnce();
   });
 });
+
+
+describe('C1 global signed-out Auth admission',()=>{
+  it('blocks signed-out SDK login before dispatch when recovery guard closes',async()=>{
+    auth.currentUser=null;
+    await expect(signInExisting('qa@example.test','synthetic-password',{assertGlobal:()=>{throw Error('account-admission-blocked');}})).rejects.toThrow('account-admission-blocked');
+    expect(signInWithEmailAndPassword).not.toHaveBeenCalled();
+  });
+  it('suppresses late signed-out result without clearing explicit signout marker',async()=>{
+    auth.currentUser=null;setExplicitlySignedOut();
+    let open=true;
+    const account={uid:'registered-owner'};
+    signInWithEmailAndPassword.mockImplementationOnce(async()=>{open=false;auth.currentUser=account;return {user:account};});
+    await expect(signInExisting('qa@example.test','synthetic-password',{assertGlobal:()=>{if(!open)throw Error('account-admission-blocked');}})).rejects.toThrow('account-admission-blocked');
+    expect(isExplicitlySignedOut()).toBe(true);
+  });
+  it('global reset guard cannot operate on a signed-in principal',async()=>{
+    await expect(requestPasswordReset('qa@example.test',{assertGlobal:()=>{}})).rejects.toThrow('account-admission-blocked');
+    expect(sendPasswordResetEmail).not.toHaveBeenCalled();
+  });
+});

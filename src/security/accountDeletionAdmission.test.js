@@ -1,4 +1,4 @@
-import { ACCOUNT_ADMISSION_LOCK, createDemoOwnerAdmission } from './accountDeletionAdmission';
+import { ACCOUNT_ADMISSION_LOCK, createDemoOwnerAdmission, createDemoRecoveryAuthAdmission } from './accountDeletionAdmission';
 import { createOwnerDeletionScope } from './accountDeletionOwnerScope';
 import { ACCOUNT_DELETION_RECOVERY_KEY, createAccountDeletionRecovery } from './accountDeletionRecovery.mjs';
 import { createDemoAccountDeletionTransport } from '../api/accountDeletionTransport.mjs';
@@ -206,4 +206,61 @@ test('AD6.5c.2 invalid confirmation or foreign UID does not seal valid workspace
   expect(tab.scope.isOpen(uid)).toBe(true);
   expect(tab.fetchImpl).not.toHaveBeenCalled();
   expect(await tab.admission.runWriter(uid,()=>true)).toBe(true);
+});
+
+
+test('C1 recovery Auth is explicit loopback-only, lock and recovery required',()=>{
+  const tab=fixture();
+  const options={enabled:true,origin,recovery:tab.recovery,locks:tab.locks};
+  expect(createDemoRecoveryAuthAdmission()).toBeNull();
+  expect(()=>createDemoRecoveryAuthAdmission({...options,origin:'https://example.test'})).toThrow();
+  expect(()=>createDemoRecoveryAuthAdmission({...options,locks:null})).toThrow();
+  expect(()=>createDemoRecoveryAuthAdmission({...options,recovery:null})).toThrow();
+});
+test('C1 recovery Auth holds the shared protocol exclusive lock until SDK settlement',async()=>{
+  const tab=fixture(), active=deferred(), entered=deferred();
+  const gate=createDemoRecoveryAuthAdmission({enabled:true,origin,recovery:tab.recovery,locks:tab.locks});
+  const running=gate.run(()=>{entered.resolve();return active.promise;});
+  await entered.promise;
+  expect(tab.locks.active()).toEqual({shared:0,exclusive:true});
+  const deleting=start(tab);
+  expect(tab.fetchImpl).not.toHaveBeenCalled();
+  active.resolve('settled');
+  await expect(running).resolves.toBe('settled');
+  await expect(deleting).resolves.toMatchObject({outcome:'accepted'});
+  expect(tab.locks.modes).toEqual(['exclusive','exclusive']);
+});
+test('C1 queued recovery Auth is denied after deletion intake',async()=>{
+  const tab=fixture(), active=deferred(), entered=deferred(), sdk=vi.fn();
+  const gate=createDemoRecoveryAuthAdmission({enabled:true,origin,recovery:tab.recovery,locks:tab.locks});
+  const writer=tab.admission.runWriter(uid,()=>{entered.resolve();return active.promise;});
+  await entered.promise;
+  const deleting=start(tab);
+  const queued=expect(gate.run(sdk)).rejects.toThrow('account-admission-blocked');
+  active.resolve(); await writer; await deleting; await queued;
+  expect(sdk).not.toHaveBeenCalled();
+  expect(gate.recheck()).toBe(false);
+});
+test('C1 recovery closure while Auth is running suppresses result and never reopens',async()=>{
+  const tab=fixture(), active=deferred(), entered=deferred();
+  const gate=createDemoRecoveryAuthAdmission({enabled:true,origin,recovery:tab.recovery,locks:tab.locks});
+  const running=expect(gate.run(()=>{entered.resolve();return active.promise;})).rejects.toThrow('account-admission-blocked');
+  await entered.promise;
+  tab.recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true});
+  expect(gate.recheck()).toBe(false);
+  expect(tab.locks.active().exclusive).toBe(true);
+  tab.storage.removeItem(ACCOUNT_DELETION_RECOVERY_KEY);
+  active.resolve();await running;
+  expect(gate.recheck()).toBe(false);
+  expect(tab.locks.active().exclusive).toBe(false);
+});
+test('C1 recovery Auth times out only while queued',async()=>{
+  const tab=fixture(), active=deferred(), entered=deferred(), sdk=vi.fn();
+  const gate=createDemoRecoveryAuthAdmission({enabled:true,origin,recovery:tab.recovery,locks:tab.locks,waitMs:20});
+  const writer=tab.admission.runWriter(uid,()=>{entered.resolve();return active.promise;});
+  await entered.promise;
+  await expect(gate.run(sdk)).rejects.toThrow();
+  expect(sdk).not.toHaveBeenCalled();
+  expect(tab.locks.active()).toEqual({shared:1,exclusive:false});
+  active.resolve();await writer;
 });

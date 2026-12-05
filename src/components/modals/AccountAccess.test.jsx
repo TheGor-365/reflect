@@ -441,3 +441,25 @@ test('C1 explicit sign-out drains and suppresses stale close callback',async()=>
   expect(drained).toBe(true);
   expect(onClose).not.toHaveBeenCalled();
 });
+
+
+test('C1 signed-out login delegates to global recovery admission',async()=>{
+  const guard=vi.fn(),runSignedOutAuth=vi.fn(operation=>operation(guard));
+  signInExisting.mockResolvedValue({uid:'registered-user',isAnonymous:false,emailVerified:true});
+  render(<AccountAccess user={null} signedOut runSignedOutAuth={runSignedOutAuth}/>);
+  fireEvent.change(screen.getByLabelText('Email'),{target:{value:'qa@example.test'}});
+  fireEvent.change(screen.getByLabelText('Пароль'),{target:{value:'synthetic-password'}});
+  fireEvent.click(screen.getByRole('button',{name:'Войти'}));
+  await waitFor(()=>expect(signInExisting).toHaveBeenCalledOnce());
+  expect(runSignedOutAuth).toHaveBeenCalledOnce();
+  expect(signInExisting.mock.lastCall[2]).toEqual({hasLocalData:false,assertGlobal:expect.any(Function)});
+});
+test('C1 signed-out reset cannot dispatch when global admission rejects',async()=>{
+  const runSignedOutAuth=vi.fn(async()=>{throw Error('account-admission-blocked');});
+  render(<AccountAccess user={null} signedOut runSignedOutAuth={runSignedOutAuth}/>);
+  fireEvent.click(screen.getByRole('button',{name:'Забыли пароль?'}));
+  fireEvent.change(screen.getByLabelText('Email для восстановления'),{target:{value:'qa@example.test'}});
+  fireEvent.click(screen.getByRole('button',{name:'Запросить восстановление'}));
+  await waitFor(()=>expect(runSignedOutAuth).toHaveBeenCalledOnce());
+  expect(requestPasswordReset).not.toHaveBeenCalled();
+});
