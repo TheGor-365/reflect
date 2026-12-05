@@ -1,0 +1,115 @@
+{
+  "base": "a20fd38ee3c0563c2bc4e6ecdd2924a44b25c86c",
+  "scope": "C1 AD6.5c.3 recovery event adapter",
+  "status": "candidate only; local validation pending",
+  "files": [
+    {
+      "path": "src/security/accountDeletionRecovery.mjs",
+      "base": "978a7b028439139f8bd7148f1cbea8f5f05b8491",
+      "candidate": "ffb8600a94327a5e9edf74d9485de7c29b65fd28",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-recovery-events-2026-12-05/accountDeletionRecovery.mjs"
+    },
+    {
+      "path": "src/security/accountDeletionRecoveryEvents.js",
+      "base": null,
+      "candidate": "59a7480b5c21ca89fc9c7e9399c67ea1a5e7fc33",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-recovery-events-2026-12-05/accountDeletionRecoveryEvents.js"
+    },
+    {
+      "path": "src/hooks/useAuth.js",
+      "base": "c7025d8e4de6c86a57bba2933d82ef485dcee772",
+      "candidate": "e61c9967a89361607b2fbc0acdf8fd052122218f",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-recovery-events-2026-12-05/useAuth.js"
+    },
+    {
+      "path": "src/hooks/useAuth.test.jsx",
+      "base": "e8eaaf333faf251157b1228371fd355b288f3bac",
+      "candidate": "d877e39995e22d8c91ac1ac179d880c31213a08e",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-recovery-events-2026-12-05/useAuth.test.jsx"
+    },
+    {
+      "path": "src/security/accountDeletionAdmission.test.js",
+      "base": "791873fb5710cec4dfa0cd0a5dadac64aba10be8",
+      "candidate": "a79b3b04ae2cbb345f307624dba87584697c8fe4",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-recovery-events-2026-12-05/accountDeletionAdmission.test.js"
+    },
+    {
+      "path": "tests/accountDeletionRecovery.node.cjs",
+      "base": "1f8ea48b81eb074575a8b099fa7cb7a44de79490",
+      "candidate": "2e69f7a8bb2f6e138944f767f919dd8fd0542198",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-recovery-events-2026-12-05/accountDeletionRecovery.node.cjs"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/security/accountDeletionAdmission.js",
+      "base": "7d35c7da6f01d3d6a2bb5a21b5fa957fda18bd99"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.test.js",
+      "base": "2493ed9e3a294b060ddce2818a825291abab86e1"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/security/accountDeletionDraftFence.js",
+      "base": "3a8ae89c592ea61d6576bfacdd4c2d2b5e907357"
+    },
+    {
+      "path": "src/api/accountDeletionTransport.mjs",
+      "base": "e8ffa86976260d9e1cbda7c189b82cc7d03e9c65"
+    },
+    {
+      "path": "tests/accountDeletionTransport.node.cjs",
+      "base": "39105d4189f2f6e489b6ecb573a9bc032c56d1bc"
+    },
+    {
+      "path": "src/hooks/useFirestore.js",
+      "base": "66f5f4aa9aed023c8df0c02e1c88f688d66fd30b"
+    },
+    {
+      "path": "src/hooks/useFirestore.test.jsx",
+      "base": "db28141e9b46af43452253bcc1a4ac4ce6214d15"
+    },
+    {
+      "path": "src/App.jsx",
+      "base": "68b56aa8899e88a56ba9cdb06283ff562ad4cc45"
+    },
+    {
+      "path": "src/App.test.jsx",
+      "base": "3971921d591c6e2cc99d301f81db1aab113c3029"
+    },
+    {
+      "path": "src/main.jsx",
+      "base": "a168009da3bc9c11a5843dc27c4c0354fd76c362"
+    }
+  ],
+  "tests": [
+    "src/hooks/useAuth.test.jsx",
+    "src/security/accountDeletionAdmission.test.js",
+    "src/security/accountDeletionOwnerScope.test.js",
+    "src/hooks/useFirestore.test.jsx",
+    "src/App.test.jsx"
+  ],
+  "expectedPerSuite": [
+    31,
+    21,
+    4,
+    4,
+    29
+  ],
+  "expectedTestCount": 89,
+  "nodeTests": [
+    "tests/accountDeletionRecovery.node.cjs",
+    "tests/accountDeletionTransport.node.cjs"
+  ],
+  "expectedNodeTestCount": 23,
+  "expectedNewTests": 9,
+  "notes": "Five replacements and one new adapter, 3 runtime and 3 test files. Same-realm storage-capability-scoped subscription after write attempt/readback, no payload; re-read durable state, do not treat events as authority or lock. Storage key/null, focus, pageshow, visible resume, initial check, idempotent detach. useAuth uses adapter only for existing injected recovery; explicit coordinator/global admission adapter test proves registered listener detachment and latch, no fetch. Existing tests that now receive synchronous notifications use act. Coordinator adapter hookup and owner scope handoff require explicit lifecycle composition next; no main.jsx activation, remote/native exclusion, no real Auth or HTTP operations."
+}
