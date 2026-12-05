@@ -74,6 +74,7 @@
   letter-spacing: .16em; color: var(--reflect-muted); margin: 0 0 3px;
 }
 .reflect-topbar-title {
+  color: var(--reflect-ink);
   font-size: clamp(17px, 1.4vw, 21px); line-height: 1.25;
   font-weight: 750; letter-spacing: -.025em; margin: 0; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis;
@@ -258,7 +259,7 @@
   .reflect-workspace .p-6 { padding: 17px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .reflect-app *, .reflect-app *::before, .reflect-app *::after {
+  .reflect-app, .reflect-app *, .reflect-app *::before, .reflect-app *::after {
     animation-duration: .01ms !important; transition-duration: .01ms !important;
     scroll-behavior: auto !important;
   }

@@ -20,6 +20,8 @@ async function runVisualS5(page){
    await page.getByRole("button",{name:value==="light"?"Включить светлую тему":"Включить тёмную тему"}).click();
   }
   await page.waitForFunction(expected=>document.querySelector(".reflect-app")?.dataset.theme===expected,value);
+  const titleColor=await page.locator(".reflect-topbar-title").evaluate(el=>getComputedStyle(el).color);
+  assert.equal(titleColor,value==="dark"?"rgb(235, 243, 255)":"rgb(24, 37, 58)",value+": immediate topbar title ink");
  }
  await page.emulateMedia({reducedMotion:"reduce"});
  for(const width of [1440,390]){
@@ -62,12 +64,13 @@ async function runVisualS5(page){
     return {width:document.documentElement.clientWidth,overflow:document.documentElement.scrollWidth-document.documentElement.clientWidth,
      bg:css.getPropertyValue("--reflect-bg").trim().toLowerCase(),ink:css.getPropertyValue("--reflect-ink").trim().toLowerCase(),
      dock:visible(dock),sidebar:visible(document.querySelector(".reflect-sidebar")),main:visible(main),
-     reduced:matchMedia("(prefers-reduced-motion: reduce)").matches,buttons,emptyReadable};
+     reduced:matchMedia("(prefers-reduced-motion: reduce)").matches,rootTransitionSeconds:css.transitionDuration.split(",").map(v=>parseFloat(v)),buttons,emptyReadable};
    });
    const label=width+"-"+mode;
    assert.ok(metrics.overflow<=2,label+": horizontal page overflow");
    assert.equal(metrics.main,true,label+": main visible");
    assert.equal(metrics.reduced,true,label+": reduced motion preference");
+   assert.ok(metrics.rootTransitionSeconds.every(seconds=>Number.isFinite(seconds)&&seconds<=0.001),label+": root honors reduced motion");
    assert.equal(metrics.bg,mode==="dark"?"#0a1020":"#f4f7fc",label+": background token");
    assert.equal(metrics.ink,mode==="dark"?"#ebf3ff":"#18253a",label+": text token");
    assert.equal(metrics.dock,mobile,label+": dock breakpoint");
@@ -93,9 +96,15 @@ async function runVisualS5(page){
  await skip.focus();
  await page.keyboard.press("Enter");
  await page.waitForFunction(()=>document.activeElement?.id==="reflect-main");
+ // Check both directions without reduced motion as well: the topbar switches
+ // background immediately, so its title must not inherit a transitioning ink.
+ await page.emulateMedia({reducedMotion:"no-preference"});
+ await theme("dark");
+ await theme("light");
  await theme(originalTheme);
  await page.setViewportSize(originalViewport);
  await page.emulateMedia({reducedMotion:null});
+ console.log("S5_TOPBAR_THEME_INK_PASS");
  console.log("S5_VISUAL_DIARY_MATRIX_COMPLETE");
 }
 module.exports={runVisualS5};
