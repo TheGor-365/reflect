@@ -40,7 +40,7 @@ function LoadErrorView({ message }) {
 export default function App({ ownerDeletionScope, deletionRecovery, authAdmission } = {}) {
   // Keep Auth alive outside the optional owner workspace. No production
   // caller passes this capability; AD6.6/6.7 own Auth and intake integration.
-  const authState = useAuth({ deletionRecovery, authAdmission });
+  const authState = useAuth({ deletionRecovery, ...(authAdmission === undefined ? {} : {authAdmission}) });
   if (authState.deletionRecoveryBlocked) return (
     <div role="status">Доступ приостановлен. Завершение удаления не подтверждено.</div>
   );

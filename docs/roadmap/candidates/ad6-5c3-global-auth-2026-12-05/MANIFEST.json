@@ -42,7 +42,7 @@
     {
       "path": "src/App.jsx",
       "base": "7aebf6b962c0d05aea5a2918668e453bb352d6e9",
-      "candidate": "818d7d3b6d8f054f25244fb28f16fe97a5a4a815",
+      "candidate": "68b56aa8899e88a56ba9cdb06283ff562ad4cc45",
       "artifact": "docs/roadmap/candidates/ad6-5c3-global-auth-2026-12-05/App.jsx"
     },
     {
@@ -90,21 +90,27 @@
     {
       "path": "src/api/accountDeletionTransport.mjs",
       "base": "e8ffa86976260d9e1cbda7c189b82cc7d03e9c65"
+    },
+    {
+      "path": "src/App.test.jsx",
+      "base": "3971921d591c6e2cc99d301f81db1aab113c3029"
     }
   ],
   "tests": [
     "src/security/accountDeletionAdmission.test.js",
     "src/hooks/useAuth.test.jsx",
     "src/hooks/accountAccess.test.js",
-    "src/components/modals/AccountAccess.test.jsx"
+    "src/components/modals/AccountAccess.test.jsx",
+    "src/App.test.jsx"
   ],
   "expectedPerSuite": [
     17,
     28,
     41,
-    28
+    28,
+    29
   ],
-  "expectedTestCount": 114,
+  "expectedTestCount": 143,
   "expectedNewTests": 15,
-  "notes": "Nine exact replacements, five runtime and four test files. Explicit loopback-only global Auth admission uses same ACCOUNT_ADMISSION_LOCK in exclusive mode; recovery checked before queue/after acquisition/after settlement, queued timeout only, latch quarantine. Injected useAuth handles automatic and explicit guest, verification poll/token refresh and signed-out login/reset via App/AccountAccess, no nested owner writer lock. Check actual Firebase principal before/after relevant boundaries; no recovery marker cleared by late result. Preserve legacy unbound startup, StrictMode dedup, same-owner policy. Capability not instantiated by main.jsx; AuthActionPage external code completion, event adapter, owner-scope lifecycle handoff and provider-level P0 remain open. Mock-only tests; no actual Auth call or deployment."
+  "notes": "Nine exact replacements, five runtime and four test files. Explicit loopback-only global Auth admission uses same ACCOUNT_ADMISSION_LOCK in exclusive mode; recovery checked before queue/after acquisition/after settlement, queued timeout only, latch quarantine. Injected useAuth handles automatic and explicit guest, verification poll/token refresh and signed-out login/reset via App/AccountAccess, no nested owner writer lock. Check actual Firebase principal before/after relevant boundaries; no recovery marker cleared by late result. Preserve legacy unbound startup, StrictMode dedup, same-owner policy. Capability not instantiated by main.jsx; AuthActionPage external code completion, event adapter, owner-scope lifecycle handoff and provider-level P0 remain open. Mock-only tests; no actual Auth call or deployment. App regression suite included; preserve exact legacy useAuth argument shape when authAdmission is omitted."
 }
