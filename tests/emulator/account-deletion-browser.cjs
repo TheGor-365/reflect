@@ -256,6 +256,7 @@ async function runDeletionBrowserSuite(browser,{protectBrowser,profile,uidInSide
     console.log("C1_NATIVE_BROWSER_COMPOSITION_PASS");
     await runOfflineDeletionSuite(browser,{protectBrowser,profile,uidInSidebar});
     await runRegisteredDeletionSuite(browser,{protectBrowser,profile,uidInSidebar});
+    await runRecoveryNegativeSuite(browser,{protectBrowser,profile,uidInSidebar});
   } finally {
     await Promise.allSettled([shared.close(),independent.close()]);
   }
@@ -478,5 +479,154 @@ async function runRegisteredDeletionSuite(browser,{protectBrowser,profile,uidInS
     console.log("PASS AD6.5c.5c: registered recovery reload requires fresh password reauth; invalid credential sends no status, valid credential correlates synthetic receipt and scoped cleanup");
     console.log("C1_NATIVE_REGISTERED_REAUTH_PASS");
   }finally{await context.close();}
+}
+
+// AD6.7 browser recovery: actual synthetic Auth principals and browser storage.
+// The HTTP responses remain intercepted; no real server deletion or provider
+// identity exclusion claim. Negative markers are intentionally seeded only
+// in isolated QA contexts, never in a production profile.
+async function runRecoveryNegativeSuite(browser,{protectBrowser,profile,uidInSidebar}) {
+  const options={viewport:{width:1440,height:900},serviceWorkers:"block"};
+  const owner=await browser.newContext(options);
+  const foreign=await browser.newContext(options);
+  const signedOut=await browser.newContext(options);
+  let uid,starts=0,statuses=0,unexpected=0;
+  const baseline="Synthetic AD67 recovery baseline";
+  const panelFor=page=>page.getByRole("dialog",{name:"Удаление аккаунта — демо"});
+  const attentionFor=page=>panelFor(page).getByText("Операция не подтверждена. Проверьте состояние запроса.",{exact:true});
+  const idleLocks=page=>page.waitForFunction(async lock=>{
+    const q=await navigator.locks.query();
+    return ![...q.held,...q.pending].some(x=>x.name===lock);
+  },LOCK,{timeout:TIMEOUT});
+  async function assertBlocked(page,expectedUid,key,expectedRaw){
+    const panel=panelFor(page);
+    await panel.getByText("Операция недоступна. Состояние требует проверки.",{exact:true}).waitFor({timeout:TIMEOUT});
+    assert.equal(await getUid(page)===expectedUid,true,"actual Auth identity unchanged in negative recovery");
+    assert.equal(await panel.getByRole("button",{name:"Проверить статус запроса"}).count(),0,"negative recovery cannot check status");
+    assert.equal(await panel.getByRole("button",{name:"Повторить запрос на удаление"}).count(),0,"negative recovery cannot retry");
+    assert.equal(await panel.getByRole("button",{name:"Отправить запрос на удаление"}).count(),0,"negative recovery cannot start");
+    assert.equal(await page.getByRole("button",{name:"Сохранить заметку"}).count(),0,"negative recovery has no workspace");
+    assert.equal(await page.getByRole("button",{name:"Продолжить без регистрации"}).count(),0,"negative recovery has no replacement guest action");
+    assert.equal(await page.evaluate(({key,expectedRaw})=>localStorage.getItem(key)===expectedRaw,{key,expectedRaw}),true,"negative recovery does not rewrite marker");
+    await idleLocks(page);
+  }
+  async function bootProfile(context,name){
+    const boot=await diagnosedPage(context),page=boot.page;
+    try{
+      await page.goto(BASE,{waitUntil:"domcontentloaded"});
+      await profile(page,name);
+    }catch(error){await boot.diagnostic();throw error;}
+    return page;
+  }
+  try{
+    await setup(owner,protectBrowser,async route=>{
+      const request=route.request(),isStatus=request.url()===API+"/status";
+      let valid=false;
+      try{
+        const authorization=request.headers()["authorization"]||"";
+        const payload=JSON.parse(Buffer.from(authorization.split(".")[1],"base64url").toString());
+        valid=authorization.startsWith("Bearer ") && payload.sub===uid &&
+          request.headers()["x-firebase-appcheck"]==="synthetic-local-browser-fixture-only" &&
+          request.method()==="POST" && request.postData()===(isStatus?'{}':'{"confirmed":true}');
+      }catch{/* do not print credentials */}
+      if(!valid){unexpected++;await route.abort("blockedbyclient");return;}
+      if(isStatus){
+        statuses++;
+        await route.fulfill({status:200,json:{status:"not-requested"}});
+      }else{
+        starts++;
+        if(starts===1)await route.abort("failed");
+        else if(starts===2)await route.fulfill({status:202,json:{status:"accepted"}});
+        else{unexpected++;await route.abort("blockedbyclient");}
+      }
+    });
+    const denyReceipt=async route=>{unexpected++;await route.abort("blockedbyclient");};
+    await setup(foreign,protectBrowser,denyReceipt);
+    await setup(signedOut,protectBrowser,denyReceipt);
+    const page=await bootProfile(owner,"Synthetic AD67 Recovery");
+    uid=await uidInSidebar(page);
+    await note(page,baseline);
+    await visibleNote(page,baseline);
+    await page.evaluate(key=>localStorage.setItem(key,"synthetic recovery draft"),draftKey(uid));
+    await page.getByRole("button",{name:"Аккаунт и вход"}).click();
+    await page.getByRole("button",{name:"Удаление аккаунта (демо)"}).click();
+    const panel=panelFor(page);
+    await panel.getByRole("checkbox").check();
+    await panel.getByRole("button",{name:"Отправить запрос на удаление"}).click();
+    await marker(page,"unconfirmed",uid);
+    await attentionFor(page).waitFor({timeout:TIMEOUT});
+    await idleLocks(page);
+    assert.equal(starts===1&&statuses===0&&unexpected===0,true,"one lost intake response only");
+    const raw=await page.evaluate(key=>localStorage.getItem(key),RECOVERY);
+
+    // Actual foreign SDK principal in its own storage partition. Seed only
+    // the copied synthetic marker and opaque draft fixtures before reload.
+    const other=await bootProfile(foreign,"Synthetic AD67 Foreign");
+    const otherUid=await uidInSidebar(other);
+    assert.notEqual(otherUid,uid,"actual distinct owner");
+    await other.evaluate(({key,raw,first,second})=>{
+      localStorage.setItem(key,raw);
+      localStorage.setItem(first,"synthetic pending owner draft");
+      localStorage.setItem(second,"synthetic foreign owner draft");
+    },{key:RECOVERY,raw,first:draftKey(uid),second:draftKey(otherUid)});
+    await other.reload({waitUntil:"domcontentloaded"});
+    await assertBlocked(other,otherUid,RECOVERY,raw);
+    assert.equal(await other.evaluate(keys=>keys.every(k=>localStorage.getItem(k)!==null),[draftKey(uid),draftKey(otherUid)]),true,"foreign recovery never cleans drafts");
+
+    // Actual fresh null Auth; marker is present before application startup.
+    // Record signup requests, not tokens or URL queries.
+    await signedOut.addInitScript(({key,raw})=>{
+      if(location.origin==="http://127.0.0.1:3100")localStorage.setItem(key,raw);
+    },{key:RECOVERY,raw});
+    const empty=await signedOut.newPage();
+    let guestRequests=0;
+    empty.on("request",request=>{
+      const url=new URL(request.url());
+      if(url.origin==="http://127.0.0.1:9099" && url.pathname.endsWith("accounts:signUp") && request.method()==="POST")guestRequests++;
+    });
+    await empty.goto(BASE,{waitUntil:"domcontentloaded"});
+    await assertBlocked(empty,null,RECOVERY,raw);
+    assert.equal(guestRequests,0,"pending recovery suppresses automatic guest signup");
+
+    // Corrupt marker with actual restored SDK owner. No cleanup and no
+    // automatic reopening if this mounted gate later sees marker removal.
+    const corrupt="synthetic-invalid-recovery-record";
+    await other.evaluate(({key,corrupt})=>localStorage.setItem(key,corrupt),{key:RECOVERY,corrupt});
+    await other.reload({waitUntil:"domcontentloaded"});
+    await assertBlocked(other,otherUid,RECOVERY,corrupt);
+    await other.evaluate(key=>{
+      localStorage.removeItem(key);
+      window.dispatchEvent(new Event("focus"));
+    },RECOVERY);
+    await assertBlocked(other,otherUid,RECOVERY,null);
+    assert.equal(await other.evaluate(keys=>keys.every(k=>localStorage.getItem(k)!==null),[draftKey(uid),draftKey(otherUid)]),true,"corrupt recovery never cleans drafts");
+    assert.equal(starts===1&&statuses===0&&unexpected===0,true,"negative contexts generated no deletion HTTP");
+    console.log("PASS AD6.7: real foreign and null Auth sessions plus corrupt storage fail closed; no replacement guest, deletion request, draft cleanup or reopening after marker removal");
+
+    await page.reload({waitUntil:"domcontentloaded"});
+    const status=panel.getByRole("button",{name:"Проверить статус запроса"});
+    const retry=panel.getByRole("button",{name:"Повторить запрос на удаление"});
+    await status.waitFor({timeout:TIMEOUT});
+    assert.equal(await getUid(page)===uid,true,"same actual owner restored");
+    assert.equal(starts===1&&statuses===0,true,"no automatic retry or status after reload");
+    await status.click();
+    await attentionFor(page).waitFor({timeout:TIMEOUT});
+    await idleLocks(page);
+    await marker(page,"unconfirmed",uid);
+    assert.equal(starts===1&&statuses===1&&unexpected===0,true,"not-requested observation does not trigger intake");
+    assert.equal(await page.evaluate(key=>localStorage.getItem(key)!==null,draftKey(uid)),true,"not-requested cannot clear local draft");
+    assert.equal(await retry.isDisabled(),true,"renewed retry requires confirmation");
+    await panel.getByRole("checkbox").check();
+    await retry.click();
+    await marker(page,"accepted",uid);
+    await panel.getByText("Запрос принят. Завершение удаления не подтверждено.",{exact:true}).waitFor({timeout:TIMEOUT});
+    await page.waitForFunction(key=>localStorage.getItem(key)===null,draftKey(uid),{timeout:TIMEOUT});
+    await idleLocks(page);
+    assert.equal(starts===2&&statuses===1&&unexpected===0,true,"one explicit retry only");
+    assert.equal(await getUid(page)===uid,true,"retry preserves SDK identity");
+    assert.ok((await remoteNotes(page,uid)).includes(baseline),"synthetic receipt not remote deletion");
+    console.log("PASS AD6.7: not-requested status preserves unconfirmed intent and draft; only renewed explicit retry accepts synthetic receipt");
+    console.log("C1_NATIVE_RECOVERY_NEGATIVE_PASS");
+  }finally{await Promise.allSettled([owner.close(),foreign.close(),signedOut.close()]);}
 }
 module.exports={runDeletionBrowserSuite};
