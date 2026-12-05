@@ -25,6 +25,7 @@ export function createDemoOwnerLifecycle({
   let snapshot = Object.freeze({status:'pending'});
   let current, retained, target, pending, generation = 0, closed = false, disposed = false;
   let everBound = false;
+  let lastRetainedPhase;
   let retirement = Promise.resolve(true);
   // The exposed global gate belongs to this lifecycle, not to a retired
   // workspace. Disposal/quarantine denies new work and suppresses settlement
@@ -45,8 +46,8 @@ export function createDemoOwnerLifecycle({
       });
     }
   });
-  const publish = (status, scope) => {
-    if (snapshot.status === status && snapshot.scope === scope) return;
+  const publish = (status, scope, changed = false) => {
+    if (!changed && snapshot.status === status && snapshot.scope === scope) return;
     snapshot = Object.freeze({status,...(scope ? {scope} : {})});
     for (const notify of [...subscribers]) {
       if (subscribers.has(notify)) {
@@ -70,7 +71,10 @@ export function createDemoOwnerLifecycle({
       closed = true;
       generation++;
       target = undefined;
-      if (enableDeletionLane && current) retained = current;
+      if (enableDeletionLane && current) {
+        retained = current;
+        lastRetainedPhase = recovery.inspect(retained.uid).status;
+      }
       retire();
     }
     publish('attention');
@@ -79,8 +83,17 @@ export function createDemoOwnerLifecycle({
     if (disposed) return false;
     if (closed) {
       if (retained) {
-        if (!same(retained.principal,retained.uid)) retained = undefined;
-        else if (recovery.inspect(retained.uid).status !== 'idle') retained.allowIdle = false;
+        if (!same(retained.principal,retained.uid)) {
+          retained = undefined;
+          publish('attention',undefined,true);
+        } else {
+          const phase = recovery.inspect(retained.uid).status;
+          if (phase !== 'idle') retained.allowIdle = false;
+          if (phase !== lastRetainedPhase) {
+            lastRetainedPhase = phase;
+            publish('attention',undefined,true);
+          }
+        }
       }
       return false;
     }
@@ -157,6 +170,8 @@ export function createDemoOwnerLifecycle({
       if (enableDeletionLane && !disposed && !everBound && principal &&
           same(principal,principal.uid) && recovery.inspect(principal.uid).status === 'unconfirmed') {
         retained = makeEntry(principal,principal.uid);
+        lastRetainedPhase = recovery.inspect(principal.uid).status;
+        publish('attention',undefined,true);
       }
       return Promise.resolve(snapshot);
     }

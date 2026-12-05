@@ -6,13 +6,15 @@ import { reauthenticateDeletionOwner } from '../../hooks/accountDeletionReauth';
 export function hasDeletionDemo(demo) {
   return demo?.enabled === true && demo.auth &&
     typeof demo.recovery?.inspect === 'function' &&
-    ['start', 'retry', 'checkStatus'].every(k => typeof demo.transport?.[k] === 'function');
+    ('lane' in demo ? typeof demo.lane?.run === 'function' :
+      ['start', 'retry', 'checkStatus'].every(k => typeof demo.transport?.[k] === 'function'));
 }
 export default function AccountDeletionPanel({ user, demo, onBack }) {
   const id = useId();
   const [draft, setDraft] = useState(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
+  const [receipt, setReceipt] = useState(null);
   const pending = useRef(false);
   const mounted = useRef(false);
   const latest = useRef({ user, demo });
@@ -21,7 +23,8 @@ export default function AccountDeletionPanel({ user, demo, onBack }) {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
-  useEffect(() => { setDraft(null); setMessage(null); }, [user, demo]);
+  useEffect(() => { setDraft(null); setMessage(null); setReceipt(null); }, [user, demo]);
+  const retained = demo != null && 'lane' in demo;
   const ready = Boolean(hasDeletionDemo(demo) && user?.uid && demo.auth.currentUser === user);
   const uid = user?.uid;
   const anonymous = user?.isAnonymous;
@@ -47,17 +50,28 @@ export default function AccountDeletionPanel({ user, demo, onBack }) {
     setBusy(true);
     setDraft(null); // Clear the visible password/confirmation before any await.
     setMessage(null);
+    setReceipt(null);
     const same = () => mounted.current && latest.current.user === user &&
       latest.current.demo === demo && demo.auth.currentUser === user &&
       user.uid === uid && user.isAnonymous === anonymous && user.email === email;
     try {
       if (!same()) return;
-      await reauthenticateDeletionOwner({ auth: demo.auth, owner: user, ownerUid: uid,
-        password, confirmed: true });
+      const input = { ownerUid: uid,
+        ...(operation !== 'checkStatus' ? { confirmed: true } : {}) };
+      let result;
+      if (retained) {
+        // The lane owns reauth and transport within one exclusive lock.
+        result = await demo.lane.run(operation, {...input,password});
+      } else {
+        await reauthenticateDeletionOwner({ auth: demo.auth, owner: user, ownerUid: uid,
+          password, confirmed: true });
+        if (!same()) return;
+        result = await demo.transport[operation](input);
+      }
       if (!same()) return;
-      const result = await demo.transport[operation]({ ownerUid: uid,
-        ...(operation !== 'checkStatus' ? { confirmed: true } : {}) });
-      if (!same()) return;
+      if (retained && result?.outcome === 'accepted' && result.status === 'accepted') {
+        setReceipt({owner:user,demo,cleanup:result.localCleanup});
+      }
       if (result?.outcome !== 'accepted') {
         setMessage({ owner: user, demo, text: 'Операция не подтверждена. Проверьте состояние запроса.' });
       }
@@ -72,7 +86,11 @@ export default function AccountDeletionPanel({ user, demo, onBack }) {
     <section className="reflect-auth-card" role="dialog" aria-modal="true" aria-labelledby={id}>
       <h1 id={id}>Удаление аккаунта — демо</h1>
       <p className="reflect-auth-notice">Запрос на удаление необратим после принятия. Принятие запроса не означает завершение удаления.</p>
-      {phase === 'accepted' && <p role="status">Запрос принят. Завершение удаления не подтверждено.</p>}
+      {phase === 'accepted' && <p role="status">{!retained || (receipt?.owner === user && receipt?.demo === demo)
+        ? 'Запрос принят. Завершение удаления не подтверждено.'
+        : 'Локальная запись о принятии запроса. Завершение удаления не подтверждено.'}</p>}
+      {retained && phase === 'accepted' && receipt?.owner === user && receipt?.demo === demo &&
+        receipt.cleanup === 'attention' && <p role="alert">Локальная очистка не подтверждена. Не повторяйте запрос автоматически.</p>}
       {phase === 'unconfirmed' && <p role="status">Результат запроса не подтверждён. Не создавайте новый аккаунт для восстановления.</p>}
       {(!ready || !['idle', 'accepted', 'unconfirmed'].includes(phase)) &&
         <p role="alert">Операция недоступна. Состояние требует проверки.</p>}

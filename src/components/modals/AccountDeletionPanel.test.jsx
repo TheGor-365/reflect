@@ -1,6 +1,9 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import AccountDeletionPanel from './AccountDeletionPanel';
+import AccountDeletionRecoveryGate from './AccountDeletionRecoveryGate';
+import { createDemoOwnerLifecycle } from '../../security/accountDeletionOwnerLifecycle';
+import { ACCOUNT_DELETION_RECOVERY_KEY } from '../../security/accountDeletionRecovery.mjs';
 import AccountAccess from './AccountAccess';
 import { reauthenticateDeletionOwner } from '../../hooks/accountDeletionReauth';
 import { createAccountDeletionRecovery } from '../../security/accountDeletionRecovery.mjs';
@@ -228,4 +231,89 @@ test('AD6.4b AccountAccess default-off, explicit settings entry only and exclusi
   click('Отмена');
   expect(screen.getByRole('heading', { name: 'Ваш аккаунт' })).toBeInTheDocument();
   expect(f.fetchImpl).not.toHaveBeenCalled();
+});
+
+
+function gateFixture(guest=false, pending=false, reauthenticate=reauthenticateDeletionOwner) {
+  const f=fixture(guest);
+  if(pending)begin(f);
+  const storage={getItem:k=>f.map.get(k)??null,setItem:(k,v)=>f.map.set(k,v)};
+  // Single-operation deterministic lock stub; contention covered by admission suite.
+  const locks={request:async(name,{mode},callback)=>callback({name,mode})};
+  const lifecycle=createDemoOwnerLifecycle({enabled:true,origin:'http://127.0.0.1:3456',
+    auth:f.auth,storage,locks,transport:f.demo.transport,windowTarget:window,documentTarget:document,
+    enableDeletionLane:true,reauthenticate});
+  return {...f,lifecycle};
+}
+const gateShow=(f,props={})=>render(<AccountDeletionRecoveryGate lifecycle={f.lifecycle}
+  auth={f.auth} principal={f.user} {...props}/>);
+test('AD6.5c.4c recovery gate mounts outside workspace, delegates once and remains after quarantine',async()=>{
+  const f=gateFixture();
+  await f.lifecycle.observe(f.user);
+  const back=vi.fn();
+  const view=gateShow(f,{requested:true,onBack:back});
+  password();confirm();click(startLabel);
+  await screen.findByText('Запрос принят. Завершение удаления не подтверждено.');
+  expect(f.lifecycle.getSnapshot().status).toBe('attention');
+  expect(sdk.reauth).toHaveBeenCalledOnce();
+  expect(f.fetchImpl).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('button',{name:'Отмена'})).toBeNull();
+  view.rerender(<AccountDeletionRecoveryGate lifecycle={f.lifecycle} auth={f.auth} principal={f.user}/>);
+  expect(screen.getByText(/Завершение удаления не подтверждено/)).toBeInTheDocument();
+  expect([...f.map.values()].join('')).not.toContain('synthetic-password');
+  view.unmount();await f.lifecycle.dispose();
+});
+test('AD6.5c.4c pending reload exposes lane after actual observation without automatic dispatch',async()=>{
+  const f=gateFixture(true,true),view=gateShow(f);
+  expect(screen.queryByRole('button',{name:statusLabel})).toBeNull();
+  await act(async()=>{await f.lifecycle.observe(f.user);});
+  expect(screen.getByRole('button',{name:statusLabel})).toBeEnabled();
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  f.fetchImpl.mockResolvedValueOnce(response(200,{status:'accepted'}));
+  click(statusLabel);
+  await screen.findByText('Запрос принят. Завершение удаления не подтверждено.');
+  expect(f.fetchImpl).toHaveBeenCalledOnce();
+  expect(sdk.reauth).not.toHaveBeenCalled();
+  view.unmount();await f.lifecycle.dispose();
+});
+test('AD6.5c.4c storage resume reflects local acceptance without presenting correlated receipt',async()=>{
+  const f=gateFixture(true,true);await f.lifecycle.observe(f.user);
+  const view=gateShow(f);
+  f.map.set(ACCOUNT_DELETION_RECOVERY_KEY,JSON.stringify({schemaVersion:1,uid:f.user.uid,phase:'accepted'}));
+  act(()=>window.dispatchEvent(new Event('pageshow')));
+  expect(screen.getByText(/Локальная запись о принятии запроса/)).toBeInTheDocument();
+  expect(screen.queryByRole('button',{name:retryLabel})).toBeNull();
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  view.unmount();await f.lifecycle.dispose();
+});
+test('AD6.5c.4c principal loss removes retained actions without exposing old owner',async()=>{
+  const f=gateFixture(true,true);await f.lifecycle.observe(f.user);
+  const view=gateShow(f);
+  f.auth.currentUser={...f.user};
+  act(()=>window.dispatchEvent(new Event('focus')));
+  expect(screen.getByRole('alert')).toHaveTextContent('Операция недоступна');
+  expect(screen.queryByRole('button',{name:statusLabel})).toBeNull();
+  expect(screen.queryByText(f.user.uid)).toBeNull();
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  view.unmount();await f.lifecycle.dispose();
+});
+test('AD6.5c.4c explicit malformed lane cannot fall back to direct transport',()=>{
+  const f=fixture(true);
+  render(<AccountDeletionPanel user={f.user} demo={{...f.demo,lane:null}}/>);
+  expect(screen.queryByRole('button',{name:startLabel})).toBeNull();
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+});
+test('AD6.5c.4c local cleanup attention is independent of accepted result',async()=>{
+  const f=fixture(true);
+  const lane={run:vi.fn(async()=>{
+    begin(f);f.recovery.observeResponse({ownerUid:f.user.uid,operation:'intake',httpStatus:202,body:{status:'accepted'}});
+    return {outcome:'accepted',status:'accepted',localCleanup:'attention'};
+  })};
+  render(<AccountDeletionPanel user={f.user} demo={{...f.demo,lane}}/>);
+  confirm();click(startLabel);
+  expect(await screen.findByText(/Локальная очистка не подтверждена/)).toBeInTheDocument();
+  expect(screen.getByText('Запрос принят. Завершение удаления не подтверждено.')).toBeInTheDocument();
+  expect(lane.run).toHaveBeenCalledExactlyOnceWith('start',{ownerUid:f.user.uid,confirmed:true,password:''});
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  expect(sdk.reauth).not.toHaveBeenCalled();
 });
