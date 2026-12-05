@@ -101,9 +101,12 @@ test.each([
   completeEmailVerification.mockResolvedValue(undefined);
   show(mode);
   fireEvent.click(screen.getByRole('button', { name: button }));
-  await waitFor(() => expect(completeEmailVerification).toHaveBeenCalledWith(code));
+  const status = await screen.findByRole('status');
+  expect(status).toHaveTextContent(mode === 'recoverEmail'
+    ? 'Восстановление адреса подтверждено.'
+    : 'Новый email подтверждён.');
+  expect(completeEmailVerification).toHaveBeenCalledWith(code);
   expect(completeEmailVerification).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole('status')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: button })).not.toBeInTheDocument();
   expect(completePasswordReset).not.toHaveBeenCalled();
 });
@@ -127,11 +130,12 @@ test('password reset never transmits mismatched passwords or a raw error to UI',
     target: { value: 'correct-synthetic-password' }
   });
   fireEvent.submit(screen.getByRole('button', { name: 'Сохранить новый пароль' }).closest('form'));
-  await waitFor(() => expect(completePasswordReset).toHaveBeenCalledWith(
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('Ссылка недействительна');
+  expect(alert.textContent).not.toContain(code);
+  expect(completePasswordReset).toHaveBeenCalledExactlyOnceWith(
     code, 'correct-synthetic-password'
-  ));
-  expect(screen.getByRole('alert')).toHaveTextContent('Ссылка недействительна');
-  expect(screen.getByRole('alert').textContent).not.toContain(code);
+  );
   expect(screen.getByLabelText('Новый пароль', { selector: 'input' })).toHaveValue('');
 });
 

@@ -1,7 +1,7 @@
 {
   "base": "768d9952eb635bbc00141e86c1527bbda78b7aaa",
   "scope": "C1 AD6.5c.3 external email actions",
-  "status": "candidate only; local validation pending",
+  "status": "corrected candidate only; local validation pending; previous a76ce067 70/73",
   "files": [
     {
       "path": "src/components/auth/AuthActionPage.jsx",
@@ -18,7 +18,7 @@
     {
       "path": "src/components/auth/AuthActionPage.test.jsx",
       "base": "26de85bfacbbd70860df8c251e76fb1404910ebd",
-      "candidate": "89406c5b07e3fba0eb706116366106cb648bccaa",
+      "candidate": "d746cf78ad5c44e1936d8a117041815e7f06bb20",
       "artifact": "docs/roadmap/candidates/ad6-5c3-external-auth-2026-12-05/AuthActionPage.test.jsx"
     },
     {
@@ -70,5 +70,5 @@
   ],
   "expectedTestCount": 73,
   "expectedNewTests": 11,
-  "notes": "Four exact replacements, two runtime and two test files. AuthActionPage accepts explicitly injected global recovery admission, not an owner scope; one admitted operation includes checkActionCode, code consumption or password reset, reconciliation reload and token refresh. Recheck before/after SDK calls, suppress stale success/navigation, strict principal comparison for verified account return, preserve StrictMode one-shot verification and unbound legacy behavior. Bound manual action not replayed after attempted dispatch. URL parsing/scrubbing untouched; code and password remain volatile. No inference of code owner from current browser UID, no provider-level exclusion claim, no main.jsx wiring, no real Auth actions or deployment. Next recovery event adapter and lifecycle composition; external browsers outside same storage/lock partition remain P0. Supersedes untested 76d7836b; capability replacement or injection during pending validation fails closed, including legacy-to-bound transition."
+  "notes": "Four exact replacements, two runtime and two test files. AuthActionPage accepts explicitly injected global recovery admission, not an owner scope; one admitted operation includes checkActionCode, code consumption or password reset, reconciliation reload and token refresh. Recheck before/after SDK calls, suppress stale success/navigation, strict principal comparison for verified account return, preserve StrictMode one-shot verification and unbound legacy behavior. Bound manual action not replayed after attempted dispatch. URL parsing/scrubbing untouched; code and password remain volatile. No inference of code owner from current browser UID, no provider-level exclusion claim, no main.jsx wiring, no real Auth actions or deployment. Next recovery event adapter and lifecycle composition; external browsers outside same storage/lock partition remain P0. Supersedes untested 76d7836b; capability replacement or injection during pending validation fails closed, including legacy-to-bound transition. Owner first run a76ce067: 70/73, actionIntent11/11, accountAccess44/44, AuthActionPage15/18, all 11 new tests PASS, 11 baseline/4 candidate hashes and postflight PASS, Vitest5.1.0 1.82s, log /tmp/reflect-c1-external-auth.iI5xKV9N/logs/vitest.log. Three legacy assertions observed busy DOM before async settlement. Correct only AuthActionPage.test.jsx: await final accessible status/alert, verify exact expected success text and exactly one reset dispatch. Runtime blobs, other tests and counts unchanged. Supersedes failed a76ce067; rerun full changed AuthActionPage suite plus two manifest regression suites for exact corrected candidate. No skipped tests."
 }
