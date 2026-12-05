@@ -48,10 +48,21 @@ async function runVisualS5(page){
      return {x:r.x,y:r.y,w:r.width,h:r.height,right:r.right,bottom:r.bottom,current:el.getAttribute("aria-current")==="page"};
     });
     const main=document.querySelector("#reflect-main");
+    const rail=document.querySelector(".reflect-sidebar-scroll");
+    const empty=document.querySelector(".reflect-session-history > .reflect-sidebar-empty");
+    const history=empty?.parentElement;
+    const footer=document.querySelector(".reflect-sidebar-footer");
+    const emptyRect=empty?.getBoundingClientRect();
+    const railRect=rail?.getBoundingClientRect();
+    const historyRect=history?.getBoundingClientRect();
+    const footerRect=footer?.getBoundingClientRect();
+    const emptyReadable=!!(emptyRect&&railRect&&historyRect&&footerRect&&
+     emptyRect.top>=Math.max(railRect.top,historyRect.top)-1&&
+     emptyRect.bottom<=Math.min(railRect.bottom,historyRect.bottom,footerRect.top)+1);
     return {width:document.documentElement.clientWidth,overflow:document.documentElement.scrollWidth-document.documentElement.clientWidth,
      bg:css.getPropertyValue("--reflect-bg").trim().toLowerCase(),ink:css.getPropertyValue("--reflect-ink").trim().toLowerCase(),
      dock:visible(dock),sidebar:visible(document.querySelector(".reflect-sidebar")),main:visible(main),
-     reduced:matchMedia("(prefers-reduced-motion: reduce)").matches,buttons};
+     reduced:matchMedia("(prefers-reduced-motion: reduce)").matches,buttons,emptyReadable};
    });
    const label=width+"-"+mode;
    assert.ok(metrics.overflow<=2,label+": horizontal page overflow");
@@ -69,7 +80,10 @@ async function runVisualS5(page){
      assert.ok(b.x>=-1&&b.right<=metrics.width+1&&b.y>=-1&&b.bottom<=845,label+": dock target in viewport");
     }
     assert.ok(Math.max(...metrics.buttons.map(b=>b.y))-Math.min(...metrics.buttons.map(b=>b.y))<=2,label+": dock stays on one row");
-   }else assert.equal(metrics.sidebar,true,label+": desktop sidebar visible");
+   }else {
+    assert.equal(metrics.sidebar,true,label+": desktop sidebar visible");
+    assert.equal(metrics.emptyReadable,true,label+": empty session history fully visible above footer");
+   }
    await page.screenshot({path:path.join(dir,"diary-"+label+".png"),animations:"disabled",caret:"hide"});
    console.log("S5_VISUAL_DIARY_PASS "+label);
   }
