@@ -1,0 +1,110 @@
+{
+  "base": "48d7bf697d808fcd6166bf952707a2868baa0958",
+  "scope": "C1 AD6.5c.3 recovery-aware global Auth admission (signed-out login/reset, guest startup, verification polling)",
+  "status": "candidate only; local validation pending",
+  "files": [
+    {
+      "path": "src/security/accountDeletionAdmission.js",
+      "base": "98cf426b25068fef08a971d3e35b64819b75d9ec",
+      "candidate": "7d35c7da6f01d3d6a2bb5a21b5fa957fda18bd99",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-global-auth-2026-12-05/accountDeletionAdmission.js"
+    },
+    {
+      "path": "src/security/accountDeletionAdmission.test.js",
+      "base": "4926e5cf693b5065b420778ed3d2450d9226fd5c",
+      "candidate": "791873fb5710cec4dfa0cd0a5dadac64aba10be8",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-global-auth-2026-12-05/accountDeletionAdmission.test.js"
+    },
+    {
+      "path": "src/hooks/useAuth.js",
+      "base": "04600e74a912352967bb7b7307a0704d1b7270c1",
+      "candidate": "c7025d8e4de6c86a57bba2933d82ef485dcee772",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-global-auth-2026-12-05/useAuth.js"
+    },
+    {
+      "path": "src/hooks/useAuth.test.jsx",
+      "base": "6eded4651d130ecc811a405b39f710b2e68945fe",
+      "candidate": "e8eaaf333faf251157b1228371fd355b288f3bac",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-global-auth-2026-12-05/useAuth.test.jsx"
+    },
+    {
+      "path": "src/hooks/accountAccess.js",
+      "base": "d664265dc905a959e746c1f7b19443b58376e99b",
+      "candidate": "645fe093d9a0b8f4ce6f14e2569129569441485e",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-global-auth-2026-12-05/accountAccess.js"
+    },
+    {
+      "path": "src/components/modals/AccountAccess.jsx",
+      "base": "367a5bc2808975addc884bcbf1acb6a4c3641125",
+      "candidate": "ba0d28b15b5849f64dc76717da58eae6529a2e2a",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-global-auth-2026-12-05/AccountAccess.jsx"
+    },
+    {
+      "path": "src/App.jsx",
+      "base": "7aebf6b962c0d05aea5a2918668e453bb352d6e9",
+      "candidate": "818d7d3b6d8f054f25244fb28f16fe97a5a4a815",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-global-auth-2026-12-05/App.jsx"
+    },
+    {
+      "path": "src/hooks/accountAccess.test.js",
+      "base": "1b69d35d2fbbe93075cd4c186da4bcf40d51624e",
+      "candidate": "f991aca1e7f5cf1701458926ae838075b766f544",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-global-auth-2026-12-05/accountAccess.test.js"
+    },
+    {
+      "path": "src/components/modals/AccountAccess.test.jsx",
+      "base": "4157bf55ca0a8dda6b0331c75f3d7f91e2b036d8",
+      "candidate": "f1c8c5cd39b27b281c48e5f008f414a5bcdfca30",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-global-auth-2026-12-05/AccountAccess.test.jsx"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/security/ownerMutationAdmission.js",
+      "base": "87003b06d3cc9f446693221893c6aaf7444f6635"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/security/accountDeletionRecovery.mjs",
+      "base": "978a7b028439139f8bd7148f1cbea8f5f05b8491"
+    },
+    {
+      "path": "src/hooks/accountSession.js",
+      "base": "38228e5d563ef4574e5e94438ad8a67cf011bf61"
+    },
+    {
+      "path": "src/main.jsx",
+      "base": "a168009da3bc9c11a5843dc27c4c0354fd76c362"
+    },
+    {
+      "path": "src/components/auth/AuthActionPage.jsx",
+      "base": "e5db4119ca6a9903141ed08b6c729acdb3cddbad"
+    },
+    {
+      "path": "src/api/accountDeletionTransport.mjs",
+      "base": "e8ffa86976260d9e1cbda7c189b82cc7d03e9c65"
+    }
+  ],
+  "tests": [
+    "src/security/accountDeletionAdmission.test.js",
+    "src/hooks/useAuth.test.jsx",
+    "src/hooks/accountAccess.test.js",
+    "src/components/modals/AccountAccess.test.jsx"
+  ],
+  "expectedPerSuite": [
+    17,
+    28,
+    41,
+    28
+  ],
+  "expectedTestCount": 114,
+  "expectedNewTests": 15,
+  "notes": "Nine exact replacements, five runtime and four test files. Explicit loopback-only global Auth admission uses same ACCOUNT_ADMISSION_LOCK in exclusive mode; recovery checked before queue/after acquisition/after settlement, queued timeout only, latch quarantine. Injected useAuth handles automatic and explicit guest, verification poll/token refresh and signed-out login/reset via App/AccountAccess, no nested owner writer lock. Check actual Firebase principal before/after relevant boundaries; no recovery marker cleared by late result. Preserve legacy unbound startup, StrictMode dedup, same-owner policy. Capability not instantiated by main.jsx; AuthActionPage external code completion, event adapter, owner-scope lifecycle handoff and provider-level P0 remain open. Mock-only tests; no actual Auth call or deployment."
+}
