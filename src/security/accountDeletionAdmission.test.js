@@ -1,5 +1,6 @@
 import { ACCOUNT_ADMISSION_LOCK, createDemoOwnerAdmission, createDemoRecoveryAuthAdmission } from './accountDeletionAdmission';
 import { createOwnerDeletionScope } from './accountDeletionOwnerScope';
+import { createDemoOwnerLifecycle } from './accountDeletionOwnerLifecycle';
 import { attachAccountRecoveryEvents } from './accountDeletionRecoveryEvents';
 import { ACCOUNT_DELETION_RECOVERY_KEY, createAccountDeletionRecovery } from './accountDeletionRecovery.mjs';
 import { createDemoAccountDeletionTransport } from '../api/accountDeletionTransport.mjs';
@@ -331,4 +332,130 @@ test('C1 event adapter on setup failure releases registered listeners',()=>{
   tab.recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true});
   events.windowTarget.dispatchEvent(new Event('focus'));
   expect(recheck).toHaveBeenCalledOnce();
+});
+
+
+function lifecycleFixture() {
+  const tab=fixture(),events=eventFixture();
+  const options={...tab.options,...events};
+  const lifecycle=createDemoOwnerLifecycle(options);
+  return {...tab,...events,lifecycle,lifecycleOptions:options};
+}
+test('C1 lifecycle is explicitly enabled and only accepts the actual principal',async()=>{
+  const f=lifecycleFixture(),l=f.lifecycle;
+  expect(createDemoOwnerLifecycle()).toBeNull();
+  expect(()=>createDemoOwnerLifecycle({...f.lifecycleOptions,origin:'https://example.test'})).toThrow();
+  await l.observe({uid});
+  expect(l.getSnapshot().status).toBe('pending');
+  const ready=await l.observe(f.auth.currentUser);
+  expect(ready.status).toBe('ready');
+  expect(ready.scope.isOpen(uid)).toBe(true);
+  expect((await l.observe(f.auth.currentUser)).scope).toBe(ready.scope);
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  await l.dispose();
+});
+test('C1 lifecycle seals and detaches old owner synchronously and waits for admitted work before new scope',async()=>{
+  const f=lifecycleFixture(),l=f.lifecycle;
+  const old=(await l.observe(f.auth.currentUser)).scope;
+  const running=deferred(),entered=deferred(),detach=vi.fn();
+  old.registerDetach(uid,detach);
+  const work=old.runWriter(uid,()=>{entered.resolve();return running.promise;});
+  await entered.promise;
+  const next={uid:'new-owner'};
+  f.auth.currentUser=next;
+  const transition=l.observe(next);
+  expect(old.isOpen(uid)).toBe(false);
+  expect(detach).toHaveBeenCalledExactlyOnceWith(true);
+  expect(l.getSnapshot().status).toBe('pending');
+  await expect(old.runWriter(uid,vi.fn())).rejects.toThrow();
+  running.resolve();await work;
+  const ready=await transition;
+  expect(ready.status).toBe('ready');
+  expect(ready.scope.isOpen(next.uid)).toBe(true);
+  expect(ready.scope).not.toBe(old);
+  await l.dispose();
+});
+test('C1 lifecycle waits for global Auth lock and rejects superseded observations',async()=>{
+  const f=lifecycleFixture(),l=f.lifecycle;
+  const active=deferred(),entered=deferred();
+  const authWork=l.authAdmission.run(()=>{entered.resolve();return active.promise;});
+  await entered.promise;
+  const first={uid:'first'},next={uid:'next'};
+  f.auth.currentUser=first;
+  const stale=l.observe(first);
+  f.auth.currentUser=next;
+  const latest=l.observe(next);
+  expect(l.getSnapshot().status).toBe('pending');
+  active.resolve();await authWork;
+  await stale;
+  expect((await latest).scope.isOpen('next')).toBe(true);
+  expect(l.getSnapshot().scope.isOpen('first')).toBe(false);
+  await l.dispose();
+});
+test('C1 lifecycle replaces same-UID principal with fresh scope and never reuses retired authority',async()=>{
+  const f=lifecycleFixture(),l=f.lifecycle,original=f.auth.currentUser;
+  const old=(await l.observe(original)).scope;
+  const replacement={...original};
+  f.auth.currentUser=replacement;
+  const ready=await l.observe(replacement);
+  expect(old.isOpen(uid)).toBe(false);
+  expect(ready.scope).not.toBe(old);
+  expect(ready.scope.isOpen(uid)).toBe(true);
+  f.auth.currentUser=null;
+  expect((await l.observe(null)).status).toBe('signed-out');
+  expect(ready.scope.isOpen(uid)).toBe(false);
+  f.auth.currentUser=original;
+  const fresh=await l.observe(original);
+  expect(fresh.scope).not.toBe(old);
+  expect(fresh.scope).not.toBe(ready.scope);
+  await l.dispose();
+});
+test('C1 durable recovery closes current lifecycle and cannot reopen for another identity',async()=>{
+  const f=lifecycleFixture(),l=f.lifecycle;
+  const old=(await l.observe(f.auth.currentUser)).scope;
+  const detach=vi.fn();old.registerDetach(uid,detach);
+  f.recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true});
+  expect(l.getSnapshot().status).toBe('attention');
+  expect(detach).toHaveBeenCalledExactlyOnceWith(true);
+  f.storage.removeItem(ACCOUNT_DELETION_RECOVERY_KEY);
+  f.auth.currentUser={uid:'next'};
+  expect((await l.observe(f.auth.currentUser)).status).toBe('attention');
+  expect(old.isOpen(uid)).toBe(false);
+  await l.dispose();
+});
+test('C1 failed detachment blocks new scope instead of reporting safe handoff',async()=>{
+  const f=lifecycleFixture(),l=f.lifecycle;
+  const old=(await l.observe(f.auth.currentUser)).scope;
+  old.registerDetach(uid,()=>{throw Error('synthetic');});
+  f.auth.currentUser={uid:'next'};
+  expect((await l.observe(f.auth.currentUser)).status).toBe('attention');
+  expect(old.isOpen(uid)).toBe(false);
+  await l.dispose();
+});
+test('C1 disposed lifecycle never publishes a pending scope',async()=>{
+  const f=lifecycleFixture(),l=f.lifecycle,active=deferred(),entered=deferred();
+  const authWork=l.authAdmission.run(()=>{entered.resolve();return active.promise;});
+  await entered.promise;
+  const pending=l.observe(f.auth.currentUser);
+  const rejected=expect(authWork).rejects.toThrow('account-admission-blocked');
+  await l.dispose();
+  const sdk=vi.fn();
+  await expect(l.authAdmission.run(sdk)).rejects.toThrow('account-admission-blocked');
+  expect(sdk).not.toHaveBeenCalled();
+  expect(f.locks.active().exclusive).toBe(true);
+  active.resolve();await rejected;await pending;
+  expect(f.locks.active().exclusive).toBe(false);
+  expect(l.getSnapshot()).toEqual({status:'attention'});
+  expect((await l.observe(f.auth.currentUser)).status).toBe('attention');
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+});
+test('C1 focus retires stale principal without silently admitting replacement',async()=>{
+  const f=lifecycleFixture(),l=f.lifecycle;
+  const old=(await l.observe(f.auth.currentUser)).scope;
+  f.auth.currentUser={uid:'next'};
+  f.windowTarget.dispatchEvent(new Event('focus'));
+  expect(old.isOpen(uid)).toBe(false);
+  expect(l.getSnapshot().status).toBe('pending');
+  expect((await l.observe(f.auth.currentUser)).scope.isOpen('next')).toBe(true);
+  await l.dispose();
 });
