@@ -302,3 +302,55 @@ describe('email verification and password recovery boundaries', () => {
       auth, 'local-test-code', 'synthetic-new-strong-password');
   });
 });
+
+
+describe('C1 bound same-owner Auth SDK admission',()=>{
+  const options=assertCurrent=>({expectedOwner:'synthetic-legacy-uid',assertCurrent});
+  it('rejects closed link before SDK mutation',async()=>{
+    await expect(registerCurrentAnonymous('qa@example.test','synthetic-password!',options(()=>{
+      throw Error('account-admission-blocked');
+    }))).rejects.toThrow('account-admission-blocked');
+    expect(linkWithCredential).not.toHaveBeenCalled();
+    expect(sendEmailVerification).not.toHaveBeenCalled();
+  });
+  it('late link completion cannot send verification or report success after seal',async()=>{
+    let open=true;
+    const delivery=vi.fn();
+    linkWithCredential.mockImplementationOnce(async()=>{
+      open=false;
+      return {user:{uid:'synthetic-legacy-uid',isAnonymous:false,email:'qa@example.test'}};
+    });
+    await expect(registerCurrentAnonymous('qa@example.test','synthetic-password!',{
+      ...options(()=>{if(!open)throw Error('account-admission-blocked');}),
+      onVerificationDelivery:delivery
+    })).rejects.toThrow('account-admission-blocked');
+    expect(linkWithCredential).toHaveBeenCalledOnce();
+    expect(sendEmailVerification).not.toHaveBeenCalled();
+    expect(delivery).not.toHaveBeenCalled();
+  });
+  it('closing during email-change reauth prevents subsequent SDK email update',async()=>{
+    auth.currentUser={uid:'synthetic-legacy-uid',isAnonymous:false,email:'qa@example.test'};
+    let open=true;
+    reauthenticateWithCredential.mockImplementationOnce(async()=>{open=false;});
+    await expect(reauthenticateAndRequestEmailChange('new@example.test','synthetic-password!',options(()=>{
+      if(!open)throw Error('account-admission-blocked');
+    }))).rejects.toThrow('account-admission-blocked');
+    expect(reauthenticateWithCredential).toHaveBeenCalledOnce();
+    expect(verifyBeforeUpdateEmail).not.toHaveBeenCalled();
+  });
+  it('same UID principal replacement during reauth blocks email update',async()=>{
+    auth.currentUser={uid:'synthetic-legacy-uid',isAnonymous:false,email:'qa@example.test'};
+    reauthenticateWithCredential.mockImplementationOnce(async()=>{auth.currentUser={...auth.currentUser};});
+    await expect(reauthenticateAndRequestEmailChange('new@example.test','synthetic-password!',options(()=>{})))
+      .rejects.toThrow('account-admission-blocked');
+    expect(verifyBeforeUpdateEmail).not.toHaveBeenCalled();
+  });
+  it('closed admission prevents verification mail and reload',async()=>{
+    auth.currentUser={uid:'synthetic-legacy-uid',isAnonymous:false,email:'qa@example.test'};
+    const guard=options(()=>{throw Error('account-admission-blocked');});
+    await expect(requestEmailVerification(guard)).rejects.toThrow('account-admission-blocked');
+    await expect(refreshVerificationStatus(guard)).rejects.toThrow('account-admission-blocked');
+    expect(sendEmailVerification).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+  });
+});

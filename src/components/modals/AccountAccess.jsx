@@ -1,4 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import OwnerDataExport from './OwnerDataExport';
 import AccountDeletionPanel, { hasDeletionDemo } from './AccountDeletionPanel';
 import { ArrowRight, KeyRound, LockKeyhole, Mail, ShieldCheck, UserRound, X } from 'lucide-react';
@@ -28,6 +30,26 @@ export default function AccountAccess({
   const [emailChangeNeedsReauth, setEmailChangeNeedsReauth] = useState(false);
   const busyRef = useRef(false);
   const linked = Boolean(user && !user.isAnonymous);
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({user, ownerScope}), [user, ownerScope]);
+  const active = useRef(binding);
+  active.current = binding;
+  useEffect(() => {
+    active.current = binding;
+    return () => { if (active.current === binding) active.current = null; };
+  }, [binding]);
+  const current = () => ownerScope === undefined ||
+    (active.current === binding && ownerMutationOpen(ownerScope, user?.uid));
+  const assertCurrent = () => { if (!current()) throw Error('account-admission-blocked'); };
+  // Same-UID operations only. Intentional identity switches, signed-out
+  // guest creation, deletion reauth/status and external email actions are
+  // separate paths; do not acquire a nested or old-owner lock for those.
+  const runBound = (operation, ...args) => ownerScope === undefined
+    ? operation(...args)
+    : runOwnerMutation(ownerScope, user?.uid, () => {
+      assertCurrent();
+      return operation(...args, {expectedOwner:user?.uid, assertCurrent});
+    });
 
   // The dialog scrolls internally; do not leave a second browser page
   // scrollbar visible or allow the underlying diary to move.
@@ -86,10 +108,11 @@ export default function AccountAccess({
       }
       let delivery = 'unknown';
       const account = mode === 'register'
-        ? await registerCurrentAnonymous(email, password, {
-          onVerificationDelivery: status => { delivery = status; }
-        })
+        ? await runBound((address, secret, options) => registerCurrentAnonymous(address, secret, {
+          ...options, onVerificationDelivery: status => { delivery = status; }
+        }), email, password)
         : await signInExisting(email, password, { hasLocalData });
+      if (mode === 'register' && !current()) return;
       onAccountChanged?.(account);
       setPassword('');
       setPasswordConfirmation('');
@@ -103,7 +126,7 @@ export default function AccountAccess({
       }
       onClose?.();
     } catch (failure) {
-      setError(accountErrorMessage(failure));
+      if (mode !== 'register' || current()) setError(accountErrorMessage(failure));
       setPassword('');
       setPasswordConfirmation('');
     } finally {
@@ -146,13 +169,15 @@ export default function AccountAccess({
     setNotice('');
     try {
       if (emailChangeNeedsReauth) {
-        await reauthenticateAndRequestEmailChange(email, password);
+        await runBound(reauthenticateAndRequestEmailChange, email, password);
       } else {
-        await requestEmailChange(email);
+        await runBound(requestEmailChange, email);
       }
+      if (!current()) return;
       setEmailChangeNeedsReauth(false);
       setNotice('Письмо отправлено на новый email. Подтвердите адрес по ссылке, затем вернитесь в приложение. До подтверждения текущая сессия, UID и записи остаются прежними.');
     } catch (failure) {
+      if (!current()) return;
       if (failure?.code === 'auth/requires-recent-login') {
         // Firebase explicitly requests fresh credentials. Stay in this dialog,
         // without signing out, switching UID, or persisting the password.
@@ -179,10 +204,11 @@ export default function AccountAccess({
     setError('');
     setNotice('');
     try {
-      await requestEmailVerification();
+      await runBound(requestEmailVerification);
+      if (!current()) return;
       setNotice('Firebase принял запрос на подтверждение. Проверьте почту и спам, завершите действие по ссылке. Когда вернётесь в Reflect, статус проверится автоматически.');
     } catch (failure) {
-      setError(accountErrorMessage(failure));
+      if (current()) setError(accountErrorMessage(failure));
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -196,13 +222,14 @@ export default function AccountAccess({
     setError('');
     setNotice('');
     try {
-      const current = await refreshVerificationStatus();
-      onAccountChanged?.(current);
-      setNotice(current.emailVerified
+      const refreshed = await runBound(refreshVerificationStatus);
+      if (!current()) return;
+      onAccountChanged?.(refreshed);
+      setNotice(refreshed.emailVerified
         ? 'Email подтверждён.'
         : 'Подтверждение пока не обнаружено. Откройте ссылку из письма и повторите проверку.');
     } catch (failure) {
-      setError(accountErrorMessage(failure));
+      if (current()) setError(accountErrorMessage(failure));
     } finally {
       busyRef.current = false;
       setBusy(false);

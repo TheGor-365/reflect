@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import AccountAccess from './AccountAccess';
 import {
   registerCurrentAnonymous, signInExisting, signOutRegistered,
@@ -363,4 +365,31 @@ test('first-time unregistered welcome cannot escape without choosing an onboardi
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(onGuest).not.toHaveBeenCalled();
   expect(screen.getByRole('dialog')).toBeInTheDocument();
+});
+
+
+test('C1 admitted guest link drains and cannot publish stale account after seal',async()=>{
+  const owner={uid:'anon',isAnonymous:true},scope=createOwnerDeletionScope(owner.uid);
+  const onAccountChanged=vi.fn(),onClose=vi.fn();
+  let finish,check,drain,drained=false;
+  registerCurrentAnonymous.mockImplementationOnce((_email,_password,options)=>{
+    check=options.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner.uid}>
+    <AccountAccess user={owner} onAccountChanged={onAccountChanged} onClose={onClose}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.change(screen.getByLabelText('Email'),{target:{value:'qa@example.test'}});
+  fireEvent.change(screen.getByLabelText('Пароль'),{target:{value:'Synthetic-QA-password-2026!'}});
+  fireEvent.change(screen.getByLabelText('Повторите пароль'),{target:{value:'Synthetic-QA-password-2026!'}});
+  fireEvent.click(screen.getByRole('button',{name:'Создать аккаунт'}));
+  await waitFor(()=>expect(registerCurrentAnonymous).toHaveBeenCalledOnce());
+  expect(registerCurrentAnonymous.mock.lastCall[2]).toEqual(expect.objectContaining({expectedOwner:'anon',assertCurrent:expect.any(Function)}));
+  await act(async()=>{drain=scope.sealAndDrain(owner.uid).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({uid:'anon',isAnonymous:false,emailVerified:true});await drain;});
+  expect(drained).toBe(true);
+  expect(onAccountChanged).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
 });
