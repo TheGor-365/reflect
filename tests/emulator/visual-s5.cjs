@@ -516,4 +516,109 @@ async function runVisualPopulatedRecommendationMatrix(page,title){
  }
  console.log("S5_POPULATED_RECOMMENDATION_MATRIX_COMPLETE");
 }
-module.exports={runVisualS5,runVisualStateMatrix,runVisualSavedSessionMatrix,runVisualPopulatedRecommendationMatrix};
+// Capture existing synthetic dialog states without additional data operations.
+function dialogArtifactDir(){
+ const dir=process.env.CI==="true"&&process.env.RUNNER_TEMP
+  ?path.join(process.env.RUNNER_TEMP,"reflect-s5-visual")
+  :fs.mkdtempSync(path.join(os.tmpdir(),"reflect-s5-dialog-"));
+ fs.mkdirSync(dir,{recursive:true});
+ return dir;
+}
+async function captureDialog(page,panel,dir,label,target){
+ await panel.waitFor({state:"visible"});
+ if(target)await target.scrollIntoViewIfNeeded();
+ await page.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
+ const geometry=await panel.evaluate(el=>{
+  const r=el.getBoundingClientRect();
+  return {left:r.left,top:r.top,right:r.right,bottom:r.bottom,
+   width:document.documentElement.clientWidth,height:window.innerHeight,
+   overflow:el.scrollWidth-el.clientWidth};
+ });
+ assert.ok(geometry.left>=-2&&geometry.top>=-2&&geometry.right<=geometry.width+2&&geometry.bottom<=geometry.height+2,label+": dialog fits viewport");
+ assert.ok(geometry.overflow<=2,label+": dialog has no horizontal overflow");
+ if(target)assert.ok(await target.evaluate(el=>{
+  const a=el.getBoundingClientRect(),p=el.closest('[role="dialog"]');
+  if(!p)return false;
+  const b=p.getBoundingClientRect();
+  return a.left>=b.left-2&&a.right<=b.right+2&&a.top>=b.top-2&&a.bottom<=b.bottom+2;
+ }),label+": target reachable inside dialog");
+ await page.screenshot({path:path.join(dir,label+".png"),animations:"disabled",caret:"hide",
+  mask:[panel.locator('input[type="password"]')]});
+ console.log("S5_DIALOG_VISUAL_PASS "+label);
+}
+async function captureOpenDialogWidths(page,panel,label,target){
+ const original=page.viewportSize();
+ const mode=await panel.evaluate(el=>el.closest(".reflect-app")?.dataset.theme);
+ assert.ok(original&&["dark","light"].includes(mode));
+ const scroll=await panel.evaluate(el=>el.scrollTop);
+ const dir=dialogArtifactDir();
+ try{
+  for(const width of [1440,390]){
+   await page.setViewportSize({width,height:width===390?844:900});
+   await captureDialog(page,panel,dir,label+"-"+width+"-"+mode,target);
+  }
+ }finally{
+  await page.setViewportSize(original);
+  await panel.evaluate((el,top)=>{el.scrollTop=top},scroll);
+ }
+}
+async function runVisualAccountDialogMatrix(page){
+ const originalViewport=page.viewportSize();
+ const app=page.locator(".reflect-app");
+ const originalTheme=await app.getAttribute("data-theme");
+ const originalReduced=await page.evaluate(()=>matchMedia("(prefers-reduced-motion: reduce)").matches);
+ const dir=dialogArtifactDir();
+ async function theme(mode){
+  if(await app.getAttribute("data-theme")!==mode)
+   await page.getByRole("button",{name:mode==="light"?"Включить светлую тему":"Включить тёмную тему"}).click();
+  await page.waitForFunction(expected=>document.querySelector(".reflect-app")?.dataset.theme===expected,mode);
+ }
+ await page.emulateMedia({reducedMotion:"reduce"});
+ try{
+  for(const width of [1440,390]){
+   await page.setViewportSize({width,height:width===390?844:900});
+   for(const mode of ["dark","light"]){
+    await theme(mode);
+    if(width===390)await page.getByRole("button",{name:"Открыть меню"}).click();
+    await page.getByRole("button",{name:"Аккаунт и вход",exact:true}).click();
+    const panel=page.getByRole("dialog",{name:"Ваш аккаунт",exact:true});
+    await panel.waitFor();
+    const close=panel.getByRole("button",{name:"Закрыть",exact:true});
+    await captureDialog(page,panel,dir,"account-linked-"+width+"-"+mode,close);
+    const exportButton=panel.getByRole("button",{name:"Скачать мои данные (JSON)",exact:true});
+    await exportButton.focus();
+    assert.equal(await exportButton.evaluate(el=>el===document.activeElement),true,"export keyboard focus");
+    await captureDialog(page,panel,dir,"account-export-"+width+"-"+mode,exportButton);
+    assert.ok(await close.evaluate(el=>{
+     const r=el.getBoundingClientRect(),p=el.closest('[role="dialog"]').getBoundingClientRect();
+     return r.top>=p.top-2&&r.bottom<=p.bottom+2;
+    }),"account close remains reachable at export");
+    const disclosure=panel.locator("details.reflect-owner-recovery > summary");
+    await disclosure.focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await disclosure.evaluate(el=>el.parentElement.open),true,"archive disclosure keyboard open");
+    const fileInput=panel.getByLabel("Файл экспорта Reflect (JSON)");
+    await captureDialog(page,panel,dir,"account-archive-input-"+width+"-"+mode,fileInput);
+    await panel.getByRole("button",{name:"Восстановить пароль",exact:true}).click();
+    const recover=page.getByRole("dialog",{name:"Восстановление доступа",exact:true});
+    await captureDialog(page,recover,dir,"account-password-recovery-"+width+"-"+mode,recover.getByRole("button",{name:"Запросить восстановление",exact:true}));
+    await recover.getByRole("button",{name:"Вернуться к аккаунту",exact:true}).click();
+    await panel.waitFor();
+    await close.focus();
+    await page.keyboard.press("Escape");
+    await panel.waitFor({state:"hidden"});
+    console.log("S5_ACCOUNT_DIALOG_PASS "+width+"-"+mode);
+   }
+  }
+ }finally{
+  const open=page.getByRole("dialog",{name:"Ваш аккаунт",exact:true});
+  if(await open.isVisible())await open.getByRole("button",{name:"Закрыть",exact:true}).click();
+  const recovery=page.getByRole("dialog",{name:"Восстановление доступа",exact:true});
+  if(await recovery.isVisible())await recovery.getByRole("button",{name:"Закрыть",exact:true}).click();
+  await page.setViewportSize(originalViewport);
+  await theme(originalTheme);
+  await page.emulateMedia({reducedMotion:originalReduced?"reduce":null});
+ }
+ console.log("S5_ACCOUNT_DIALOG_MATRIX_COMPLETE");
+}
+module.exports={runVisualS5,runVisualStateMatrix,runVisualSavedSessionMatrix,runVisualPopulatedRecommendationMatrix,runVisualAccountDialogMatrix,captureOpenDialogWidths};

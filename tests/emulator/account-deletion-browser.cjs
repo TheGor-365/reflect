@@ -3,6 +3,7 @@
 // intentionally intercepted HTTP receipt, NOT a real deletion server or
 // proof of provider-internal identity exclusion / remote drain.
 const assert = require("node:assert/strict");
+const {captureOpenDialogWidths}=require("./visual-s5.cjs");
 const BASE = "http://127.0.0.1:3100";
 const LOCK = "reflect:account-admission:v1";
 const RECOVERY = "reflect:account-deletion-recovery:v1";
@@ -207,6 +208,8 @@ async function runDeletionBrowserSuite(browser,{protectBrowser,profile,uidInSide
     await first.getByRole("button",{name:"Удаление аккаунта (демо)"}).click();
     const panel=first.getByRole("dialog",{name:"Удаление аккаунта — демо"});
     await panel.waitFor({timeout:TIMEOUT});
+    assert.equal(await panel.getByRole("button",{name:"Отправить запрос на удаление"}).isDisabled(),true,"guest deletion requires confirmation");
+    await captureOpenDialogWidths(first,panel,"deletion-guest-idle",panel.getByRole("checkbox"));
     await panel.getByRole("checkbox").check();
     await panel.getByRole("button",{name:"Отправить запрос на удаление"}).click();
     await first.waitForFunction(async lock=>(await navigator.locks.query()).pending.some(x=>x.name===lock&&x.mode==="exclusive"),LOCK,{timeout:TIMEOUT});
@@ -221,6 +224,7 @@ async function runDeletionBrowserSuite(browser,{protectBrowser,profile,uidInSide
     await marker(first,"unconfirmed",uid);
     await second.getByRole("dialog",{name:"Удаление аккаунта — демо"}).waitFor({timeout:TIMEOUT});
     await first.getByText("Операция не подтверждена. Проверьте состояние запроса.",{exact:true}).waitFor({timeout:TIMEOUT});
+    await captureOpenDialogWidths(first,first.getByRole("dialog",{name:"Удаление аккаунта — демо"}),"deletion-guest-unconfirmed",first.getByRole("button",{name:"Проверить статус запроса"}));
     await first.waitForFunction(async lock=>{const q=await navigator.locks.query();return ![...q.held,...q.pending].some(x=>x.name===lock);},LOCK,{timeout:TIMEOUT});
     assert.equal(starts,1,"exactly one intake");
     assert.equal(statuses,0,"no automatic status");
@@ -238,6 +242,7 @@ async function runDeletionBrowserSuite(browser,{protectBrowser,profile,uidInSide
     await first.getByRole("button",{name:"Проверить статус запроса"}).click();
     await marker(first,"accepted",uid);
     await first.getByText("Запрос принят. Завершение удаления не подтверждено.",{exact:true}).waitFor({timeout:TIMEOUT});
+    await captureOpenDialogWidths(first,first.getByRole("dialog",{name:"Удаление аккаунта — демо"}),"deletion-guest-accepted",first.getByText("Запрос принят. Завершение удаления не подтверждено.",{exact:true}));
     await first.waitForFunction(key=>localStorage.getItem(key)===null,draftKey(uid),{timeout:TIMEOUT});
     assert.equal(await first.evaluate(key=>localStorage.getItem(key)!==null,draftKey(otherUid)),true,"foreign-owner draft retained");
     assert.equal(statuses,1,"one explicit status call");
@@ -422,6 +427,10 @@ async function runRegisteredDeletionSuite(browser,{protectBrowser,profile,uidInS
     }),true,"actual password provider required");
     assert.ok((await remoteNotes(page,uid)).includes(baseline),"registered owner baseline retained");
     authStatuses.length=0;
+    // Use the actual theme control on the existing registered-owner journey.
+    if(await page.locator(".reflect-app").getAttribute("data-theme")!=="light")
+      await page.getByRole("button",{name:"Включить светлую тему"}).click();
+    await page.waitForFunction(()=>document.querySelector(".reflect-app")?.dataset.theme==="light");
     await page.evaluate(key=>localStorage.setItem(key,"synthetic registered draft"),draftKey(uid));
     await page.getByRole("button",{name:"Аккаунт и вход"}).click();
     await page.getByRole("button",{name:"Удаление аккаунта (демо)"}).click();
@@ -432,6 +441,7 @@ async function runRegisteredDeletionSuite(browser,{protectBrowser,profile,uidInS
     const attention=panel.getByText("Операция не подтверждена. Проверьте состояние запроса.",{exact:true});
     await panel.getByRole("checkbox").check();
     assert.equal(await start.isDisabled(),true,"registered deletion needs password");
+    await captureOpenDialogWidths(page,panel,"deletion-registered-idle",input);
     await input.fill(wrong);
     await start.click();
     await attention.waitFor({timeout:TIMEOUT});
@@ -458,6 +468,7 @@ async function runRegisteredDeletionSuite(browser,{protectBrowser,profile,uidInS
     assert.equal(await getUid(page)===uid,true,"same registered owner restored during recovery");
     assert.equal(starts===1&&statuses===0,true,"no automatic intake or status on reload");
     assert.equal(await status.isDisabled(),true,"registered status needs password again");
+    await captureOpenDialogWidths(page,panel,"deletion-registered-unconfirmed",status);
     await input.fill(wrong);
     await status.click();
     await attention.waitFor({timeout:TIMEOUT});
@@ -470,6 +481,7 @@ async function runRegisteredDeletionSuite(browser,{protectBrowser,profile,uidInS
     await status.click();
     await marker(page,"accepted",uid);
     await panel.getByText("Запрос принят. Завершение удаления не подтверждено.",{exact:true}).waitFor({timeout:TIMEOUT});
+    await captureOpenDialogWidths(page,panel,"deletion-registered-accepted",panel.getByText("Запрос принят. Завершение удаления не подтверждено.",{exact:true}));
     await page.waitForFunction(key=>localStorage.getItem(key)===null,draftKey(uid),{timeout:TIMEOUT});
     assert.equal(authStatuses.length===4&&authStatuses[3]===200,true,"explicit status reauth succeeded");
     assert.equal(starts===1&&statuses===1&&unexpected===0,true,"strict synthetic receipt traffic");

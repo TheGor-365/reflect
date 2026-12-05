@@ -249,6 +249,8 @@ async function runBrowserSuite() {
     // Stage 03B: owner explicitly confirms plaintext local export, then
     // verify downloaded JSON covers all current UID-scoped collections.
     // Never print a private archive, user text, token, download path or code.
+    const dialogVisual=require("./visual-s5.cjs");
+    await dialogVisual.runVisualAccountDialogMatrix(first);
     await first.getByRole("button", { name: "Аккаунт и вход" }).click();
     // Stage 03C: no white second page rail, only the themed internal modal.
     // The close button must remain reachable even at the bottom of the card.
@@ -349,6 +351,7 @@ async function runBrowserSuite() {
     }
 
     console.log("PASS: R10 memory archive stays inspection-only");
+    await dialogVisual.captureOpenDialogWidths(first,first.getByRole("dialog",{name:"Ваш аккаунт",exact:true}),"archive-inspection",recoverySummary.getByText("Структура архива проверена",{exact:true}));
 
     // Legacy restore compatibility is tested using synthetic demo data.
     const legacyCollections = [
@@ -391,6 +394,7 @@ async function runBrowserSuite() {
       name: "Восстановить отсутствующие записи в тестовой среде"
     }).click();
     await first.getByText(/Создано отсутствующих документов: 1/).waitFor({ timeout: 30000 });
+    await dialogVisual.captureOpenDialogWidths(first,first.getByRole("dialog",{name:"Ваш аккаунт",exact:true}),"archive-restored",first.getByText(/Создано отсутствующих документов: 1/));
     await first.getByRole("button", { name: "Закрыть", exact: true }).click();
     await first.locator(".reflect-journal-card p.whitespace-pre-wrap")
       .filter({ hasText: "Synthetic alpha journal entry" }).first()
@@ -437,6 +441,7 @@ async function runBrowserSuite() {
     }).count()) {
       throw new Error("Cross-UID restore action was incorrectly enabled");
     }
+    await dialogVisual.captureOpenDialogWidths(second,second.getByRole("dialog"),"archive-foreign-rejected",second.getByRole("alert").filter({hasText:"другому UID"}));
     await second.getByRole("button", { name: "Закрыть", exact: true }).click();
     console.log("PASS: foreign UID archive fails closed without a restore action");
     console.log("PASS: separate guest UID export contains no first-owner records");
