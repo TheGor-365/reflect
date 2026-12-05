@@ -151,21 +151,35 @@ test("C1 actual offline SDK queue cannot commit after server revocation", {timeo
    const oldRef=fs.doc(owner.store,old.path),freshRef=fs.doc(owner.store,fresh.path);
    await fs.setDoc(oldRef,{value:"baseline"});
    await fs.setDoc(fs.doc(foreign.store,other.path),{value:"foreign-baseline"});
-   await fs.disableNetwork(owner.store);
-   // Observe actual pending SDK metadata for both update and create.
+   // Pin an actual server-confirmed query before disconnecting. The
+   // Node SDK uses memory cache; an acknowledged setDoc without a live
+   // listener need not retain the base document for offline updateDoc.
+   // Keep the same listener across disconnect and both pending mutations.
    const seen=new Set();
-   let resolvePending,rejectPending,timer;
-   const pending=new Promise((resolve,reject)=>{resolvePending=resolve;rejectPending=reject;});
-   timer=setTimeout(()=>rejectPending(Error("offline SDK metadata deadline")),10000);
+   let resolveOnline,rejectOnline,resolvePending,rejectPending,timer;
+   let snapshots=0,onlineBaseline=false,offlineBaseline=false;
+   const online=new Promise((resolve,reject)=>{resolveOnline=resolve;rejectOnline=reject;});
+   // Create the pending gate only after the online gate has resolved.
    stop=fs.onSnapshot(fs.collection(owner.store,root(owner.uid)+"/diaryNotes"),
      {includeMetadataChanges:true},snapshot=>{
+       snapshots++;
        for(const row of snapshot.docs){
+         if(row.id==="existing"&&row.data().value==="baseline"&&!row.metadata.hasPendingWrites){
+           if(!snapshot.metadata.fromCache){onlineBaseline=true;resolveOnline();}
+           else offlineBaseline=true;
+         }
          if(row.metadata.hasPendingWrites &&
            ((row.id==="existing"&&row.data().value==="offline-update")||
             (row.id==="queued"&&row.data().value==="offline-create")))seen.add(row.id);
        }
-       if(seen.size===2)resolvePending();
-     },rejectPending);
+       if(seen.size===2)resolvePending?.();
+     },error=>{rejectOnline(error);rejectPending?.(error);});
+   timer=setTimeout(()=>rejectOnline(Error("online baseline metadata deadline")),10000);
+   try{await online;}finally{clearTimeout(timer);}
+   await fs.disableNetwork(owner.store);
+   const pending=new Promise((resolve,reject)=>{resolvePending=resolve;rejectPending=reject;});
+   timer=setTimeout(()=>rejectPending(Error("offline SDK metadata deadline: "+
+     JSON.stringify({snapshots,onlineBaseline,offlineBaseline,updateSeen:seen.has("existing"),createSeen:seen.has("queued")}))),10000);
    let settled=0;
    const outcome=promise=>promise.then(()=>({ok:true}),error=>({ok:false,code:error.code}))
      .then(value=>{settled++;return value;});
