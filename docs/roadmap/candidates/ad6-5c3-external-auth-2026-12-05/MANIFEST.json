@@ -6,7 +6,7 @@
     {
       "path": "src/components/auth/AuthActionPage.jsx",
       "base": "e5db4119ca6a9903141ed08b6c729acdb3cddbad",
-      "candidate": "0b254fb6e71b10aa258b15c2ce88121058502bd3",
+      "candidate": "7fe50a75f30242177453261dfd06594a59b144ef",
       "artifact": "docs/roadmap/candidates/ad6-5c3-external-auth-2026-12-05/AuthActionPage.jsx"
     },
     {
@@ -18,7 +18,7 @@
     {
       "path": "src/components/auth/AuthActionPage.test.jsx",
       "base": "26de85bfacbbd70860df8c251e76fb1404910ebd",
-      "candidate": "1c68770e0dbdd4d696a2833a6457cf7042804556",
+      "candidate": "89406c5b07e3fba0eb706116366106cb648bccaa",
       "artifact": "docs/roadmap/candidates/ad6-5c3-external-auth-2026-12-05/AuthActionPage.test.jsx"
     },
     {
@@ -64,11 +64,11 @@
     "src/auth/actionIntent.test.js"
   ],
   "expectedPerSuite": [
-    16,
+    18,
     44,
     11
   ],
-  "expectedTestCount": 71,
-  "expectedNewTests": 9,
-  "notes": "Four exact replacements, two runtime and two test files. AuthActionPage accepts explicitly injected global recovery admission, not an owner scope; one admitted operation includes checkActionCode, code consumption or password reset, reconciliation reload and token refresh. Recheck before/after SDK calls, suppress stale success/navigation, strict principal comparison for verified account return, preserve StrictMode one-shot verification and unbound legacy behavior. Bound manual action not replayed after attempted dispatch. URL parsing/scrubbing untouched; code and password remain volatile. No inference of code owner from current browser UID, no provider-level exclusion claim, no main.jsx wiring, no real Auth actions or deployment. Next recovery event adapter and lifecycle composition; external browsers outside same storage/lock partition remain P0."
+  "expectedTestCount": 73,
+  "expectedNewTests": 11,
+  "notes": "Four exact replacements, two runtime and two test files. AuthActionPage accepts explicitly injected global recovery admission, not an owner scope; one admitted operation includes checkActionCode, code consumption or password reset, reconciliation reload and token refresh. Recheck before/after SDK calls, suppress stale success/navigation, strict principal comparison for verified account return, preserve StrictMode one-shot verification and unbound legacy behavior. Bound manual action not replayed after attempted dispatch. URL parsing/scrubbing untouched; code and password remain volatile. No inference of code owner from current browser UID, no provider-level exclusion claim, no main.jsx wiring, no real Auth actions or deployment. Next recovery event adapter and lifecycle composition; external browsers outside same storage/lock partition remain P0. Supersedes untested 76d7836b; capability replacement or injection during pending validation fails closed, including legacy-to-bound transition."
 }

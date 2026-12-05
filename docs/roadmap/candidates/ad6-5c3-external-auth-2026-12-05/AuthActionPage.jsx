@@ -89,12 +89,13 @@ export default function AuthActionPage({
     return () => { mountedRef.current = false; };
   }, []);
   const assertActionOpen = () => {
+    if (binding.blocked) throw Error('account-admission-blocked');
     if (!bound) return;
-    if (!mountedRef.current || binding.blocked || typeof binding.admission?.run !== 'function' ||
+    if (!mountedRef.current || typeof binding.admission?.run !== 'function' ||
         binding.admission.recheck?.() !== true) throw Error('account-admission-blocked');
   };
   const runAction = async operation => {
-    if (!bound) return operation(() => {});
+    if (!bound) return operation(assertActionOpen);
     assertActionOpen();
     return binding.admission.run(async assertOpen => {
       const check = () => { assertActionOpen(); assertOpen(); };

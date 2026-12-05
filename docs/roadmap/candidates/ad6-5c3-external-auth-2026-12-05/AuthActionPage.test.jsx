@@ -216,3 +216,29 @@ test('C1 replacement of same UID during verification reload prevents token refre
   expect(getIdToken).not.toHaveBeenCalled();
   expect(navigate).not.toHaveBeenCalled();
 });
+
+
+test('C1 replacing admission while code validation is pending fails closed',async()=>{
+  const f=guardedAdmission(),next=guardedAdmission();
+  let finish;
+  checkActionCode.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  const view=show('verifyEmail',{authAdmission:f.gate});
+  await waitFor(()=>expect(checkActionCode).toHaveBeenCalledOnce());
+  view.rerender(<AuthActionPage intent={{valid:true,mode:'verifyEmail',code}} authAdmission={next.gate}/>);
+  await act(async()=>{finish({data:{email:'qa@example.test'}});});
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  expect(completeEmailVerification).not.toHaveBeenCalled();
+  expect(next.gate.run).not.toHaveBeenCalled();
+});
+test('C1 injecting admission during legacy code validation cannot reopen the pending action',async()=>{
+  const f=guardedAdmission();
+  let finish;
+  checkActionCode.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  const view=show('verifyEmail');
+  await waitFor(()=>expect(checkActionCode).toHaveBeenCalledOnce());
+  view.rerender(<AuthActionPage intent={{valid:true,mode:'verifyEmail',code}} authAdmission={f.gate}/>);
+  await act(async()=>{finish({data:{email:'qa@example.test'}});});
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  expect(completeEmailVerification).not.toHaveBeenCalled();
+  expect(f.gate.run).not.toHaveBeenCalled();
+});
