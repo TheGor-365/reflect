@@ -102,3 +102,24 @@ test("AD6.4a duplicate in-flight request and foreign recovery blocked",async()=>
  assert.equal((await f.api.checkStatus({ownerUid:foreign})).outcome,"not-sent");
  assert.equal((await f.api.start({ownerUid:foreign,confirmed:true})).outcome,"not-sent");assert.equal(f.calls.length,1);
 });
+
+
+test("AD6.5c.4 concurrent local accepted marker cannot turn ambiguous response into correlated acceptance",async()=>{
+ const f=await fixture();
+ const [r]=await modules;
+ f.reply(async()=>{
+  f.storage.setItem(r.ACCOUNT_DELETION_RECOVERY_KEY,JSON.stringify({schemaVersion:1,uid:owner,phase:"accepted"}));
+  return {status:503,json:async()=>({error:"unavailable"})};
+ });
+ assert.deepEqual(await f.api.start(input),{outcome:"unknown",status:"unconfirmed"});
+ assert.equal(f.calls.length,1);
+});
+test("AD6.5c.4 principal replacement during accepted notification suppresses transport success",async()=>{
+ const f=await fixture();
+ const off=f.recovery.subscribe(()=>{
+  if(f.recovery.inspect(owner).status==="accepted")f.auth.currentUser={...f.user};
+ });
+ assert.equal((await f.api.start(input)).outcome,"unknown");
+ assert.equal(f.recovery.inspect(owner).status,"accepted");
+ assert.equal(f.calls.length,1);off();
+});

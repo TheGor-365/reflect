@@ -1,8 +1,10 @@
 import { createAccountDeletionRecovery } from './accountDeletionRecovery.mjs';
+import { cleanupAcceptedOwnerDrafts } from './accountDeletionLocalDrafts';
 
 // AD6.5c.2: isolated demo-only coordination. All cooperating writers and
 // deletion transport calls must use this SAME lock name within one storage
-// partition. No runtime wiring, cleanup, server authority or cache erasure.
+// partition. AD6.5c.4 adds explicit demo-only local draft cleanup after
+// correlated acceptance; no server authority or global cache erasure.
 export const ACCOUNT_ADMISSION_LOCK = 'reflect:account-admission:v1';
 const UID = /^[A-Za-z0-9_-]{1,128}$/;
 const blocked = () => Error('account-admission-blocked');
@@ -10,7 +12,7 @@ const attention = () => Object.freeze({ outcome: 'attention', status: 'unconfirm
 
 export function createDemoOwnerAdmission({
   enabled = false, origin, ownerUid, auth, storage, locks, scope, transport,
-  waitMs = 15000
+  waitMs = 15000, cleanupAcceptedDrafts = false
 } = {}) {
   if (enabled === false) return null;
   let url;
@@ -21,6 +23,7 @@ export function createDemoOwnerAdmission({
       typeof storage?.setItem !== 'function' ||
       typeof scope?.isOpen !== 'function' || typeof scope?.sealAndDrain !== 'function' ||
       typeof scope?.draftFence?.run !== 'function' ||
+      typeof cleanupAcceptedDrafts !== 'boolean' ||
       ['start', 'retry', 'checkStatus'].some(k => typeof transport?.[k] !== 'function') ||
       !Number.isSafeInteger(waitMs) || waitMs < 1 || waitMs > 15000) throw blocked();
   const owner = auth?.currentUser;
@@ -120,6 +123,17 @@ export function createDemoOwnerAdmission({
         if (result?.outcome === 'accepted' &&
             (result.status !== 'accepted' || phase !== 'accepted')) return attention();
         if (phase === 'accepted' && result?.outcome !== 'accepted') return attention();
+        // Only a correlated accepted result from the trusted injected transport
+        // in this exclusive admission can authorize local cleanup. A persisted
+        // marker alone, timeout, rejection or a forged storage event cannot.
+        if (cleanupAcceptedDrafts && result?.outcome === 'accepted') {
+          const cleanup = cleanupAcceptedOwnerDrafts({storage,ownerUid,currentUid:owner.uid,
+            writersQuiesced:true,isCurrent:same});
+          if (!same() || recovery.inspect(ownerUid).status !== 'accepted') return attention();
+          // Acceptance and local cleanup are separate evidence. Never claim
+          // server completion, global cache erasure or automatic retry.
+          return Object.freeze({...result,localCleanup:cleanup.status});
+        }
         return result;
       });
     } catch { return attention(); }

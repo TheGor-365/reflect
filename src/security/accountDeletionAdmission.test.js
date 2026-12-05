@@ -1,6 +1,7 @@
 import { ACCOUNT_ADMISSION_LOCK, createDemoOwnerAdmission, createDemoRecoveryAuthAdmission } from './accountDeletionAdmission';
 import { createOwnerDeletionScope } from './accountDeletionOwnerScope';
 import { createDemoOwnerLifecycle } from './accountDeletionOwnerLifecycle';
+import { draftStorageKey } from './protectedDraft';
 import { attachAccountRecoveryEvents } from './accountDeletionRecoveryEvents';
 import { ACCOUNT_DELETION_RECOVERY_KEY, createAccountDeletionRecovery } from './accountDeletionRecovery.mjs';
 import { createDemoAccountDeletionTransport } from '../api/accountDeletionTransport.mjs';
@@ -458,4 +459,94 @@ test('C1 focus retires stale principal without silently admitting replacement',a
   expect(l.getSnapshot().status).toBe('pending');
   expect((await l.observe(f.auth.currentUser)).scope.isOpen('next')).toBe(true);
   await l.dispose();
+});
+
+
+function cleanupFixture(options = {}, enabled = true) {
+  const first=draftStorageKey(uid,'diary/new'),second=draftStorageKey(uid,'session/new');
+  const foreign=draftStorageKey('foreign-owner','diary/new');
+  const rows=new Map([[first,'opaque-one'],[second,'opaque-two'],[foreign,'foreign'],['reflect-theme','dark'],['firebase:authUser:synthetic','sdk']]);
+  const storage={get length(){return rows.size;},key:i=>[...rows.keys()][i]??null,
+    getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v),
+    removeItem:vi.fn(k=>rows.delete(k)),clear:vi.fn()};
+  const tab=fixture({...options,storage});
+  const admission=createDemoOwnerAdmission({...tab.options,cleanupAcceptedDrafts:enabled});
+  return {...tab,admission,rows,first,second,foreign};
+}
+test('AD6.5c.4 correlated acceptance cleans only owner drafts under exclusive lock after drain',async()=>{
+  const f=cleanupFixture(),active=deferred(),entered=deferred(),detached=vi.fn();
+  f.scope.registerDetach(uid,detached);
+  const writer=f.admission.runWriter(uid,()=>{entered.resolve();return active.promise;});
+  await entered.promise;
+  const deleting=start(f);
+  expect(f.scope.isOpen(uid)).toBe(false);
+  expect(detached).toHaveBeenCalledExactlyOnceWith(true);
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  expect(f.storage.removeItem).not.toHaveBeenCalled();
+  const lockStates=[];
+  f.storage.removeItem.mockImplementation(k=>{lockStates.push(f.locks.active());f.rows.delete(k);});
+  active.resolve();await writer;
+  expect(await deleting).toEqual({outcome:'accepted',status:'accepted',localCleanup:'owner-drafts-cleared'});
+  expect(lockStates).toEqual([{shared:0,exclusive:true},{shared:0,exclusive:true}]);
+  expect(f.storage.removeItem.mock.calls).toEqual([[f.first],[f.second]]);
+  expect(f.rows.get(f.foreign)).toBe('foreign');
+  expect(f.rows.get('reflect-theme')).toBe('dark');
+  expect(f.rows.get('firebase:authUser:synthetic')).toBe('sdk');
+  expect(f.storage.clear).not.toHaveBeenCalled();
+  expect(f.recovery.inspect(uid).status).toBe('accepted');
+});
+test('AD6.5c.4 uncertain intake preserves drafts; explicit authenticated status can clean them',async()=>{
+  const fetchImpl=vi.fn().mockRejectedValueOnce(Error('lost'))
+    .mockResolvedValueOnce({status:200,json:async()=>({status:'accepted'})});
+  const f=cleanupFixture({fetchImpl});
+  expect(await start(f)).toMatchObject({outcome:'unknown'});
+  expect(f.storage.removeItem).not.toHaveBeenCalled();
+  expect(f.fetchImpl).toHaveBeenCalledOnce();
+  expect(await check(f)).toEqual({outcome:'accepted',status:'accepted',localCleanup:'owner-drafts-cleared'});
+  expect(f.storage.removeItem).toHaveBeenCalledTimes(2);
+  expect(f.fetchImpl.mock.calls[1][0]).toMatch(/\/status$/);
+});
+test('AD6.5c.4 preexisting or concurrently fabricated accepted marker alone never authorizes cleanup',async()=>{
+  const f=cleanupFixture();
+  f.fetchImpl.mockImplementationOnce(async()=>{
+    f.storage.setItem(ACCOUNT_DELETION_RECOVERY_KEY,JSON.stringify({schemaVersion:1,uid,phase:'accepted'}));
+    return {status:503,json:async()=>({error:'unavailable'})};
+  });
+  expect(await start(f)).toEqual(attention);
+  expect(f.storage.removeItem).not.toHaveBeenCalled();
+  expect(await start(f)).toEqual(attention);
+  expect(f.fetchImpl).toHaveBeenCalledOnce();
+});
+test('AD6.5c.4 failed listener detach denies intake and cleanup',async()=>{
+  const f=cleanupFixture();
+  f.scope.registerDetach(uid,()=>{throw Error('synthetic');});
+  expect(await start(f)).toEqual(attention);
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+  expect(f.storage.removeItem).not.toHaveBeenCalled();
+});
+test('AD6.5c.4 partial local cleanup failure never downgrades correlated acceptance or retries',async()=>{
+  const f=cleanupFixture();
+  f.storage.removeItem.mockImplementationOnce(k=>f.rows.delete(k))
+    .mockImplementationOnce(()=>{throw Error('synthetic');});
+  expect(await start(f)).toEqual({outcome:'accepted',status:'accepted',localCleanup:'attention'});
+  expect(f.rows.has(f.first)).toBe(false);
+  expect(f.rows.has(f.second)).toBe(true);
+  expect(f.rows.has(f.foreign)).toBe(true);
+  expect(f.recovery.inspect(uid).status).toBe('accepted');
+  expect(f.fetchImpl).toHaveBeenCalledOnce();
+});
+test('AD6.5c.4 changed Auth principal during cleanup stops further removal and result publication',async()=>{
+  const f=cleanupFixture();
+  f.storage.removeItem.mockImplementationOnce(k=>{f.rows.delete(k);f.auth.currentUser={...f.auth.currentUser};});
+  expect(await start(f)).toEqual(attention);
+  expect(f.storage.removeItem).toHaveBeenCalledOnce();
+  expect(f.rows.has(f.second)).toBe(true);
+  expect(f.rows.has(f.foreign)).toBe(true);
+});
+test('AD6.5c.4 cleanup remains explicitly off by default and invalid capability is refused',async()=>{
+  const f=cleanupFixture({},false);
+  expect(()=>createDemoOwnerAdmission({...f.options,cleanupAcceptedDrafts:'true'})).toThrow();
+  const legacy=createDemoOwnerAdmission(f.options);
+  expect(await legacy.runDeletion('start',{ownerUid:uid,confirmed:true})).toEqual({outcome:'accepted',status:'accepted'});
+  expect(f.storage.removeItem).not.toHaveBeenCalled();
 });

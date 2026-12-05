@@ -66,7 +66,15 @@ export function createDemoAccountDeletionTransport({
       if (!available()) return result('unknown','unconfirmed','identity-or-token-unavailable');
       const phase = recovery.observeResponse({ownerUid,operation:operation==='status'?'status':'intake',httpStatus:response.status,body});
       observed = true;
-      if (phase === 'accepted') return result('accepted','accepted');
+      // Local phase alone is not correlated evidence of this response.
+      // A synchronous recovery subscriber may also invalidate the captured
+      // principal while the accepted marker is written.
+      if (!available()) return result('unknown','unconfirmed','identity-or-token-unavailable');
+      if (phase === 'accepted') {
+        const exactAccepted = response.status === (operation === 'status' ? 200 : 202) &&
+          exact(body,'status','accepted');
+        return exactAccepted ? result('accepted','accepted') : result('unknown','unconfirmed');
+      }
       const code = (refused.get(response.status)||[]).find(x=>exact(body,'error',x));
       if (code) return result('rejected','unconfirmed',code);
       if (operation==='status' && response.status===200 && exact(body,'status','not-requested'))

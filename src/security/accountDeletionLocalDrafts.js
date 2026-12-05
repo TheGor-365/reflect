@@ -11,15 +11,15 @@ const attention = () => Object.freeze({ status: 'attention' });
 // that fence. Local recovery is not server authority. Never invoke in production
 // until AD6.5/6.6/6.7 complete. No global storage/SDK clearing or remote deletion.
 export function cleanupAcceptedOwnerDrafts({
-  storage, ownerUid, currentUid, writersQuiesced = false
+  storage, ownerUid, currentUid, writersQuiesced = false, isCurrent = () => true
 } = {}) {
   if (writersQuiesced !== true || typeof ownerUid !== 'string' ||
-      !UID.test(ownerUid) || ownerUid !== currentUid ||
+      !UID.test(ownerUid) || ownerUid !== currentUid || typeof isCurrent !== 'function' ||
       typeof storage?.key !== 'function' ||
       typeof storage?.removeItem !== 'function') return attention();
 
   const recovery = createAccountDeletionRecovery({ storage });
-  const accepted = () => recovery.inspect(ownerUid).status === 'accepted';
+  const accepted = () => isCurrent() === true && recovery.inspect(ownerUid).status === 'accepted';
   const prefix = DRAFT_PREFIX + encodeURIComponent(ownerUid) + ':';
 
   function inventory() {
