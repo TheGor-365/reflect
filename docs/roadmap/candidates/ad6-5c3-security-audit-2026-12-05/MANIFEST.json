@@ -1,0 +1,64 @@
+{
+  "base": "23624ae5ba1bc5ee4dcbe46bd769a9210531c6a7",
+  "scope": "C1 AD6.5c.3 staging security audit",
+  "status": "candidate only; local validation pending",
+  "files": [
+    {
+      "path": "src/api/stagingSecurityAudit.js",
+      "base": "507016b518a87eff90927bc09ce296c91ce482c9",
+      "candidate": "f3405d7d41abb2c650a077eac705a1c43e1078c4",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-security-audit-2026-12-05/stagingSecurityAudit.js"
+    },
+    {
+      "path": "src/features/AISettings/StagingSecurityAuditPanel.jsx",
+      "base": "214d570596316bebe8290f274d2d4df77aa2ba78",
+      "candidate": "4793279f0b00fbec12891dad08e6b39894257dcf",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-security-audit-2026-12-05/StagingSecurityAuditPanel.jsx"
+    },
+    {
+      "path": "src/api/stagingSecurityAudit.test.js",
+      "base": "cc5a91a1a5cf756642738dde6b2369f547923887",
+      "candidate": "e671c497f770b238c92b7f13ef3690189641674e",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-security-audit-2026-12-05/stagingSecurityAudit.test.js"
+    },
+    {
+      "path": "src/features/AISettings/StagingSecurityAuditPanel.test.jsx",
+      "base": "281562021e9d77866168349576997df3bb70f9d5",
+      "candidate": "f98927362536f7c6bbc57305e5d9080d9e103e05",
+      "artifact": "docs/roadmap/candidates/ad6-5c3-security-audit-2026-12-05/StagingSecurityAuditPanel.test.jsx"
+    }
+  ],
+  "unchanged": [
+    {
+      "path": "src/security/ownerMutationAdmission.js",
+      "base": "87003b06d3cc9f446693221893c6aaf7444f6635"
+    },
+    {
+      "path": "src/security/OwnerDeletionContext.jsx",
+      "base": "6648ba57a8509bf6063c38861d1471c3e34d7a1d"
+    },
+    {
+      "path": "src/security/accountDeletionOwnerScope.js",
+      "base": "7a4c0512610ce97fbd487c9f22803a23a3af3e77"
+    },
+    {
+      "path": "src/features/AISettings/AISettings.jsx",
+      "base": "ba6be81a5f1dd4d3f8217fdd67a8436005851810"
+    },
+    {
+      "path": "src/api/reflectRailwayService.js",
+      "base": "216dec75858ee7ca5ce9ccb6d8277c9d6f778e34"
+    }
+  ],
+  "tests": [
+    "src/api/stagingSecurityAudit.test.js",
+    "src/features/AISettings/StagingSecurityAuditPanel.test.jsx"
+  ],
+  "expectedPerSuite": [
+    9,
+    6
+  ],
+  "expectedTestCount": 15,
+  "expectedNewTests": 4,
+  "notes": "Manual staging Auth/App Check diagnostic sequence admitted once; expected owner captured before unsigned probe, exact principal and admission checked before and after token and each HTTP request/response. Preserve same-token replay verification and bounded errors, suppress stale PASS. No live probes or activation. Railway readiness/precheck/provider diagnostics, free attempt status and local smoke remain separate. Server and SDK/native exclusion not proven."
+}
