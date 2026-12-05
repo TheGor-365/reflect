@@ -479,7 +479,12 @@ async function runVisualPopulatedRecommendationMatrix(page,title){
    for(const mode of ["dark","light"]){
     await theme(mode);
     if(width===390)await page.getByRole("button",{name:"Открыть меню"}).click();
-    await page.getByRole("navigation",{name:"Основные разделы"}).getByRole("button",{name:"Рекомендации",exact:true}).click();
+    // The populated inbox adds an accessible pending-count badge to NavItem.
+    // Match the section prefix and verify the badge itself before navigation.
+    const recommendationNav=page.getByRole("navigation",{name:"Основные разделы"}).getByRole("button",{name:/^Рекомендации/});
+    await recommendationNav.getByText("1",{exact:true}).waitFor({state:"visible"});
+    assert.equal(await recommendationNav.count(),1,"unique recommendations navigation");
+    await recommendationNav.click();
     const inbox=page.locator(".reflect-recommendation-inbox");
     const card=inbox.locator(".reflect-inbox-card").filter({hasText:"Synthetic recommendation visual QA"});
     await card.getByRole("heading",{name:"Synthetic recommendation visual QA",exact:true}).waitFor({state:"visible"});
