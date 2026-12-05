@@ -317,3 +317,14 @@ test('AD6.5c.4c local cleanup attention is independent of accepted result',async
   expect(f.fetchImpl).not.toHaveBeenCalled();
   expect(sdk.reauth).not.toHaveBeenCalled();
 });
+
+
+test('AD6.5c.4 composed AccountAccess delegates the demo entry outside its workspace',()=>{
+  const f=fixture();
+  const open=vi.fn();
+  render(<AccountAccess user={f.user} deletionDemo={f.demo} onOpenDeletion={open}/>);
+  click('Удаление аккаунта (демо)');
+  expect(open).toHaveBeenCalledOnce();
+  expect(screen.queryByRole('heading',{name:'Удаление аккаунта — демо'})).toBeNull();
+  expect(f.fetchImpl).not.toHaveBeenCalled();
+});

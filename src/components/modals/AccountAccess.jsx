@@ -17,7 +17,7 @@ import {
  */
 export default function AccountAccess({
     user, hasLocalData = false, guestProfileOnly = false, welcome = false,
-    signedOut = false, onGuest, onClose, onContinue, onAccountChanged, deletionDemo, runSignedOutAuth
+    signedOut = false, onGuest, onClose, onContinue, onAccountChanged, deletionDemo, runSignedOutAuth, onOpenDeletion
 }) {
   const [mode, setMode] = useState(signedOut ? 'login' : 'register');
   const [email, setEmail] = useState('');
@@ -512,7 +512,11 @@ export default function AccountAccess({
         )}
         {!welcome && !signedOut && user?.uid && mode !== 'recover' && mode !== 'change-email' &&
           hasDeletionDemo(deletionDemo) && <button type="button" className="reflect-auth-secondary"
-            disabled={busy} onClick={() => changeMode('delete-account')}>Удаление аккаунта (демо)</button>}
+            disabled={busy} onClick={() => {
+              if (busyRef.current || !current()) return;
+              if (typeof onOpenDeletion === 'function') onOpenDeletion();
+              else changeMode('delete-account');
+            }}>Удаление аккаунта (демо)</button>}
         <p className="reflect-auth-footer">Личный дневник · приватность прежде всего</p>
       </section>
     </div>

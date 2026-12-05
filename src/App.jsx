@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { doc, getDoc, setDoc, runTransaction, arrayUnion, Timestamp } from 'firebase/firestore';
-import { db, appId } from './firebase/config';
+import { db, appId, auth } from './firebase/config';
 import { useAuth } from './hooks/useAuth';
 import { useFirestore } from './hooks/useFirestore';
 import { OwnerDeletionBoundary, useOwnerDeletionScope } from './security/OwnerDeletionContext';
+import AccountDeletionAppHost from './security/AccountDeletionAppHost';
 import { ownerMutationOpen, runOwnerMutation } from './security/ownerMutationAdmission';
 
 import Sidebar from './components/layout/Sidebar';
@@ -37,7 +38,18 @@ function LoadErrorView({ message }) {
   return <AppFailureView code={503} message={message} />;
 }
 
-export default function App({ ownerDeletionScope, deletionRecovery, authAdmission } = {}) {
+export default function App({ ownerDeletionScope, deletionRecovery, authAdmission, demoLifecycle, demoAuth } = {}) {
+  if (demoLifecycle !== undefined || demoAuth !== undefined) {
+    if (!demoLifecycle || !demoAuth || demoAuth !== auth || ownerDeletionScope !== undefined ||
+        deletionRecovery !== undefined || authAdmission !== undefined) {
+      return <LoadErrorView message="Демо-доступ недоступен."/>;
+    }
+    return <AccountDeletionAppHost lifecycle={demoLifecycle} auth={demoAuth} Workspace={AppWorkspace}/>;
+  }
+  return <LegacyApp ownerDeletionScope={ownerDeletionScope} deletionRecovery={deletionRecovery} authAdmission={authAdmission}/>;
+}
+
+function LegacyApp({ ownerDeletionScope, deletionRecovery, authAdmission }) {
   // Keep Auth alive outside the optional owner workspace. No production
   // caller passes this capability; AD6.6/6.7 own Auth and intake integration.
   const authState = useAuth({ deletionRecovery, ...(authAdmission === undefined ? {} : {authAdmission}) });
@@ -50,7 +62,7 @@ export default function App({ ownerDeletionScope, deletionRecovery, authAdmissio
   </OwnerDeletionBoundary>;
 }
 
-function AppWorkspace({ authState }) {
+function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequested = false }) {
   // --- Auth & Core Data ---
   const { user, isAuthReady, authError, signedOut, refreshUser, startGuestSession, runSignedOutAuth } = authState;
   const userId = user?.uid;
@@ -645,9 +657,10 @@ function AppWorkspace({ authState }) {
 
   return (
     <div className="reflect-app min-h-screen font-sans" data-theme={theme}>
-      {showAccountModal && (
+      {showAccountModal && !deletionRequested && (
         <AccountAccess user={user} hasLocalData={hasLocalData}
           guestProfileOnly={guestProfileOnly}
+          deletionDemo={deletionDemo} onOpenDeletion={onOpenDeletion}
           onClose={() => setShowAccountModal(false)}
           onAccountChanged={account => refreshUser?.(account)} />
       )}
