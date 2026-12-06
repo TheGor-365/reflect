@@ -30,7 +30,7 @@ test("candidate default off and strict staging metadata",()=>{
 });
 test("candidate registers exact routes and preflight does not touch owner data",async()=>{
  const {opts,reads,writes}=fixture();const dispatch=createAccountRuntimeCandidate(opts);
- for(const path of ["/v1/ai/reply","/v1/ai/session-memory-reply","/v1/ai/attempt-status","/v1/privacy/context-consent","/v1/privacy/context-preview","/v1/ai/session-memory-preview","/v1/ai/goal-acceptance","/v1/privacy/session-deletion"]){
+ for(const path of ["/v1/ai/reply","/v1/ai/reply-recovery","/v1/ai/session-memory-reply","/v1/ai/attempt-status","/v1/privacy/context-consent","/v1/privacy/context-preview","/v1/ai/session-memory-preview","/v1/ai/goal-acceptance","/v1/privacy/session-deletion"]){
   assert.equal((await request(dispatch,path)).status,204,path);
   assert.equal((await request(dispatch,path+"?x=1")).status,404,path);
   assert.equal((await request(dispatch,path,{requestOrigin:"https://example.invalid"})).status,403,path);
@@ -224,11 +224,11 @@ test("A3.5 memory handler signs actual approved-context reply and acceptance ver
 test("A3.7 HTTP reply and status suppress output after final observed revocation",async()=>{
  const {createRequestListener}=require("./index.cjs");
  const {createProviderOwnerCheck}=require("../ai/hostedHandler.cjs");
- for(const path of ["/v1/ai/reply","/v1/ai/session-memory-reply","/v1/ai/attempt-status"]){
+ for(const path of ["/v1/ai/reply","/v1/ai/reply-recovery","/v1/ai/session-memory-reply","/v1/ai/attempt-status"]){
   const {opts,uid,records}=fixture();
   let calls=0;
   const handler=async()=>{calls++;records.set("_reflectAiPrivate/reflect-8fdc8/accountRevocations/"+uid,{});return {text:"PRIVATE_FIXTURE"};};
-  const dispatch=createRequestListener({ready:()=>true,allowProvider:()=>true,authorizeAccount:async()=>true,verifyAuth:async()=>({uid}),verifyAppCheck:async()=>({appId,alreadyConsumed:false}),checkRuntime:async()=>true,checkProvider:async()=>"ready",handleReply:handler,contextReplyEnabled:true,handleContextReply:handler,attemptRecoveryEnabled:true,handleAttemptStatus:handler,requireDeliveryActive:createProviderOwnerCheck({...opts,accountFenceEnabled:true})});
+  const dispatch=createRequestListener({ready:()=>true,allowProvider:()=>true,authorizeAccount:async()=>true,verifyAuth:async()=>({uid}),verifyAppCheck:async()=>({appId,alreadyConsumed:false}),checkRuntime:async()=>true,checkProvider:async()=>"ready",handleReply:handler,handleRecoveryReply:handler,contextReplyEnabled:true,handleContextReply:handler,attemptRecoveryEnabled:true,handleAttemptStatus:handler,requireDeliveryActive:createProviderOwnerCheck({...opts,accountFenceEnabled:true})});
   const res=await request(dispatch,path,{method:"POST"});
   assert.equal(calls,1);assert.equal(res.status,403);assert.deepEqual(res.body,{error:"permission-denied"});
  }

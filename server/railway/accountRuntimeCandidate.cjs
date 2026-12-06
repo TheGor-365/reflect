@@ -31,14 +31,17 @@ function createAccountRuntimeCandidate({locallyEnabled=false,projectId,appId,ori
  const memory=createSessionMemoryAdapter({...shared,consentStore});
  const bounded=createSessionContextPreview({...shared,consentStore});
  const recovery=createAiTurnRecovery({...shared,provenance});
- const handleReply=createHostedHandler({...aiOptions,interactionEnabled:true,attemptRecoveryEnabled:true});
+ // The fenced candidate must never construct an unfenced legacy handler.
+ // Keep legacy blocked and the recovery handler owner-fenced; egress stays OFF.
+ const handleReply=denyProvider;
+ const handleRecoveryReply=createHostedHandler({...aiOptions,interactionEnabled:true,attemptRecoveryEnabled:true});
  const handleContextReply=createMemoryReplyHandler({...aiOptions,consentStore});
  const consentRoute=createConsentHttpListener({...aiTrust,execute:(command,principal)=>consentStore.execute(command,principal),list:principal=>consentStore.list(principal)});
  const previewRoute=createPreviewHttpListener({...aiTrust,rateLimit:uid=>quota.consume(uid),preview:args=>bounded.preview(args)});
  const memoryPreviewRoute=createSessionMemoryPreviewHttpListener({...aiTrust,rateLimit:uid=>quota.consume(uid),preview:args=>memory.preview(args)});
  const goalRoute=createGoalAcceptanceComposition({...shared,...aiTrust,locallyEnabled:true,provenance});
  const deletionRoute=createSessionDeletionComposition({...shared,locallyEnabled:true,deleteField,verifyAuth,verifyAppCheck,authorizeAccount:trust.authorizePrivacyAccount});
- const aiRoute=createRequestListener({...aiTrust,requireDeliveryActive:createProviderOwnerCheck(shared),ready:()=>true,allowProvider:()=>false,checkRuntime:async()=>false,checkProvider:async()=>"provider-disabled",handleReply,handleContextReply,contextReplyEnabled:true,attemptRecoveryEnabled:true,handleAttemptStatus:(data,uid)=>recovery.status({...validateStatusBody(data),uid})});
+ const aiRoute=createRequestListener({...aiTrust,requireDeliveryActive:createProviderOwnerCheck(shared),ready:()=>true,allowProvider:()=>false,checkRuntime:async()=>false,checkProvider:async()=>"provider-disabled",handleReply,handleRecoveryReply,handleContextReply,contextReplyEnabled:true,attemptRecoveryEnabled:true,handleAttemptStatus:(data,uid)=>recovery.status({...validateStatusBody(data),uid})});
  return createRuntimeDispatcher({aiRoute,consentRoute,previewRoute,memoryPreviewRoute,goalRoute,deletionRoute});
 }
 module.exports={createAccountRuntimeCandidate};

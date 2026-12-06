@@ -84,7 +84,7 @@ function mapAuthError(error) {
 function createRequestListener({
   ready, allowProvider, authorizeAccount, verifyAuth, verifyAppCheck,
   checkRuntime, checkProvider, handleReply,
-  attemptRecoveryEnabled = false, handleAttemptStatus,
+  attemptRecoveryEnabled = false, handleAttemptStatus, handleRecoveryReply = null,
   contextReplyEnabled = false, handleContextReply = null,
   requireDeliveryActive = null
 }) {
@@ -93,7 +93,8 @@ function createRequestListener({
       typeof checkProvider !== "function" ||
       typeof verifyAuth !== "function" ||
       typeof verifyAppCheck !== "function" || typeof handleReply !== "function" ||
-      (requireDeliveryActive !== null && typeof requireDeliveryActive !== "function")) {
+      (requireDeliveryActive !== null && typeof requireDeliveryActive !== "function") ||
+      (handleRecoveryReply !== null && typeof handleRecoveryReply !== "function")) {
     throw Error("Stage04H requires explicit injected server dependencies");
   }
   if (contextReplyEnabled && typeof handleContextReply !== "function") {
@@ -123,16 +124,18 @@ function createRequestListener({
     const providerDiagnostics = req.url === "/v1/ai/provider-diagnostics";
     const attemptStatus = attemptRecoveryEnabled &&
       req.url === "/v1/ai/attempt-status";
+    const recoveryReply = attemptRecoveryEnabled &&
+      req.url === "/v1/ai/reply-recovery";
     const contextReply = contextReplyEnabled &&
       req.url === "/v1/ai/session-memory-reply";
     if (req.method === "OPTIONS" &&
         (req.url === "/v1/ai/reply" || diagnostics || providerDiagnostics ||
-         attemptStatus || contextReply)) {
+         attemptStatus || recoveryReply || contextReply)) {
       return respond(res, 204, {}, origin);
     }
     if (req.method !== "POST" ||
         (req.url !== "/v1/ai/reply" && !diagnostics && !providerDiagnostics &&
-         !attemptStatus && !contextReply)) {
+         !attemptStatus && !recoveryReply && !contextReply)) {
       return respond(res, 404, { error: "not-found" }, origin);
     }
     if (!ready()) {
@@ -207,7 +210,11 @@ function createRequestListener({
       if (!allowProvider()) {
         return respond(res, 503, { error: "provider-disabled" }, origin);
       }
-      const selectedHandler = contextReply ? handleContextReply : handleReply;
+      // Never fall back from the server-persisted recovery path to a
+      // legacy paid request. Preserve the same final delivery guard.
+      const selectedHandler = contextReply ? handleContextReply :
+        recoveryReply ? handleRecoveryReply : handleReply;
+      if (typeof selectedHandler !== "function") throw new PolicyError("unavailable");
       const output = await selectedHandler({
         auth: { uid: auth.uid },
         app: { appId: app.appId, alreadyConsumed: app.alreadyConsumed },
@@ -323,6 +330,7 @@ function createRuntime() {
   let checkRuntime = async () => false;
   let checkProvider = async () => "provider-unavailable";
   let handleReply = async () => { throw new Error("AI disabled"); };
+  let handleRecoveryReply = null;
   let handleContextReply = null;
   let handleAttemptStatus = async () => { throw new Error("AI disabled"); };
   let consentRoute = null;
@@ -346,13 +354,19 @@ function createRuntime() {
       credential: cert(credentialJson), projectId: STAGE_PROJECT
     });
     const db = getFirestore(app);
-    const handler = createHostedHandler({
+    const handlerOptions = {
       db, projectId: STAGE_PROJECT, appId: STAGE_APP_ID,
       readSecret: () => providerKey, transport: fetch,
-      // Separate default-OFF staging flag; existing Grok stays operational.
-      interactionEnabled: process.env.REFLECT_AI_INTERACTION_V1_ENABLED === "yes",
-      attemptRecoveryEnabled, evidenceV2Enabled
+      interactionEnabled: process.env.REFLECT_AI_INTERACTION_V1_ENABLED === "yes"
+    };
+    // R7 legacy and R8 server-owned recovery share the same Firestore
+    // budget ledger. Only the explicit recovery route owns receipts/v2.
+    const handler = createHostedHandler({
+      ...handlerOptions, attemptRecoveryEnabled: false, evidenceV2Enabled: false
     });
+    handleRecoveryReply = attemptRecoveryEnabled ? createHostedHandler({
+      ...handlerOptions, attemptRecoveryEnabled: true, evidenceV2Enabled
+    }) : null;
     authorizeAccount = createStagingEntitlementVerifier({
       db, projectId: STAGE_PROJECT, getUser: uid => getAuth(app).getUser(uid)
     });
@@ -442,7 +456,7 @@ function createRuntime() {
     ready: () => ready, allowProvider: () => outboundEnabled,
     authorizeAccount, checkRuntime, checkProvider,
     verifyAuth, verifyAppCheck, handleReply,
-    attemptRecoveryEnabled, handleAttemptStatus,
+    attemptRecoveryEnabled, handleAttemptStatus, handleRecoveryReply,
     contextReplyEnabled, handleContextReply
   });
   return createRuntimeDispatcher({ aiRoute, consentRoute, previewRoute, memoryPreviewRoute });
