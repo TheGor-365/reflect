@@ -189,20 +189,17 @@ async function main() {
   const secondStore = createContextConsentStore({
     db, projectId: PROJECT_ID, clock: () => nowMs
   });
-  let checks = 0;
+  const observedChecks = [];
+  let revokeResult;
   const pendingPreviewer = createSessionContextPreview({
     db, projectId: PROJECT_ID,
     consentStore: { async check(request) {
-      assert.deepEqual(request, target);
       const active = await store.check(request);
-      checks += 1;
-      if (checks === 1) {
-        assert.equal(active, true);
-        assert.equal((await secondStore.execute({
+      observedChecks.push({ request, active });
+      if (observedChecks.length === 1) {
+        revokeResult = await secondStore.execute({
           action: "revoke", grantId
-        }, principal)).status, "revoked");
-      } else {
-        assert.equal(active, false);
+        }, principal);
       }
       return active;
     } }
@@ -210,7 +207,14 @@ async function main() {
   await assert.rejects(() => pendingPreviewer.preview({
     principal, grantId, sourceId: sessionId, scope: SCOPE
   }), { code: "permission-denied" });
-  assert.equal(checks, 2, "pending preview must recheck after reading source");
+  // Assert outside the callback: the preview intentionally translates
+  // check exceptions to permission-denied, so assertions inside it could
+  // incorrectly satisfy the expected rejection.
+  assert.equal(revokeResult?.status, "revoked");
+  assert.deepEqual(observedChecks, [
+    { request: target, active: true },
+    { request: target, active: false }
+  ], "pending preview must recheck the exact grant after reading source");
   assert.equal(await secondStore.check(target), false);
   assert.deepEqual((await secondStore.list(principal)).grants, []);
   assert.equal(await store.check({
