@@ -896,6 +896,9 @@ async function runBrowserSuite() {
       if(!populated.ok)throw new Error("Synthetic recommendation fixture update failed: HTTP "+populated.status);
       await visual.runVisualPopulatedRecommendationMatrix(recovered,savedTitle);
       await visual.runVisualGenericDialogMatrix(recovered,savedTitle,longResponse);
+      await require("./intellectual-cycle.cjs").runIntellectualCycle(recovered,{
+        uid:firstUid,headers:savedHeaders,uidInSidebar
+      });
     } finally {
       const removed = await fetch(savedUrl,{method:"DELETE",headers:savedHeaders,signal:AbortSignal.timeout(15000)});
       if (!removed.ok) throw new Error("Synthetic saved session cleanup failed: HTTP "+removed.status);
