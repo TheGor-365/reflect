@@ -38,6 +38,29 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
        !Number.isSafeInteger(a.untilMs)||a.untilMs<1) throw Error("invalid-retention-attempt");
     return a;
   }
+  // Only the already opted-in demo queue may establish a missing public
+  // fence for an older flagged job. Do not repair a malformed present marker
+  // or infer deletion from a job alone. Every leased derived transaction
+  // must re-read the marker (and never create it during derived work).
+  async function readMemoryBoundary(tx,uid,sessionId,allowMissing=false){
+    const root="artifacts/reflect-8fdc8/users/"+uid;
+    const publicRef=db.doc(root+"/memoryControl/sourceCleanup");
+    const [ownerFence,source,guard,publicFence]=await Promise.all([
+      tx.get(db.doc(root+"/memoryControl/erasure")),
+      tx.get(db.doc(root+"/sessions/"+sessionId)),
+      tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/"+sessionId)),
+      tx.get(publicRef)
+    ]);
+    if(ownerFence.exists!==false)throw Error("owner-memory-erasure-fenced");
+    if(source.exists!==false||guard.exists!==true||guard.data()?.provenanceRevoked!==true)
+      throw Error("deleted-source-fence-required");
+    if(publicFence.exists===false&&allowMissing)return publicRef;
+    const state=publicFence.exists===true?publicFence.data():null;
+    if(!state||state.schemaVersion!==1||state.ownerId!==uid||
+       state.state!=="source-cleanup-unverified")
+      throw Error("memory-source-cleanup-fence-required");
+    return null;
+  }
   // Trusted maintenance only, never called from a scheduler or public
   // deletion request. Retry is not remediation or proof of erasure.
   async function retryMemoryAttention(input) {
@@ -53,7 +76,6 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
       throw Error("invalid-memory-attention-retry");
     const {uid,sessionId,expectedReason,expectedRevision}=input;
     const id=jobId(uid,sessionId),ref=db.doc(JOB_ROOT+"/"+id);
-    const root="artifacts/reflect-8fdc8/users/"+uid;
     return db.runTransaction(async tx=>{
       const snap=await tx.get(ref);
       if(!snap.exists)return {status:"missing"};
@@ -74,14 +96,8 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
         ["blocked","known-direct-pass-observed"].includes(detail.status)?detail.reason:null;
       if(reason!==expectedReason)return {status:"conflict"};
       if(!await active(tx,uid))throw Error("account-revoked");
-      const [ownerFence,source,guard]=await Promise.all([
-        tx.get(db.doc(root+"/memoryControl/erasure")),
-        tx.get(db.doc(root+"/sessions/"+sessionId)),
-        tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/"+sessionId))
-      ]);
-      if(ownerFence.exists!==false)throw Error("owner-memory-erasure-fenced");
-      if(source.exists!==false||guard.exists!==true||guard.data()?.provenanceRevoked!==true)
-        throw Error("deleted-source-fence-required");
+      const missing=await readMemoryBoundary(tx,uid,sessionId,true);
+      if(missing)tx.set(missing,{schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"});
       // Replace only queue fields. Retain marker, source absence, private
       // cleanup progress and all receipts. A new worker must rediscover.
       tx.update(ref,{status:"pending",attempt:null,retry:afterSuccess(),
@@ -121,7 +137,10 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
           if(!eligible(row,t)) return {skip:"backoff"};
           const a=attempt(row);
           if(a&&a.untilMs>t) return {skip:"busy"};
+          const missing=row.memoryCleanupRequired===true?
+            await readMemoryBoundary(tx,row.uid,row.sessionId,true):null;
           checkSweep();
+          if(missing)tx.set(missing,{schemaVersion:1,ownerId:row.uid,state:"source-cleanup-unverified"});
           tx.set(ref,{attempt:{owner,untilMs:t+ATTEMPT_MS}},{merge:true});
           return {uid:row.uid,sessionId:row.sessionId,memoryRequired:row.memoryCleanupRequired===true};
         });
@@ -136,6 +155,7 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
           if(ownerId!==uid||sid!==sessionId||!row||row.memoryCleanupRequired!==true||
              row.uid!==uid||row.sessionId!==sessionId||!await active(tx,uid))
             throw Error("stale-retention-attempt");
+          await readMemoryBoundary(tx,uid,sessionId);
           const check=()=>{
             checkSweep();
             const a=attempt(row);

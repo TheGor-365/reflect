@@ -469,7 +469,27 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
    await createProvenanceRetentionWorker(opts).runBatch({after:before(sid)});
    assert.equal((await job.get()).data().status,"pending");
    assert.equal((await direct[0].get()).exists,true);
+   // Model a pre-marker flagged job. Invalid present state must never be
+   // overwritten, and the job must not be claimed or its data scrubbed.
+   const expectedPublic={schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"};
+   const corruptPublic={...expectedPublic,ownerId:"foreign-"+uid};
+   await sourceCleanup.set(corruptPublic);
+   const invalidClaim=await make().runBatch({after:before(sid),diagnostics:true});
+   assert.ok(invalidClaim.health.invalidOrStorageFailure>=1);
+   assert.deepEqual((await sourceCleanup.get()).data(),corruptPublic);
+   assert.deepEqual((await job.get()).data(),{schemaVersion:1,uid,sessionId:sid,status:"pending",memoryCleanupRequired:true});
+   assert.ok((await db.getAll(...direct)).every(s=>s.exists));
+   assert.deepEqual((await turn.get()).data(),{billedPossible:true,provenance:{synthetic:true}});
+   // Synthetic reset only: simulate an old job with a missing fence.
+   await sourceCleanup.delete();
+   await source.set({chatHistory:[]});
+   const liveClaim=await make().runBatch({after:before(sid),diagnostics:true});
+   assert.ok(liveClaim.health.invalidOrStorageFailure>=1);
+   assert.equal((await sourceCleanup.get()).exists,false);
+   assert.ok((await db.getAll(...direct)).every(s=>s.exists));
+   await source.delete();
    await make().runBatch({after:before(sid)});
+   assert.deepEqual((await sourceCleanup.get()).data(),expectedPublic);
    const first=(await job.get()).data();
    assert.equal(first.status,"pending");
    assert.deepEqual(first.memoryCleanup,{scope:"known-direct-v1",status:"topic-processed"});
@@ -512,11 +532,19 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
    // Only fixture setup removes the known synthetic orphan. Maintenance
    // itself must not delete it or mark it complete.
    await unknown.delete();
+   await sourceCleanup.set(corruptPublic);
+   await assert.rejects(make().retryMemoryAttention(retry),/memory-source-cleanup-fence-required/);
+   assert.deepEqual((await job.get()).data(),final);
+   assert.deepEqual((await sourceCleanup.get()).data(),corruptPublic);
+   // Synthetic reset only: the successful retry must establish the fence
+   // atomically with requeue; the losing compare-and-set cannot alter it.
+   await sourceCleanup.delete();
    const retries=await Promise.all([make().retryMemoryAttention(retry),make().retryMemoryAttention(retry)]);
    assert.equal(retries.filter(x=>x.status==="requeued"&&x.revision===1).length,1);
    assert.equal(retries.filter(x=>x.status==="conflict").length,1);
    const requeued=(await job.get()).data();
    assert.equal(requeued.status,"pending");assert.equal(requeued.manualRetryRevision,1);
+   assert.deepEqual((await sourceCleanup.get()).data(),expectedPublic);
    assert.deepEqual(requeued.memoryCleanup,{scope:"known-direct-v1",status:"retry-requested"});
    assert.deepEqual((await guard.get()).data(),markerBefore);
    assert.deepEqual((await turn.get()).data(),receiptBefore);
@@ -530,6 +558,7 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
    assert.deepEqual((await foreignNested.get()).data(),{synthetic:true});
    assert.deepEqual((await sourceCleanup.get()).data(),{schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"});
    console.log("C1_S3_MEMORY_ATTENTION_RETRY_PASS");
+   console.log("C1_S3_FLAGGED_QUEUE_SOURCE_CLEANUP_FENCE_PASS");
    // Exercise the actual existing HTTP composition and scheduler instead of
    // manually calling the retention service/worker for this clean-source case.
    // No live credentials, routes, or provider; auth adapters are synthetic.
