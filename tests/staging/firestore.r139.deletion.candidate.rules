@@ -7,7 +7,7 @@ service cloud.firestore {
     }
     function notRevoked(uid, sid) {
       let guard = /databases/$(database)/documents/_reflectAiPrivate/reflect-8fdc8/attemptOwners/$(uid)/sessions/$(sid);
-      return !exists(guard) || get(guard).data.get('provenanceRevoked', false) == false;
+      return !exists(guard) || get(guard).data.get('provenanceRevoked', true) == false;
     }
     function memoryNotFenced(uid) {
       return !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(uid)/memoryControl/erasure)

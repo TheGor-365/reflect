@@ -62,6 +62,17 @@ test("candidate rules block direct session delete and revoked ID reuse; preserve
    }
    assert.equal((await fs.getDocFromServer(fs.doc(alice.store,active.path))).exists(),true);
    console.log("R139_REVOKED_SESSION_DESCENDANT_READ_FENCE_PASS");
+   const activeGuard=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+alice.uid+"/sessions/s2");
+   const activeSession=fs.doc(alice.store,root,"sessions","s2");
+   for(const state of [{},{provenanceRevoked:null},{provenanceRevoked:"false"}]){
+     await activeGuard.set(state);
+     await assert.rejects(fs.setDoc(activeSession,{chatHistory:[]}),denied);
+     await assert.rejects(fs.getDocFromServer(fs.doc(alice.store,active.path)),denied);
+     assert.deepEqual((await activeGuard.get()).data(),state);
+   }
+   await activeGuard.set({provenanceRevoked:false});
+   assert.equal((await fs.getDocFromServer(fs.doc(alice.store,active.path))).exists(),true);
+   console.log("R139_MALFORMED_SOURCE_GUARD_RULES_PASS");
    assert.equal((await fs.getDoc(goal)).data().text,"synthetic");
    await fs.updateDoc(goal,{text:"edited"});
    await fs.setDoc(fs.doc(alice.store,root,"sessions","s2"),{chatHistory:[]});

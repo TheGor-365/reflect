@@ -111,6 +111,19 @@ test("account fence blocks revoked owner and composes active session and memory 
    }
    assert.equal((await fs.getDocFromServer(fs.doc(alice.store,activeChild))).exists(),true);
    console.log("C1_S3_REVOKED_SESSION_DESCENDANT_READ_FENCE_PASS");
+   const activeGuard=track("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+alice.uid+"/sessions/s1");
+   const activeSession=fs.doc(alice.store,root(alice.uid)+"/sessions/s1");
+   for(const state of [{},{provenanceRevoked:null},{provenanceRevoked:"false"}]){
+     await db.doc(activeGuard).set(state);
+     await assert.rejects(fs.updateDoc(activeSession,{synthetic:true}),denied);
+     await assert.rejects(fs.getDocFromServer(fs.doc(alice.store,activeChild)),denied);
+     await assert.rejects(fs.getDocsFromServer(fs.collection(alice.store,activeChild.slice(0,activeChild.lastIndexOf("/")))),denied);
+     assert.deepEqual((await db.doc(activeGuard).get()).data(),state);
+   }
+   await db.doc(activeGuard).set({provenanceRevoked:false});
+   await fs.updateDoc(activeSession,{synthetic:true});
+   assert.equal((await fs.getDocFromServer(fs.doc(alice.store,activeChild))).exists(),true);
+   console.log("C1_S3_MALFORMED_SOURCE_GUARD_RULES_PASS");
    // The server-created sourceCleanup marker denies only Alice's derived
    // collections. Bob retains his rows until independent erasure.
    for(const [person,control] of [[alice,controls[1]],[bob,controls[0]]]){

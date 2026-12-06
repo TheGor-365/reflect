@@ -389,3 +389,28 @@ test("secure session revocation fences old and new grants even after source rest
   assert.deepEqual(store.state,before);
   assert.deepEqual(await api.execute(revoke(),principal()),{status:"revoked"});
 });
+
+test("malformed historical source guards deny grant issue, replay, check and list without mutating records",async()=>{
+  const {store,api}=build();
+  store.state.set(sessionPath(),{});
+  store.state.set(sessionPath(UID,"unrelated"),{});
+  await api.execute(grant(),principal());
+  const otherId="grant-unrelated-000001";
+  await api.execute(grant({grantId:otherId,sourceId:"unrelated"}),principal());
+  for(const state of [{},{provenanceRevoked:null},{provenanceRevoked:"false"},{provenanceRevoked:0},{provenanceRevoked:true}]){
+    store.state.set(markerPath(),state);
+    const before=structuredClone(store.state);
+    assert.equal(await api.check(checkInput),false);
+    assert.deepEqual((await api.list(principal())).grants.map(x=>x.grantId),[otherId]);
+    await assert.rejects(api.execute(grant(),principal()),{code:"permission-denied"});
+    await assert.rejects(api.execute(grant({grantId:"grant-new-malformed-0001"}),principal()),{code:"permission-denied"});
+    assert.deepEqual(store.state,before);
+  }
+  // Synthetic fixture only; no real marker repair or clearing is authorized.
+  store.state.set(markerPath(),{provenanceRevoked:false});
+  assert.equal(await api.check(checkInput),true);
+  assert.equal((await api.list(principal())).grants.length,2);
+  assert.equal((await api.execute(grant(),principal())).status,"active");
+  store.state.set(markerPath(),{});
+  assert.deepEqual(await api.execute(revoke(),principal()),{status:"revoked"});
+});

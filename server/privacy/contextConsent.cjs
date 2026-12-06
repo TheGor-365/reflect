@@ -117,7 +117,9 @@ function createContextConsentStore({ db, projectId, clock = Date.now, accountFen
     const marker = await tx.get(db.doc(
       `_reflectAiPrivate/${NAMESPACE}/attemptOwners/${uid}/sessions/${sourceId}`
     ));
-    return marker.exists && marker.data()?.provenanceRevoked === true;
+    // Match AI recovery and goal acceptance: only absence or an explicit
+    // false permits source access. Malformed historical guards fail closed.
+    return marker.exists !== false && marker.data()?.provenanceRevoked !== false;
   }
 
   async function execute(body, principal) {
