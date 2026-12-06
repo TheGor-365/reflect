@@ -13,6 +13,7 @@ on:
       - 'server/ai/goalAcceptance*.cjs'
       - 'server/railway/index.cjs'
       - 'server/privacy/provenanceRetention*.cjs'
+      - 'server/privacy/memoryErasureWorker*.cjs'
       - '.github/workflows/reflect-r139-transactions-emulator.yml'
   workflow_dispatch:
 permissions:
@@ -57,7 +58,7 @@ jobs:
           node -e 'if(require("firebase-admin/app").SDK_VERSION !== "13.4.0") throw Error("SDK version mismatch")'
           # Shared demo database and global retention queue: serialize test files.
           # Explicit Promise.all concurrency inside each scenario remains enabled.
-          firebase emulators:exec --config tests/staging/firebase.r139.json --project demo-reflect-r139 --only auth,firestore "./node_modules/.bin/vitest run --config vitest.r139.config.mjs && node --test --test-concurrency=1 server/privacy/provenanceRetention.emulator.cjs server/privacy/provenanceRetentionScheduler.emulator.cjs server/ai/goalAcceptanceService.emulator.cjs"
+          firebase emulators:exec --config tests/staging/firebase.r139.json --project demo-reflect-r139 --only auth,firestore "./node_modules/.bin/vitest run --config vitest.r139.config.mjs && node --test --test-concurrency=1 server/privacy/provenanceRetention.emulator.cjs server/privacy/provenanceRetentionScheduler.emulator.cjs server/ai/goalAcceptanceService.emulator.cjs server/privacy/memoryErasureWorker.emulator.cjs"
 
           # Fresh emulator process, candidate rules only; hosted rules remain unchanged.
           cp tests/staging/firestore.r139.deletion.candidate.rules tests/staging/firestore.r139.runtime.rules
