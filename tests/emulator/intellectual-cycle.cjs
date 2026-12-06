@@ -174,8 +174,16 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
   assert.equal(await save.isDisabled(),true,"linked return requires next step");
   await returns.getByRole("textbox",{name:/Мой следующий шаг/}).fill(nextStep);
   await save.click();
-  await returns.getByText(observation,{exact:true}).waitFor();
+  // A matching text node is not a committed return. Wait for the explicit
+  // transaction acknowledgment (or fail on the return form error), then
+  // require the history entry rather than a draft or composer text match.
+  const savedReturn=returns.getByRole("status").filter({hasText:/^Наблюдение записано\. Оно не отправлялось Grok\.$/});
+  const returnError=returns.locator(":scope > details > p[role=alert]");
+  await savedReturn.or(returnError).waitFor({state:"visible",timeout:30000});
+  assert.equal(await returnError.isVisible(),false,"S2 return transaction failed");
+  await returns.locator(".reflect-session-return-history").getByText(observation,{exact:true}).waitFor({state:"visible"});
   const final=await read();
+  assert.ok(Array.isArray(final.returnCheckIns?.arrayValue?.values),"S2 committed return missing from exact session");
   const entries=final.returnCheckIns.arrayValue.values;
   assert.equal(entries.length,1);
   const entry=entries[0].mapValue.fields;
