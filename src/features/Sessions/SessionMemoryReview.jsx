@@ -8,6 +8,7 @@ import { sessionMemoryReplyUiEnabled } from '../../api/sessionMemoryReplyService
 import { contextLevelPolicy } from '../../api/contextLevels';
 import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
 import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
+import { useConsentInvalidation } from '../../security/consentInvalidation';
 
 /**
  * M3d.2a: owner-driven, preview-only inspector. Never sends any transcript
@@ -27,12 +28,13 @@ export default function SessionMemoryReview({
   const [notice, setNotice] = useState('');
   const generation = useRef(0);
   const ownerScope = useOwnerDeletionScope();
-  const binding = useMemo(() => ({userId, sessionId, draftMessage, contextLevel, ownerScope}),
-    [userId, sessionId, draftMessage, contextLevel, ownerScope]);
+  const {epoch,online}=useConsentInvalidation();
+  const binding = useMemo(() => ({userId, sessionId, draftMessage, contextLevel, ownerScope, epoch, online}),
+    [userId, sessionId, draftMessage, contextLevel, ownerScope, epoch, online]);
   const activeBinding = useRef(binding);
   activeBinding.current = binding;
   const pendingLookup = useRef(null);
-  const current = () => activeBinding.current === binding && ownerMutationOpen(ownerScope, userId);
+  const current = () => activeBinding.current === binding && online && navigator.onLine !== false && ownerMutationOpen(ownerScope, userId);
   const assertCurrent = () => {
     if (!current()) throw Error('account-admission-blocked');
   };
@@ -180,8 +182,9 @@ export default function SessionMemoryReview({
         </div>
         {!draftReady && <p>Чтобы проверить контекст, сначала напишите
           сообщение в поле ввода (не больше 2000 байт).</p>}
+        {!online && <p role="status">Нет сети. После восстановления проверьте разрешение заново.</p>}
         {notice && <p role="status">{notice}</p>}
-        {preview && safeGrant && (
+        {online && preview && safeGrant && (
           <section aria-label="Просмотр разрешённой истории">
             <p>Источники: {preview.turns.length} ·
               объём {preview.totalBytes} байт.

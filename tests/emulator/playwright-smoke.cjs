@@ -910,6 +910,7 @@ async function runBrowserSuite() {
     await secondContext.close();
     await firstContext.close();
     await require('./account-deletion-browser.cjs').runDeletionBrowserSuite(browser,{protectBrowser,profile,uidInSidebar});
+    await require('./consent-recovery-browser.cjs').runConsentRecovery(browser,{protectBrowser,base:BASE});
     console.log("PASS: synthetic anonymous UID persists across reload");
     console.log("PASS: synthetic profile and journal survive reload");
     console.log("PASS: second browser has independent UID and no first-user records");

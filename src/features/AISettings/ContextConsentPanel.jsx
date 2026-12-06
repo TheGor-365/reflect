@@ -5,6 +5,7 @@ import {
   contextConsentUiEnabled, requestContextConsent
 } from '../../api/contextConsentService';
 import ContextPreviewPanel from './ContextPreviewPanel';
+import { useConsentInvalidation, notifyConsentInvalidation } from '../../security/consentInvalidation';
 import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
 import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import StagingPreviewGate5AuditPanel from './StagingPreviewGate5AuditPanel';
@@ -26,11 +27,12 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const ownerScope = useOwnerDeletionScope();
-  const binding = useMemo(() => ({userId, ownerScope}), [userId, ownerScope]);
+  const {epoch,online}=useConsentInvalidation();
+  const binding = useMemo(() => ({userId, ownerScope, epoch, online}), [userId, ownerScope, epoch, online]);
   const activeBinding = useRef(binding);
   activeBinding.current = binding;
   const pending = useRef(null);
-  const current = () => activeBinding.current === binding && ownerMutationOpen(ownerScope, userId);
+  const current = () => activeBinding.current === binding && online && navigator.onLine !== false && ownerMutationOpen(ownerScope, userId);
   const assertCurrent = () => {
     if (!current()) throw Error('account-admission-blocked');
   };
@@ -62,7 +64,10 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
       // The grant/revoke and its signed readback share one admission.
       const result = await runOwnerMutation(ownerScope, userId, async () => {
         assertCurrent();
-        const response = await requestContextConsent(payload, options);
+        if (action === 'revoke') notifyConsentInvalidation();
+        let response;
+        try { response = await requestContextConsent(payload, options); }
+        finally { if (action === 'revoke') notifyConsentInvalidation(); }
         assertCurrent();
         if (action === 'list') return response;
         const readback = await requestContextConsent({ action: 'list' }, options);
@@ -153,7 +158,7 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
         <div className="reflect-context-consent-controls">
           <label htmlFor="reflect-consent-source">Выберите сохранённый сеанс</label>
           <select id="reflect-consent-source" value={selected}
-            disabled={busy || auditRevokePending}
+            disabled={!online || busy || auditRevokePending}
             onChange={event => { setSelected(event.target.value); setConfirmed(false); }}>
             <option value="">Не выбран</option>
             {choices.map(s => <option key={s.id} value={s.id}>
@@ -161,16 +166,17 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
             </option>)}
           </select>
           <label className="reflect-context-consent-confirm">
-            <input type="checkbox" checked={confirmed} disabled={busy || auditRevokePending || !selected}
+            <input type="checkbox" checked={confirmed} disabled={!online || busy || auditRevokePending || !selected}
               onChange={event => setConfirmed(event.target.checked)}/>
             Я разрешаю доступ только к выбранному сеансу на 15 минут.
           </label>
           <div className="reflect-context-consent-actions">
-            <button type="button" disabled={busy || auditRevokePending || !selected || !confirmed}
+            <button type="button" disabled={!online || busy || auditRevokePending || !selected || !confirmed}
               onClick={grant}>Разрешить на 15 минут</button>
-            <button type="button" disabled={busy || auditRevokeInFlight}
+            <button type="button" disabled={!online || busy || auditRevokeInFlight}
               onClick={() => call({ action: 'list' }, 'list')}>Проверить разрешения</button>
           </div>
+          {!online && <p role="status">Нет сети. После восстановления проверьте разрешения заново.</p>}
           {message && <p role="status" className="reflect-context-consent-message">{message}</p>}
           {auditRevokePending && loaded && <p role="alert">
             После запуска QA-отзыва список разрешений может быть устаревшим.
@@ -184,7 +190,7 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
                   'Сохранённый сеанс';
                 return <li key={g.grantId}>
                   <span>{String(title).slice(0, 90)} · до {new Date(g.expiresAtMs).toLocaleTimeString('ru-RU')}</span>
-                  <button type="button" disabled={busy}
+                  <button type="button" disabled={!online || busy}
                     onClick={() => call({ action: 'revoke', grantId: g.grantId }, 'revoke')}>
                     Отозвать
                   </button>
@@ -192,16 +198,17 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
               })}
             </ul>
           ) : <p role="status">Действующих разрешений нет.</p>)}
-          <ContextPreviewPanel userId={userId} grants={grants}
-            loaded={loaded} disabled={busy || auditRevokePending} choices={choices}/>
+          <ContextPreviewPanel key={epoch} userId={userId} grants={grants}
+            loaded={loaded} disabled={!online || busy || auditRevokePending} choices={choices}/>
           <StagingPreviewGate5AuditPanel userId={userId} grants={grants}
-            loaded={loaded} disabled={busy || auditRevokePending} choices={choices}
+            loaded={loaded} disabled={!online || busy || auditRevokePending} choices={choices}
             onRevokeAttempt={() => {
               if (!current()) return;
+              notifyConsentInvalidation();
               setAuditRevokePending(true);
               setAuditRevokeInFlight(true);
             }}
-            onRevokeFinished={() => { if (current()) setAuditRevokeInFlight(false); }}/>
+            onRevokeFinished={() => { notifyConsentInvalidation(); if (current()) setAuditRevokeInFlight(false); }}/>
         </div>
       )}
     </section>
