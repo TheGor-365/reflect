@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { advanceTopicMemoryCheckpoint,
   topicMemoryCheckpointEnabled } from './topicMemoryCheckpoint';
-import { runTransaction, getDoc, getDocs } from 'firebase/firestore';
+import { runTransaction, getDoc, getDocs, getDocFromServer } from 'firebase/firestore';
 
 vi.mock('firebase/firestore', () => ({
   doc: vi.fn((_db, ...parts) => ({ path: parts.join('/') })),
@@ -11,7 +11,7 @@ vi.mock('firebase/firestore', () => ({
   limit: vi.fn(n => ({ take: n })),
   query: vi.fn((ref, ...clauses) => ({ ref, clauses })),
   serverTimestamp: vi.fn(() => ({ server: true })),
-  getDoc: vi.fn(), getDocs: vi.fn(), runTransaction: vi.fn()
+  getDoc: vi.fn(), getDocs: vi.fn(), getDocFromServer: vi.fn(), runTransaction: vi.fn()
 }));
 
 const ownerId = 'owner-A', topicId = 'session-A';
@@ -47,6 +47,7 @@ beforeEach(() => {
   store = new Map(); allEvents = []; writes = [];
   failWrite = false; beforeCommit = null;
   getDoc.mockImplementation(async ref => snap(store.get(ref.path)));
+  getDocFromServer.mockImplementation(async ref => snap(store.get(ref.path)));
   getDocs.mockImplementation(async q => {
     const threshold = q.clauses.find(x => x.field === 'sequence').value;
     const targetTopic = q.clauses.find(x => x.field === 'topicId').value;
@@ -175,5 +176,33 @@ describe('R10.2-B read-only rebuildable Firestore memory checkpoint', () => {
     putEvents(1); allEvents = [];
     await expect(advanceTopicMemoryCheckpoint(args()))
       .rejects.toThrow('memory-checkpoint-incomplete-query');
+  });
+});
+
+describe('C1 S3 checkpoint erasure fence', () => {
+  const marker = root + '/memoryControl/erasure';
+  it('denies even malformed present marker before derived reads', async () => {
+    putEvents(1); store.set(marker, {});
+    await expect(advanceTopicMemoryCheckpoint(args())).rejects.toThrow('memory-erasure-fenced');
+    expect(getDoc).not.toHaveBeenCalled(); expect(getDocs).not.toHaveBeenCalled();
+    expect(writes).toHaveLength(0);
+  });
+  it('denies offline marker read instead of trusting cached absence', async () => {
+    putEvents(1); getDocFromServer.mockRejectedValueOnce(new Error('offline'));
+    await expect(advanceTopicMemoryCheckpoint(args())).rejects.toThrow('offline');
+    expect(getDoc).not.toHaveBeenCalled(); expect(writes).toHaveLength(0);
+  });
+  it('checks marker inside transaction after initial read', async () => {
+    putEvents(1); beforeCommit = () => store.set(marker, {state:'erasure-fenced'});
+    await expect(advanceTopicMemoryCheckpoint(args())).rejects.toThrow('memory-erasure-fenced');
+    expect(store.has(cpPath)).toBe(false); expect(writes).toHaveLength(0);
+  });
+  it('rejects pending local marker writes and cached absence', async () => {
+    putEvents(1);
+    for (const metadata of [{hasPendingWrites:true},{fromCache:true}]) {
+      getDocFromServer.mockResolvedValueOnce({...snap(undefined),metadata});
+      await expect(advanceTopicMemoryCheckpoint(args())).rejects.toThrow('memory-erasure-fenced');
+    }
+    expect(getDoc).not.toHaveBeenCalled(); expect(writes).toHaveLength(0);
   });
 });

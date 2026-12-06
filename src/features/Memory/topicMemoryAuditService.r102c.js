@@ -13,6 +13,8 @@ import { MAX_AUDIT_EVENTS, MAX_AUDIT_SESSIONS,
   auditTopicMemorySnapshot, canonicalMemoryValue }
   from './topicMemoryAudit.r102c.js';
 
+import { memoryErasureRef, requireMemoryErasureClear } from './memoryErasureReadFence.js';
+
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const validId = value => typeof value === 'string' && ID.test(value);
 const ensure = (value, code) => { if (!value) throw new Error(code); };
@@ -38,6 +40,8 @@ export async function inspectTopicMemoryCheckpoint({
   const root = `artifacts/${appId}/users/${ownerId}`;
   const topicRef = doc(database, root, 'memoryTopics', topicId);
   const checkpointRef = doc(database, root, 'memoryProjections', topicId);
+  const erasureRef = memoryErasureRef(database, appId, ownerId);
+  await requireMemoryErasureClear(erasureRef);
   const headBeforeSnap = await getDoc(topicRef);
   ensure(headBeforeSnap.exists(), 'memory-audit-topic-missing');
   const head = read(headBeforeSnap);
@@ -70,6 +74,7 @@ export async function inspectTopicMemoryCheckpoint({
   ensure(headFingerprint(afterHead) === headFingerprint(head) &&
     cacheFingerprint(afterCache) === cacheFingerprint(cacheBefore),
   'memory-audit-concurrent-write');
+  await requireMemoryErasureClear(erasureRef);
   return auditTopicMemorySnapshot({ ownerId, topicId, topic: head,
     events, checkpoint: cacheBefore, sessionsById });
 }

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inspectTopicMemoryCheckpoint } from './topicMemoryAuditService.r102c.js';
 import { topicMemoryCheckpointEnabled } from './topicMemoryCheckpoint.js';
-import { getDoc, getDocs } from 'firebase/firestore';
+import { getDoc, getDocs, getDocFromServer } from 'firebase/firestore';
 
 vi.mock('./topicMemoryCheckpoint.js', () => ({
   topicMemoryCheckpointEnabled: vi.fn(() => true)
@@ -13,7 +13,7 @@ vi.mock('firebase/firestore', () => ({
   where: vi.fn((field, op, value) => ({ field, op, value })),
   orderBy: vi.fn((field, direction) => ({ field, direction })),
   limit: vi.fn(n => ({ take: n })),
-  getDoc: vi.fn(), getDocs: vi.fn()
+  getDoc: vi.fn(), getDocs: vi.fn(), getDocFromServer: vi.fn()
 }));
 const uid = 'owner-Q', sid = 'session-Q';
 const base = `artifacts/reflect-8fdc8/users/${uid}`;
@@ -48,6 +48,7 @@ beforeEach(() => {
         corruptAfterRead) corruptAfterRead(store);
     return snap(store.get(target.path));
   });
+  getDocFromServer.mockImplementation(async target => snap(store.get(target.path)));
   getDocs.mockResolvedValue({ docs: [{ id: event.eventId,
     data: () => structuredClone(event) }] });
 });
@@ -98,5 +99,23 @@ describe('R10.2-C explicit demo-only read-only Firestore inspection', () => {
   });
   it('accepts Firestore timestamp-like metadata without mistaking it for JSON proof', async () => {
     expect((await start()).ledgerHeadSequence).toBe(1);
+  });
+});
+
+describe('C1 S3 audit erasure fence', () => {
+  const marker = base + '/memoryControl/erasure';
+  it('denies fenced data before reads', async () => {
+    store.set(marker, {});
+    await expect(start()).rejects.toThrow('memory-erasure-fenced');
+    expect(getDoc).not.toHaveBeenCalled(); expect(getDocs).not.toHaveBeenCalled();
+  });
+  it('refuses result if erasure begins during readback', async () => {
+    corruptAfterRead = map => map.set(marker, {state:'erasure-fenced'});
+    await expect(start()).rejects.toThrow('memory-erasure-fenced');
+    expect(getDocFromServer).toHaveBeenCalledTimes(2);
+  });
+  it('refuses offline marker read', async () => {
+    getDocFromServer.mockRejectedValueOnce(new Error('offline'));
+    await expect(start()).rejects.toThrow('offline'); expect(getDoc).not.toHaveBeenCalled();
   });
 });

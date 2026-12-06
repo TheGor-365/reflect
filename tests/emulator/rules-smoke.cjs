@@ -141,6 +141,40 @@ async function main() {
       }), 403);
   }
 
+  // Guarded localhost emulator only: "owner" is the synthetic Admin bearer.
+  const marker = root + "/memoryControl/erasure";
+  const foreignRoot = "artifacts/" + APP + "/users/" + stranger.uid;
+  const memoryCollections = ["memoryTopics", "memoryEvents", "memoryProjections"];
+  const seeded = [];
+  try {
+    assertStatus("owner reads absent marker",await request(marker,{token:owner.token}),404);
+    assertStatus("foreign cannot read marker",await request(marker,{token:stranger.token}),403);
+    assertStatus("owner cannot list markers",await request(root+"/memoryControl",{token:owner.token}),403);
+    assertStatus("owner cannot create marker",await request(marker,{token:owner.token,method:"PATCH",body:{fields:fields()}}),403);
+    for (const col of memoryCollections) {
+      for (const fixtureRoot of [root,foreignRoot]) {
+        const path = fixtureRoot + "/" + col + "/erasure-fixture";
+        assertStatus("seed demo memory "+col,await request(path,{token:"owner",method:"PATCH",body:{fields:fields()}}),200);
+        seeded.push(path);
+      }
+      assertStatus("owner reads unfenced "+col,await request(root+"/"+col+"/erasure-fixture",{token:owner.token}),200);
+    }
+    assertStatus("Admin sets demo marker",await request(marker,{token:"owner",method:"PATCH",body:{fields:{state:{stringValue:"erasure-fenced"}}}}),200);
+    seeded.push(marker);
+    assertStatus("owner reads existing marker",await request(marker,{token:owner.token}),200);
+    assertStatus("owner cannot overwrite marker",await request(marker,{token:owner.token,method:"PATCH",body:{fields:fields()}}),403);
+    assertStatus("owner cannot delete marker",await request(marker,{token:owner.token,method:"DELETE"}),403);
+    for (const col of memoryCollections) {
+      assertStatus("fenced owner cannot get "+col,await request(root+"/"+col+"/erasure-fixture",{token:owner.token}),403);
+      assertStatus("fenced owner cannot list "+col,await request(root+"/"+col,{token:owner.token}),403);
+      assertStatus("unrelated owner retains "+col,await request(foreignRoot+"/"+col+"/erasure-fixture",{token:stranger.token}),200);
+    }
+    assertStatus("fenced owner retains source diary",await request(known,{token:owner.token}),200);
+    console.log("C1_S3_MEMORY_ERASURE_RULES_FENCE_PASS");
+  } finally {
+    for (const path of seeded) assertStatus("clean synthetic erasure fixture",await request(path,{token:"owner",method:"DELETE"}),200);
+  }
+
   assertStatus("owner may create own profile", await request(
     root + "/profiles/userProfile", {
       token: owner.token, method: "PATCH", body: { fields: {

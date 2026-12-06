@@ -11,6 +11,8 @@ import {
   packageTopicSourceReadback
 } from './topicSourceResolver.r103b.js';
 
+import { memoryErasureRef, requireMemoryErasureClear } from './memoryErasureReadFence.js';
+
 const ensure = (condition, code) => { if (!condition) throw new Error(code); };
 
 export function topicSourceReadEnabled() {
@@ -38,6 +40,9 @@ export async function readTopicSourceCandidates({
     }
   }
   const references = [...unique.values()];
+  const erasureRef = memoryErasureRef(database, appId, ownerId);
+  await requireMemoryErasureClear(erasureRef);
+  ensure(auth?.currentUser?.uid === ownerId, 'memory-source-owner-changed');
   const snapshots = await Promise.all(references.map(ref => getDoc(ref)));
   ensure(auth?.currentUser?.uid === ownerId, 'memory-source-owner-changed');
   const current = new Map();
@@ -78,6 +83,8 @@ export async function readTopicSourceCandidates({
       old.archived === fresh.archived,
     'memory-source-concurrent-change');
   }
+  await requireMemoryErasureClear(erasureRef);
+  ensure(auth?.currentUser?.uid === ownerId, 'memory-source-owner-changed');
   const report = packageTopicSourceReadback({ plan, resolved: original,
     maxTextChars, maxTotalBytes });
   return {

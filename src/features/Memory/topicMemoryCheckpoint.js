@@ -19,6 +19,8 @@ import {
   TOPIC_MEMORY_PROJECTION_VERSION
 } from './topicMemoryProjection.js';
 
+import { memoryErasureRef, assertMemoryErasureClear, requireMemoryErasureClear } from './memoryErasureReadFence.js';
+
 export const TOPIC_MEMORY_CHECKPOINT_VERSION = 1;
 export const MAX_CHECKPOINT_BATCH = 25;
 const MAX_CHECKPOINT_BYTES = 160000;
@@ -78,6 +80,8 @@ export async function advanceTopicMemoryCheckpoint({
   const checkpointRef = doc(database, base, 'memoryProjections', topicId);
   const counterRef = doc(database, base, 'memoryTopics', topicId);
   const eventsRef = collection(database, base, 'memoryEvents');
+  const erasureRef = memoryErasureRef(database, appId, ownerId);
+  await requireMemoryErasureClear(erasureRef);
   const first = await getDoc(checkpointRef);
   const initial = validateSavedCheckpoint(first.exists() ? first.data() : null,
     { ownerId, topicId });
@@ -94,6 +98,8 @@ export async function advanceTopicMemoryCheckpoint({
     'memory-checkpoint-invalid-query');
 
   return runTransaction(database, async tx => {
+    // Concurrent Admin erasure must invalidate a stale checkpoint write.
+    assertMemoryErasureClear(await tx.get(erasureRef));
     // All transaction reads happen before the conditional write.
     const [checkpointSnap, topicSnap] = await Promise.all([
       tx.get(checkpointRef), tx.get(counterRef)

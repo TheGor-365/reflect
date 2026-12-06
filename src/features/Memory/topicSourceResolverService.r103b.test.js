@@ -1,5 +1,5 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { getDoc, doc } from 'firebase/firestore';
+import { getDoc, doc, getDocFromServer } from 'firebase/firestore';
 import { readTopicSourceCandidates, topicSourceReadEnabled }
   from './topicSourceResolverService.r103b.js';
 import { topicMemoryCheckpointEnabled } from './topicMemoryCheckpoint.js';
@@ -10,7 +10,7 @@ vi.mock('./topicMemoryCheckpoint.js', () => ({
 }));
 vi.mock('firebase/firestore', () => ({
   doc: vi.fn((_db, ...path) => ({ path: path.join('/'), id:path.at(-1) })),
-  getDoc: vi.fn()
+  getDoc: vi.fn(), getDocFromServer: vi.fn()
 }));
 const ownerId = 'ownerA', topicId = 'topicA';
 const session = { id:'sA', topicId, chatHistory: [
@@ -39,6 +39,7 @@ beforeEach(() => {
   store.set(key('goals','goalA'), goal);
   store.set(key('diaryNotes','noteA'), note);
   getDoc.mockImplementation(async ref => snap(store.get(ref.path), ref.id));
+  getDocFromServer.mockImplementation(async ref => snap(store.get(ref.path), ref.id));
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -121,5 +122,25 @@ describe('R10.3-B demo-only Firebase readback (SDK mocked)', () => {
     await expect(read(undefined, {inventory:inv})).rejects
       .toThrow('memory-source-invalid-candidate');
     expect(getDoc).not.toHaveBeenCalled();
+  });
+});
+
+describe('C1 S3 source resolver erasure fence', () => {
+  const marker = key('memoryControl','erasure');
+  it('denies fenced source readback before reads', async () => {
+    store.set(marker, {});
+    await expect(read()).rejects.toThrow('memory-erasure-fenced'); expect(getDoc).not.toHaveBeenCalled();
+  });
+  it('refuses result when erasure begins between source reads', async () => {
+    getDoc.mockImplementationOnce(async ref => {
+      store.set(marker,{state:'erasure-fenced'});
+      return snap(store.get(ref.path),ref.id);
+    });
+    await expect(read()).rejects.toThrow('memory-erasure-fenced');
+    expect(getDocFromServer).toHaveBeenCalledTimes(2);
+  });
+  it('refuses offline marker read', async () => {
+    getDocFromServer.mockRejectedValueOnce(new Error('offline'));
+    await expect(read()).rejects.toThrow('offline'); expect(getDoc).not.toHaveBeenCalled();
   });
 });

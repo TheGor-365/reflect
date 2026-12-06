@@ -10,6 +10,10 @@ service cloud.firestore {
         && request.auth.uid == userId;
     }
 
+    function memoryNotFenced(userId) {
+      return !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(userId)/memoryControl/erasure);
+    }
+
     // Only the known v1 Reflect app namespace is present in this client.
     match /artifacts/reflect-8fdc8/users/{userId} {
       // A profile is a single document, not a listing or nested collection.
@@ -41,16 +45,20 @@ service cloud.firestore {
         allow get, list, create, update, delete: if ownsReflectSpace(userId);
       }
 
+      // Owner-readable exact Admin-only marker, never client-writable.
+      match /memoryControl/erasure {
+        allow get: if ownsReflectSpace(userId);
+      }
       // Synthetic QA only: owner may read client-visible memory.
       // No client writes, deletes or cross-owner access are granted.
       match /memoryTopics/{topicId} {
-        allow get, list: if ownsReflectSpace(userId);
+        allow get, list: if ownsReflectSpace(userId) && memoryNotFenced(userId);
       }
       match /memoryEvents/{eventId} {
-        allow get, list: if ownsReflectSpace(userId);
+        allow get, list: if ownsReflectSpace(userId) && memoryNotFenced(userId);
       }
       match /memoryProjections/{projectionId} {
-        allow get, list: if ownsReflectSpace(userId);
+        allow get, list: if ownsReflectSpace(userId) && memoryNotFenced(userId);
       }
     }
     // No rule grants access to other app IDs, user documents, arbitrary
