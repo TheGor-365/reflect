@@ -69,3 +69,11 @@ test('busy export prevents a second concurrent download', async () => {
   resolve({ json: '{\n}', count: 0, sizeBytes: 3 });
   await waitFor(() => expect(mock.download).toHaveBeenCalledTimes(1));
 });
+
+test('fenced memory export never initiates a download', async () => {
+  mock.build.mockRejectedValueOnce(new Error('Экспорт памяти недоступен: очистка не подтверждена. Файл не создан.'));
+  render(<OwnerDataExport userId="synthetic-owner" />);
+  fireEvent.click(screen.getByRole('button', { name: 'Скачать мои данные (JSON)' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('очистка не подтверждена');
+  expect(mock.download).not.toHaveBeenCalled();
+});

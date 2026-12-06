@@ -25,6 +25,12 @@ import { collection, doc, getDocFromServer, getDocsFromServer, setDoc } from 'fi
 
 const date = new Date('2026-11-06T12:00:00.000Z');
 const profile = { name: 'Synthetic Owner', createdAt: Timestamp.fromDate(date) };
+const freshMetadata = { fromCache: false, hasPendingWrites: false };
+const markerSnapshot = (exists = false, metadata = freshMetadata) => ({
+  exists: () => exists, metadata
+});
+const markerPath = ref => ref.path.includes('/memoryControl/');
+let markerRead;
 const notes = [{
   id: 'diary-1',
   data: () => ({ title: 'Private synthetic entry',
@@ -37,10 +43,12 @@ beforeEach(() => {
     uid: 'ownerA', isAnonymous: false, email: 'not-exported@example.test',
     accessToken: 'PRIVATE_TOKEN'
   };
-  getDocFromServer.mockResolvedValue({
-    id: 'userProfile', exists: () => true, data: () => profile
-  });
+  markerRead = () => markerSnapshot();
+  getDocFromServer.mockImplementation(async ref => markerPath(ref)
+    ? markerRead(ref)
+    : { id: 'userProfile', exists: () => true, data: () => profile });
   getDocsFromServer.mockImplementation(async ref => ({
+    metadata: freshMetadata,
     docs: ref.path.endsWith('/diaryNotes') ? notes :
       ref.path.endsWith('/moods') ?
         [{ id: 'mood-1', data: () => ({ mood: 'neutral', intensity: 3 }) }] : []
@@ -96,7 +104,8 @@ describe('owner-scoped Firestore JSON export', () => {
   });
 
   it('permits a missing profile when the collection requests succeeded', async () => {
-    getDocFromServer.mockResolvedValue({ id: 'userProfile', exists: () => false });
+    getDocFromServer.mockImplementation(async ref => markerPath(ref)
+      ? markerRead(ref) : { id: 'userProfile', exists: () => false });
     const output = JSON.parse((await buildOwnerExport()).json);
     expect(output.profile).toBeNull();
     expect(output.source.uid).toBe('ownerA');
@@ -148,6 +157,7 @@ describe('R10 owner memory export coverage', () => {
       }) }]
     };
     getDocsFromServer.mockImplementation(async ref => ({
+      metadata: freshMetadata,
       docs: samples[ref.path.split('/').at(-1)] || []
     }));
     const result = await buildOwnerExport({ now: date });
@@ -170,7 +180,7 @@ describe('R10 owner memory export coverage', () => {
   it('denies the entire download if a memory collection cannot be read', async () => {
     getDocsFromServer.mockImplementation(async ref => {
       if (ref.path.endsWith('/memoryEvents')) throw { code: 'permission-denied' };
-      return { docs: [] };
+      return { docs: [], metadata: freshMetadata };
     });
     await expect(buildOwnerExport()).rejects.toEqual({ code: 'permission-denied' });
   });
@@ -180,7 +190,7 @@ describe('R10 owner memory export coverage', () => {
       if (ref.path.endsWith('/memoryEvents')) {
         testState.auth.currentUser = { uid: 'ownerB', isAnonymous: false };
       }
-      return { docs: [] };
+      return { docs: [], metadata: freshMetadata };
     });
     await expect(buildOwnerExport()).rejects.toThrow('Аккаунт изменился');
   });
@@ -190,5 +200,66 @@ describe('R10 owner memory export coverage', () => {
       id: 'malformed/id', data: () => ({ value: 1 })
     }] });
     await expect(buildOwnerExport()).rejects.toThrow('недопустимого ID');
+  });
+});
+
+describe('C1 S3 owner export derived-memory egress fence', () => {
+  it.each(['erasure', 'sourceCleanup'])('rejects existing %s before any collection read', async name => {
+    markerRead = ref => markerSnapshot(ref.path.endsWith('/' + name));
+    await expect(buildOwnerExport()).rejects.toThrow('очистка не подтверждена');
+    expect(getDocsFromServer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { fromCache: true, hasPendingWrites: false },
+    { fromCache: false, hasPendingWrites: true }
+  ])('does not authorize export from an unconfirmed absent marker %j', async metadata => {
+    markerRead = ref => markerSnapshot(false,
+      ref.path.endsWith('/sourceCleanup') ? metadata : freshMetadata);
+    await expect(buildOwnerExport()).rejects.toThrow('очистка не подтверждена');
+    expect(getDocsFromServer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { fromCache: true, hasPendingWrites: false },
+    { fromCache: false, hasPendingWrites: true }
+  ])('rejects unconfirmed memory collection snapshot %j', async metadata => {
+    getDocsFromServer.mockImplementation(async ref => ({
+      docs: [{ id: 'synthetic', data: () => ({ synthetic: true }) }],
+      metadata: ref.path.endsWith('/memoryEvents') ? metadata : freshMetadata
+    }));
+    await expect(buildOwnerExport()).rejects.toThrow('memory-unconfirmed-server-snapshot');
+  });
+
+  it.each(['erasure', 'sourceCleanup'])('rejects %s created during the last memory query', async name => {
+    getDocsFromServer.mockImplementation(async ref => {
+      if (ref.path.endsWith('/memoryProjections')) {
+        markerRead = marker => markerSnapshot(marker.path.endsWith('/' + name));
+      }
+      return { docs: [{ id: 'synthetic', data: () => ({ synthetic: true }) }],
+        metadata: freshMetadata };
+    });
+    await expect(buildOwnerExport()).rejects.toThrow('очистка не подтверждена');
+    expect(getDocsFromServer).toHaveBeenCalledTimes(OWNER_EXPORT_COLLECTIONS.length);
+  });
+
+  it('rechecks authenticated owner after final marker reads', async () => {
+    let reads = 0;
+    markerRead = () => {
+      if (++reads === 4) testState.auth.currentUser = { uid: 'ownerB' };
+      return markerSnapshot();
+    };
+    await expect(buildOwnerExport()).rejects.toThrow('Аккаунт изменился');
+  });
+
+  it('checks both marker paths at entry and exit without exporting them', async () => {
+    const result = await buildOwnerExport();
+    const markers = getDocFromServer.mock.calls.map(([ref]) => ref.path)
+      .filter(path => path.includes('/memoryControl/'));
+    const root = 'artifacts/reflect-8fdc8/users/ownerA/memoryControl/';
+    expect(markers).toEqual([root+'erasure',root+'sourceCleanup',
+      root+'erasure',root+'sourceCleanup']);
+    expect(result.json).not.toContain('memoryControl');
+    expect(setDoc).not.toHaveBeenCalled();
   });
 });

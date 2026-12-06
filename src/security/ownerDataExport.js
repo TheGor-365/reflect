@@ -2,6 +2,10 @@ import {
   collection, doc, getDocFromServer, getDocsFromServer, Timestamp, GeoPoint, Bytes, DocumentReference
 } from 'firebase/firestore';
 import { auth, db, appId } from '../firebase/config';
+import {
+  memoryErasureRef, memorySourceCleanupRef, requireMemoryErasureClear,
+  readMemoryQuery
+} from '../features/Memory/memoryErasureReadFence';
 
 // User-initiated local copy: NOT an encrypted backup or a validated restore.
 // Version 1 covered only four collections. Keep the exact legacy set for
@@ -94,12 +98,32 @@ export async function buildOwnerExport({ now = new Date() } = {}) {
   if (!Number.isFinite(now.getTime())) throw new Error('Неверная дата экспорта.');
   if (!db || !appId) throw new Error('Соединение с Firestore не настроено.');
   const root = 'artifacts/' + appId + '/users/' + uid;
+  const erasureRef = memoryErasureRef(db, appId, uid);
+  const sourceCleanupRef = memorySourceCleanupRef(db, appId, uid);
+  // This format promises all three memory collections. A fenced or
+  // unconfirmed memory scope must fail the entire archive, not silently
+  // become a primary-only export.
+  const requireExportMemoryClear = async () => {
+    try {
+      await requireMemoryErasureClear(erasureRef, sourceCleanupRef);
+    } catch (error) {
+      if (error?.message === 'memory-erasure-fenced') {
+        throw new Error('Экспорт памяти недоступен: очистка не подтверждена. Файл не создан.');
+      }
+      throw error;
+    }
+    ensureOwner(uid);
+  };
+  await requireExportMemoryClear();
   const profileSnapshot = await getDocFromServer(doc(db, root, 'profiles', 'userProfile'));
   ensureOwner(uid);
 
   const collections = Object.create(null);
   for (const name of OWNER_EXPORT_COLLECTIONS) {
-    const snapshot = await getDocsFromServer(collection(db, root, name));
+    const ref = collection(db, root, name);
+    const snapshot = LEGACY_OWNER_EXPORT_COLLECTIONS.includes(name)
+      ? await getDocsFromServer(ref)
+      : await readMemoryQuery(ref);
     ensureOwner(uid);
     const ids = new Set();
     collections[name] = snapshot.docs.map(document => {
@@ -128,7 +152,10 @@ export async function buildOwnerExport({ now = new Date() } = {}) {
       : null,
     collections
   };
-  ensureOwner(uid);
+  // A marker may have appeared after a successful earlier query. Never
+  // deliver those accumulated derived rows after observing that fence.
+  // This is a final server readback, not an atomic download/remote lock.
+  await requireExportMemoryClear();
   const json = JSON.stringify(envelope, null, 2);
   const sizeBytes = new TextEncoder().encode(json).byteLength;
   if (sizeBytes > OWNER_EXPORT_MAX_BYTES) {
