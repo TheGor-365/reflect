@@ -417,6 +417,11 @@ test("C1 S3 SDK cache-only source invalidation preserves ledger and unrelated ca
 test("C1 S3 trusted retention queue composes bounded memory cleanup without false completion", {timeout:90000}, async()=>{
  const {createProvenanceRetention,JOB_ROOT,jobId}=require("./provenanceRetention.cjs");
  const {createProvenanceRetentionWorker}=require("./provenanceRetentionWorker.cjs");
+ const {createProvenanceRetentionScheduler,SWEEP_PATH}=require("./provenanceRetentionScheduler.cjs");
+ const {createSessionDeletionComposition,PATH,ORIGIN,APP_ID}=require("./provenanceRetentionDeletionHttp.cjs");
+ const {DELETION_FLAG}=require("./provenanceRetention.cjs");
+ const {QUOTA_ROOT}=require("./provenanceRetentionDeletionRuntime.cjs");
+ const {Readable}=require("node:stream");
  const {FieldValue}=require("firebase-admin/firestore");
  const {projectTopicMemory}=await import("../../src/features/Memory/topicMemoryProjection.js");
  const app=initializeApp({projectId:"demo-reflect-r139"},"composed-memory-"+randomUUID());
@@ -523,8 +528,44 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
    assert.deepEqual((await turn.get()).data(),receiptBefore);
    assert.deepEqual((await foreignNested.get()).data(),{synthetic:true});
    console.log("C1_S3_MEMORY_ATTENTION_RETRY_PASS");
-   await retention.revokeAndDeleteSession({sessionId:cleanSid,confirmed:true},{uid});
-   await make().runBatch({after:before(cleanSid)});
+   // Exercise the actual existing HTTP composition and scheduler instead of
+   // manually calling the retention service/worker for this clean-source case.
+   // No live credentials, routes, or provider; auth adapters are synthetic.
+   const flag=db.doc(DELETION_FLAG),sweep=db.doc(SWEEP_PATH),quota=db.doc(QUOTA_ROOT+"/"+uid);
+   fixtures.push(quota);
+   const [priorFlag,priorSweep]=await db.getAll(flag,sweep);
+   try{
+     const trust={verifyAuth:async()=>({uid}),verifyAppCheck:async()=>({appId:APP_ID,alreadyConsumed:false}),authorizeAccount:async()=>true};
+     const composition={...opts,...trust,locallyEnabled:true,demoMemoryCleanup:true};
+     assert.throws(()=>createSessionDeletionComposition({...composition,db:{projectId:"reflect-ai-staging",doc:db.doc.bind(db),collection:db.collection.bind(db),runTransaction:db.runTransaction.bind(db)}}),/unsafe-memory-erasure/);
+     assert.throws(()=>createProvenanceRetentionScheduler({...opts,demoMemoryCleanup:true,worker:{runBatch(){}}}),/unsafe-scheduler-environment/);
+     const listener=createSessionDeletionComposition(composition);
+     const request=Readable.from([Buffer.from(JSON.stringify({sessionId:cleanSid,confirmed:true}))]);
+     Object.assign(request,{url:PATH,method:"POST",headers:{origin:ORIGIN,"content-type":"application/json",authorization:"Bearer "+"a".repeat(32),"x-firebase-appcheck":"b".repeat(32)}});
+     let status,body;
+     await flag.set({enabled:true});
+     await listener(request,{writeHead(code){status=code;},end(value){body=JSON.parse(value);}});
+     assert.equal(status,200);assert.deepEqual(body,{status:"revoked"});
+     assert.equal((await cleanSource.get()).exists,false);
+     assert.equal((await cleanGuard.get()).data().provenanceRevoked,true);
+     assert.deepEqual((await cleanJob.get()).data(),{schemaVersion:1,uid,sessionId:cleanSid,status:"pending",memoryCleanupRequired:true});
+     // The shared sweep is synthetic and files run serially in this workflow.
+     // Seed only its cursor for this fixture, restore it afterwards.
+     assert.ok(!priorSweep.exists||priorSweep.data().leaseOwner===null);
+     await sweep.set({schemaVersion:1,cursor:before(cleanSid),fence:priorSweep.exists?priorSweep.data().fence:0,leaseOwner:null,leaseUntilMs:0});
+     const old=await createProvenanceRetentionScheduler(opts).runOnce();
+     assert.equal(old.status,"processed");assert.ok(old.health.stale>=1);
+     assert.equal((await cleanJob.get()).data().status,"pending");
+     await sweep.update({cursor:before(cleanSid)});
+     const result=await createProvenanceRetentionScheduler({...opts,demoMemoryCleanup:true}).runOnce();
+     assert.equal(result.status,"processed");assert.ok(result.health.attention>=1);
+     assert.equal((await sweep.get()).data().leaseOwner,null);
+     assert.equal((await cleanJob.get()).data().attempt,null);
+     console.log("C1_S3_HTTP_SCHEDULER_MEMORY_SCOPE_PASS");
+   }finally{
+     if(priorFlag.exists)await flag.set(priorFlag.data());else await flag.delete();
+     if(priorSweep.exists)await sweep.set(priorSweep.data());else await sweep.delete();
+   }
    assert.equal((await cleanJob.get()).data().status,"attention");
    assert.deepEqual((await cleanJob.get()).data().memoryCleanup,{scope:"known-direct-v1",status:"known-direct-pass-observed",reason:"residual-scope-unverified"});
    assert.deepEqual((await foreignNested.get()).data(),{synthetic:true});

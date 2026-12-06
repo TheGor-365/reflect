@@ -40,16 +40,18 @@ function checkBatch(batch) {
   safeHealth(batch);
 }
 function createProvenanceRetentionScheduler({db,projectId,deleteField,clock = Date.now,
-  worker = null,leaseMs = LEASE_MS,accountFenceEnabled=false}) {
+  worker = null,leaseMs = LEASE_MS,accountFenceEnabled=false,demoMemoryCleanup=false}) {
   if (projectId !== "reflect-ai-staging" || !db || typeof db.doc !== "function" ||
       typeof db.runTransaction !== "function" || typeof clock !== "function" ||
       !Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 900000 ||
-      typeof accountFenceEnabled!=="boolean" ||
+      typeof accountFenceEnabled!=="boolean" || typeof demoMemoryCleanup!=="boolean" ||
+      (demoMemoryCleanup&&worker!==null) ||
       (accountFenceEnabled&&(worker!==null||db.projectId!==projectId)) ||
       (worker && typeof worker.runBatch !== "function")) {
     throw Error("unsafe-scheduler-environment");
   }
-  const jobWorker = worker || createProvenanceRetentionWorker({db,projectId,deleteField,clock,accountFenceEnabled});
+  // Keep the demo worker guarded by its existing exact emulator checks.
+  const jobWorker = worker || createProvenanceRetentionWorker({db,projectId,deleteField,clock,accountFenceEnabled,demoMemoryCleanup});
   const ref = db.doc(SWEEP_PATH);
   function now() {
     const value = clock();
