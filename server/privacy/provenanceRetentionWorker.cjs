@@ -3,7 +3,7 @@
 const {createAccountRevocationFence}=require("./accountRevocationFence.cjs");
 const {randomUUID} = require("node:crypto");
 const { JOB_ROOT, jobId, createProvenanceRetention } = require("./provenanceRetention.cjs");
-const {eligible,afterFailure,afterSuccess} = require("./provenanceRetentionRetry.cjs");
+const {eligible,afterFailure,afterSuccess,readRetry,MAX_FAILURES} = require("./provenanceRetentionRetry.cjs");
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const {validCursor}=require("./provenanceRetentionCursor.cjs");
 const valid = x => typeof x === "string" && ID.test(x);
@@ -37,6 +37,59 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
     if(!a||typeof a.owner!=="string"||!/^[0-9a-f-]{36}$/.test(a.owner)||
        !Number.isSafeInteger(a.untilMs)||a.untilMs<1) throw Error("invalid-retention-attempt");
     return a;
+  }
+  // Trusted maintenance only, never called from a scheduler or public
+  // deletion request. Retry is not remediation or proof of erasure.
+  async function retryMemoryAttention(input) {
+    if(!demoMemoryCleanup)throw Error("unsafe-memory-attention-retry");
+    require("./memoryErasureWorker.cjs").createMemoryErasureWorker({db,locallyEnabled:true});
+    const reasons=["unknown-descendants-blocked","descendant-inspection-limit",
+      "bounded-scope-exceeded","memory-integrity-or-fence","retry-exhausted"];
+    if(!input||Object.getPrototypeOf(input)!==Object.prototype||
+       Object.keys(input).sort().join(",")!=="confirmed,expectedReason,expectedRevision,sessionId,uid"||
+       input.confirmed!==true||!valid(input.uid)||!valid(input.sessionId)||
+       !reasons.includes(input.expectedReason)||!Number.isSafeInteger(input.expectedRevision)||
+       input.expectedRevision<0||input.expectedRevision>=Number.MAX_SAFE_INTEGER)
+      throw Error("invalid-memory-attention-retry");
+    const {uid,sessionId,expectedReason,expectedRevision}=input;
+    const id=jobId(uid,sessionId),ref=db.doc(JOB_ROOT+"/"+id);
+    const root="artifacts/reflect-8fdc8/users/"+uid;
+    return db.runTransaction(async tx=>{
+      const snap=await tx.get(ref);
+      if(!snap.exists)return {status:"missing"};
+      const row=target(snap.data(),id);
+      if(row.uid!==uid||row.sessionId!==sessionId||row.memoryCleanupRequired!==true)
+        throw Error("invalid-retention-memory-scope");
+      const revision=Object.hasOwn(row,"manualRetryRevision")?row.manualRetryRevision:0;
+      if(!Number.isSafeInteger(revision)||revision<0||revision>=Number.MAX_SAFE_INTEGER)
+        throw Error("invalid-memory-attention-revision");
+      if(row.status!=="attention"||revision!==expectedRevision)return {status:"conflict"};
+      // Attention is written only after releasing the attempt. Never
+      // replace a lease, even an expired one, in this maintenance path.
+      if(attempt(row)!==null)return {status:"busy"};
+      const retry=readRetry(row);
+      const detail=row.memoryCleanup;
+      const reason=retry.failures===MAX_FAILURES?"retry-exhausted":
+        retry.failures===0&&detail?.scope==="known-direct-v1"&&
+        ["blocked","known-direct-pass-observed"].includes(detail.status)?detail.reason:null;
+      if(reason!==expectedReason)return {status:"conflict"};
+      if(!await active(tx,uid))throw Error("account-revoked");
+      const [ownerFence,source,guard]=await Promise.all([
+        tx.get(db.doc(root+"/memoryControl/erasure")),
+        tx.get(db.doc(root+"/sessions/"+sessionId)),
+        tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/"+sessionId))
+      ]);
+      if(ownerFence.exists!==false)throw Error("owner-memory-erasure-fenced");
+      if(source.exists!==false||guard.exists!==true||guard.data()?.provenanceRevoked!==true)
+        throw Error("deleted-source-fence-required");
+      // Replace only queue fields. Retain marker, source absence, private
+      // cleanup progress and all receipts. A new worker must rediscover.
+      tx.update(ref,{status:"pending",attempt:null,retry:afterSuccess(),
+        manualRetryRevision:revision+1,
+        memoryCleanup:{scope:"known-direct-v1",status:"retry-requested"},
+        lastManualRetry:{revision:revision+1,reason,requestedAtMs:now()}});
+      return {status:"requeued",revision:revision+1};
+    });
   }
   async function runBatch({after = null, diagnostics = false,sweepClaim = null} = {}) {
     const sweep=sweepClaim===null?null:validateSweepClaim(sweepClaim);
@@ -149,7 +202,9 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
               ...(memoryAttention?{reason:memoryAttention}:{})};
           }
           checkSweep();
-          tx.set(ref,{...patch,attempt:null},{merge:true});
+          // Replace the observation map rather than retaining a stale reason
+          // from a prior attention/retry cycle.
+          tx.update(ref,{...patch,attempt:null});
           return ok?(memoryAttention?"attention":finished?"completed":"pending"):(patch.status==="attention"?"attention":"failed");
         });
         if(outcome==="completed") completed++;
@@ -167,6 +222,6 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
       nextCursor:page.docs.length===LIMIT ? page.docs[page.docs.length-1].id : null,
       ...(diagnostics ? {health} : {}) };
   }
-  return Object.freeze({runBatch});
+  return Object.freeze({runBatch,retryMemoryAttention});
 }
 module.exports = {createProvenanceRetentionWorker,LIMIT,ATTEMPT_MS};

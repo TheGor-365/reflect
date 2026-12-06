@@ -490,7 +490,39 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
    // synthetic fixture to exercise the independent negative observation.
    assert.equal((await own("memoryEvents/e1").get()).exists,false);
    assert.equal((await foreignNested.get()).exists,true);
+   const retry={uid,sessionId:sid,confirmed:true,expectedRevision:0,expectedReason:"unknown-descendants-blocked"};
+   await assert.rejects(createProvenanceRetentionWorker(opts).retryMemoryAttention(retry),/unsafe-memory-attention-retry/);
+   await assert.rejects(make().retryMemoryAttention({...retry,confirmed:false}),/invalid-memory-attention-retry/);
+   assert.deepEqual(await make().retryMemoryAttention({...retry,expectedReason:"bounded-scope-exceeded"}),{status:"conflict"});
+   await source.set({chatHistory:[]});
+   await assert.rejects(make().retryMemoryAttention(retry),/deleted-source-fence-required/);
+   await source.delete();
+   const ownerFence=own("memoryControl/erasure");fixtures.push(ownerFence);
+   await ownerFence.set({schemaVersion:1,ownerId:uid,state:"erasure-fenced",createdAtMs:1});
+   await assert.rejects(make().retryMemoryAttention(retry),/owner-memory-erasure-fenced/);
+   await ownerFence.delete();
+   const markerBefore=(await guard.get()).data(),receiptBefore=(await turn.get()).data();
+   assert.deepEqual((await job.get()).data(),final);
+   // Only fixture setup removes the known synthetic orphan. Maintenance
+   // itself must not delete it or mark it complete.
    await unknown.delete();
+   const retries=await Promise.all([make().retryMemoryAttention(retry),make().retryMemoryAttention(retry)]);
+   assert.equal(retries.filter(x=>x.status==="requeued"&&x.revision===1).length,1);
+   assert.equal(retries.filter(x=>x.status==="conflict").length,1);
+   const requeued=(await job.get()).data();
+   assert.equal(requeued.status,"pending");assert.equal(requeued.manualRetryRevision,1);
+   assert.deepEqual(requeued.memoryCleanup,{scope:"known-direct-v1",status:"retry-requested"});
+   assert.deepEqual((await guard.get()).data(),markerBefore);
+   assert.deepEqual((await turn.get()).data(),receiptBefore);
+   await make().runBatch({after:before(sid)});
+   const observedRetry=(await job.get()).data();
+   assert.equal(observedRetry.status,"attention");
+   assert.equal(observedRetry.manualRetryRevision,1);
+   assert.deepEqual(observedRetry.memoryCleanup,{scope:"known-direct-v1",status:"known-direct-pass-observed",reason:"residual-scope-unverified"});
+   assert.deepEqual(await make().retryMemoryAttention(retry),{status:"conflict"});
+   assert.deepEqual((await turn.get()).data(),receiptBefore);
+   assert.deepEqual((await foreignNested.get()).data(),{synthetic:true});
+   console.log("C1_S3_MEMORY_ATTENTION_RETRY_PASS");
    await retention.revokeAndDeleteSession({sessionId:cleanSid,confirmed:true},{uid});
    await make().runBatch({after:before(cleanSid)});
    assert.equal((await cleanJob.get()).data().status,"attention");
