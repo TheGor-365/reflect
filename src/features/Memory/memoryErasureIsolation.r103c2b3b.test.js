@@ -18,6 +18,8 @@ vi.mock('firebase/firestore', () => ({
 const root = 'artifacts/reflect-8fdc8/users/owner-A';
 const sessionPath = `${root}/sessions/session-A`;
 const statusPath = `${root}/memoryControl/erasure`;
+const sourceStatusPath = `${root}/memoryControl/sourceCleanup`;
+const sourceStatus = { schemaVersion:1, ownerId:'owner-A', state:'source-cleanup-unverified' };
 const eventPrefix = `${root}/memoryEvents/`;
 const topicPrefix = `${root}/memoryTopics/`;
 const userTurn = { role: 'user', id: 'user-A', content: 'Исходный текст пользователя' };
@@ -65,7 +67,8 @@ beforeEach(() => {
       // Model Firestore's optimistic transaction retry when trusted Admin
       // creates the public marker concurrently with a source+memory action.
       if (collideAtCommit && attempt===0) {
-        docs.set(statusPath,clone(validStatus));
+        const source = collideAtCommit === 'sourceCleanup';
+        docs.set(source ? sourceStatusPath : statusPath,clone(source ? sourceStatus : validStatus));
         collideAtCommit=false;
       }
       const conflict=[...readRevisions].some(([path,value]) =>
@@ -159,5 +162,68 @@ describe('R10.3-C2B3-B demo erasure isolation: preserve primary source actions',
     await saveSessionReturn(returnVisit);
     expect(reads).not.toContain(statusPath);
     expect(docs.get(sessionPath).returnCheckIns).toHaveLength(1);
+  });
+});
+
+describe('C1 S3 source cleanup transaction boundary',()=>{
+  const noDerivedAccess=()=>{
+    expect(countMemoryWrites()).toHaveLength(0);
+    expect(reads.filter(p=>p.startsWith(eventPrefix)||p.startsWith(topicPrefix))).toHaveLength(0);
+  };
+  it('preserves a review with no derived append or replay',async()=>{
+    docs.set(sourceStatusPath,clone(sourceStatus));
+    const result=await saveHypothesisReview(review);
+    expect(result).toMatchObject({grade:3,memorySuppressed:true});
+    expect(result).not.toHaveProperty('memoryEventId');
+    expect(docs.get(sessionPath).hypothesisReviews['h-assistant-A-0']).toMatchObject(result);
+    noDerivedAccess();
+  });
+  it('preserves decision and goal atomically without memory',async()=>{
+    docs.set(sourceStatusPath,clone(sourceStatus));
+    docs.get(sessionPath).hypothesisReviews={
+      'h-assistant-A-0':{assistantMessageId:'assistant-A',hypothesisIndex:0,grade:3}
+    };
+    const result=await applyRecommendationDecision({
+      ...decision,action:'goal',goalId:'goal-A',goalTitle:'Цель',
+      goalStep:'Первый шаг',goalCriteria:'Результат проверен'
+    });
+    expect(result).toMatchObject({status:'accepted',goalId:'goal-A',memorySuppressed:true});
+    expect(result).not.toHaveProperty('memoryEventId');
+    expect(docs.get(root+'/goals/goal-A')).toMatchObject({sessionId:'session-A'});
+    expect(docs.get(sessionPath).recommendationDecisions['r-assistant-A-0']).toMatchObject(result);
+    expect(committed).toBe(1);
+    noDerivedAccess();
+  });
+  it('preserves a return once with no derived access',async()=>{
+    docs.set(sourceStatusPath,clone(sourceStatus));
+    const result=await saveSessionReturn(returnVisit);
+    expect(result).toMatchObject({id:'visit-1',memorySuppressed:true});
+    expect(result).not.toHaveProperty('memoryEventId');
+    await saveSessionReturn(returnVisit);
+    expect(docs.get(sessionPath).returnCheckIns).toHaveLength(1);
+    noDerivedAccess();
+  });
+  it('rejects malformed source cleanup marker before any write',async()=>{
+    docs.set(sourceStatusPath,{...sourceStatus,ownerId:'foreign'});
+    await expect(saveHypothesisReview(review)).rejects.toThrow('memory-source-cleanup-state-invalid');
+    expect(writes).toHaveLength(0);
+    noDerivedAccess();
+  });
+  it('retries when source cleanup starts at commit and saves only the source',async()=>{
+    collideAtCommit='sourceCleanup';
+    const result=await saveSessionReturn(returnVisit);
+    expect(result).toMatchObject({memorySuppressed:true});
+    expect(result).not.toHaveProperty('memoryEventId');
+    expect(reads.filter(p=>p===sourceStatusPath)).toHaveLength(2);
+    expect(countMemoryWrites()).toHaveLength(0);
+    expect(docs.get(sessionPath).returnCheckIns).toHaveLength(1);
+    expect(committed).toBe(1);
+  });
+  it('non-memory mode does not consult the source cleanup marker',async()=>{
+    vi.stubEnv('VITE_ENABLE_REFLECT_MEMORY_LEDGER','false');
+    docs.set(sourceStatusPath,clone(sourceStatus));
+    await saveSessionReturn(returnVisit);
+    expect(reads).not.toContain(sourceStatusPath);
+    noDerivedAccess();
   });
 });

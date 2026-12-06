@@ -142,6 +142,19 @@ export async function appendOwnerEvidenceInTransaction({
     // reuse a stale memoryEventId from a deleted history. No provider call.
     return { suppressed: true, reason: 'erasure-fence' };
   }
+  // A deleted source may be referenced by shared topics. Preserve valid
+  // primary actions but do not append/replay derived events while cleanup
+  // is unverified. Reading this marker in the same transaction also fences
+  // a concurrent Admin creation via Firestore's transaction retry.
+  const sourceCleanupRef = doc(database, root, 'memoryControl', 'sourceCleanup');
+  const sourceCleanup = await tx.get(sourceCleanupRef);
+  assertCurrent();
+  if (sourceCleanup.exists()) {
+    const state = sourceCleanup.data();
+    assert(state && state.schemaVersion === 1 && state.ownerId === ownerId &&
+      state.state === 'source-cleanup-unverified', 'memory-source-cleanup-state-invalid');
+    return { suppressed: true, reason: 'source-cleanup-fence' };
+  }
   const ownerPayload = validatedPayload(kind, payload);
   const eventRef = doc(database, root, 'memoryEvents', eventId);
   const topicRef = doc(database, root, 'memoryTopics', topicId);

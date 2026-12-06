@@ -401,37 +401,53 @@ test("C1 S3 deletion candidate excludes memory writers and protects erasure mark
    assert.equal((await db.doc(pending).get()).data().state,"source-cleanup-unverified");
    console.log("C1_S3_SOURCE_CLEANUP_RULES_FENCE_PASS");
    console.log("C1_S3_SOURCE_CLEANUP_OFFLINE_SDK_PASS");
-   // Synthetic fixture reset ONLY, so the pre-existing whole-owner erasure
-   // scenario still independently exercises its own marker.
-   await db.doc(pending).delete();
-   for(const col of cols)assert.equal((await fs.getDocFromServer(ref(root+"/"+col+"/existing"))).exists(),true);
-   await seed(marker,{schemaVersion:1,ownerId:owner.uid,state:"erasure-fenced",createdAtMs:1790000000000});
-   assert.equal((await fs.getDocFromServer(ref(marker))).exists(),true);
-   await assert.rejects(fs.getDocFromServer(ref(marker,foreign.store)),denied);
-   await assert.rejects(fs.updateDoc(ref(marker),{state:"active"}),denied);
-   await assert.rejects(fs.deleteDoc(ref(marker)),denied);
+   // Keep the source-cleanup marker intact; do not recycle its owner after
+   // a live listener has observed revocation. Close that SDK instance first.
+   const pinnedClient=clients.find(c=>c.store===owner.store);
+   await fs.terminate(pinnedClient.store);
+   await web.deleteApp(pinnedClient.app);
+   clients.splice(clients.indexOf(pinnedClient),1);
+   // Independent owner for the previously accepted whole-owner scenario.
+   const whole=await client("whole-owner");
+   const wholeRoot="artifacts/reflect-8fdc8/users/"+whole.uid;
+   const wholeRef=p=>fs.doc(whole.store,p);
+   const wholeMarker=wholeRoot+"/memoryControl/erasure";
+   const primary=["goals/g1","diaryNotes/d1","sessions/s1"].map(p=>wholeRoot+"/"+p);
+   for(const p of primary)await seed(p,fixture);
    for(const col of cols){
-     const path=root+"/"+col+"/existing";
-     await assert.rejects(fs.getDocFromServer(ref(path)),denied);
-     await assert.rejects(fs.getDocsFromServer(fs.collection(owner.store,root+"/"+col)),denied);
-     await assert.rejects(fs.setDoc(ref(path),fixture),denied);
+     const p=wholeRoot+"/"+col+"/existing";
+     await seed(p,fixture);
+     assert.equal((await fs.getDocFromServer(wholeRef(p))).exists(),true);
+   }
+   await seed(wholeMarker,{schemaVersion:1,ownerId:whole.uid,state:"erasure-fenced",createdAtMs:1790000000000});
+   assert.equal((await fs.getDocFromServer(wholeRef(wholeMarker))).exists(),true);
+   await assert.rejects(fs.getDocFromServer(ref(wholeMarker,foreign.store)),denied);
+   await assert.rejects(fs.updateDoc(wholeRef(wholeMarker),{state:"active"}),denied);
+   await assert.rejects(fs.deleteDoc(wholeRef(wholeMarker)),denied);
+   for(const col of cols){
+     const path=wholeRoot+"/"+col+"/existing";
+     await assert.rejects(fs.getDocFromServer(wholeRef(path)),denied);
+     await assert.rejects(fs.getDocsFromServer(fs.collection(whole.store,wholeRoot+"/"+col)),denied);
+     await assert.rejects(fs.setDoc(wholeRef(path),fixture),denied);
      assert.equal((await fs.getDocFromServer(ref(other+"/"+col+"/existing",foreign.store))).exists(),true);
-     // Trusted Admin cleanup remains possible; client cannot recreate it.
-     await db.doc(path).delete();
-     await assert.rejects(fs.setDoc(ref(path),fixture),denied);
+     // Retain the exact Admin deletion and client resurrection checks.
+     try{await db.doc(path).delete();}
+     catch(error){throw Error("whole-owner-admin-delete-failed:"+col,{cause:error});}
+     await assert.rejects(fs.setDoc(wholeRef(path),fixture),denied);
      assert.equal((await db.doc(path).get()).exists,false);
    }
-   for(const p of [goal,diary,session]){
-     await fs.updateDoc(ref(p),{edited:true});
-     assert.equal((await fs.getDocFromServer(ref(p))).data().edited,true);
+   for(const p of primary){
+     await fs.updateDoc(wholeRef(p),{edited:true});
+     assert.equal((await fs.getDocFromServer(wholeRef(p))).data().edited,true);
    }
-   assert.equal((await db.doc(marker).get()).data().state,"erasure-fenced");
+   assert.equal((await db.doc(wholeMarker).get()).data().state,"erasure-fenced");
+   assert.equal((await db.doc(pending).get()).data().state,"source-cleanup-unverified");
    console.log("C1_S3_DELETION_CANDIDATE_MEMORY_WRITER_FENCE_PASS");
  }finally{
-   try{const batch=db.batch();for(const d of fixtures)batch.delete(d);await batch.commit();}
-   finally{
+   try{
      await Promise.all(clients.map(async({app,store})=>{await fs.terminate(store);await web.deleteApp(app);}));
-     await db.terminate();await admin.deleteApp(app);
-   }
+     const batch=db.batch();for(const d of fixtures)batch.delete(d);
+     try{await batch.commit();}catch(error){throw Error("memory-boundary-fixture-cleanup-failed",{cause:error});}
+   }finally{await db.terminate();await admin.deleteApp(app);}
  }
 });
