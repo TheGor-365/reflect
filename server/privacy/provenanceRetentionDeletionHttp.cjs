@@ -67,11 +67,11 @@ function createSessionDeletionListener({verifyAuth,verifyAppCheck,authorizeAccou
 // Auth must check revocation; App Check must consume tokens. Authorization is
 // privacy-specific, not a paid AI entitlement. No route or secret loading.
 function createSessionDeletionComposition({db,projectId,deleteField,locallyEnabled=false,
-  verifyAuth,verifyAppCheck,authorizeAccount,clock=Date.now,accountFenceEnabled=false,demoMemoryCleanup=false}={}){
-  if(projectId!=="reflect-ai-staging"||typeof locallyEnabled!=="boolean"||typeof demoMemoryCleanup!=="boolean") throw Error("unsafe-deletion-environment");
+  verifyAuth,verifyAppCheck,authorizeAccount,clock=Date.now,accountFenceEnabled=false,demoMemoryCleanup=false,isolateDerivedMemory=false}={}){
+  if(projectId!=="reflect-ai-staging"||typeof locallyEnabled!=="boolean"||typeof demoMemoryCleanup!=="boolean"||typeof isolateDerivedMemory!=="boolean") throw Error("unsafe-deletion-environment");
   if(!locallyEnabled) return null;
   // Explicit construction option only; retention enforces the existing demo-only guard.
-  const retention=createProvenanceRetention({db,projectId,deleteField,requireDeletionFlag:true,accountFenceEnabled,demoMemoryCleanup});
+  const retention=createProvenanceRetention({db,projectId,deleteField,requireDeletionFlag:true,accountFenceEnabled,demoMemoryCleanup,isolateDerivedMemory});
   const runtime=createSessionDeletionRuntime({db,projectId,locallyEnabled,clock,accountFenceEnabled});
   return createSessionDeletionListener({verifyAuth,verifyAppCheck,authorizeAccount,rateLimit:runtime.rateLimit,
     revoke:retention.revokeAndDeleteSession});

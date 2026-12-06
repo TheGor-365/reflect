@@ -141,14 +141,35 @@ test("active owner signed goal acceptance is idempotent through dispatcher",asyn
 test("active owner session deletion independent of paid entitlement queues cleanup",async()=>{
  const {opts,uid,records}=fixture();
  const {DELETION_FLAG,JOB_ROOT,jobId}=require("../privacy/provenanceRetention.cjs");
- const sourceId="session-fixture",session="artifacts/reflect-8fdc8/users/"+uid+"/sessions/"+sourceId;
+ const sourceId="session-fixture",owner="artifacts/reflect-8fdc8/users/"+uid;
+ const session=owner+"/sessions/"+sourceId,sourceFence=owner+"/memoryControl/sourceCleanup";
  const foreign="artifacts/reflect-8fdc8/users/foreign-fixture/sessions/"+sourceId;
+ const derived=owner+"/memoryEvents/e1",job=JOB_ROOT+"/"+jobId(uid,sourceId);
  records.set(DELETION_FLAG,{enabled:true});records.set(session,{title:"synthetic"});records.set(foreign,{title:"foreign"});
+ records.set(derived,{sourceId,synthetic:true});
  const dispatch=createAccountRuntimeCandidate(opts);
- const res=await request(dispatch,"/v1/privacy/session-deletion",{method:"POST",body:{confirmed:true,sessionId:sourceId}});
+ let i=0;
+ const post=()=>request(dispatch,"/v1/privacy/session-deletion",{method:"POST",body:{confirmed:true,sessionId:sourceId},token:"isolation-fixture-app-check-token-"+(++i)});
+ const invalid={schemaVersion:1,ownerId:"foreign-fixture",state:"source-cleanup-unverified"};
+ records.set(sourceFence,invalid);
+ const denied=await post();assert.equal(denied.status,503);
+ assert.equal(records.has(session),true);assert.equal(records.has(job),false);
+ assert.deepEqual(records.get(sourceFence),invalid);
+ records.delete(sourceFence);
+ const res=await post();
  assert.equal(res.status,200);assert.deepEqual(res.body,{status:"revoked"});
  assert.equal(records.has(session),false);assert.equal(records.has(foreign),true);
- assert.equal(records.get(JOB_ROOT+"/"+jobId(uid,sourceId)).status,"pending");
+ assert.deepEqual(records.get(sourceFence),{schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"});
+ assert.deepEqual(records.get(derived),{sourceId,synthetic:true});
+ const pending={schemaVersion:1,uid,sessionId:sourceId,status:"pending",memoryCleanupRequired:true};
+ assert.deepEqual(records.get(job),pending);
+ assert.deepEqual((await post()).body,{status:"revoked"});
+ assert.deepEqual(records.get(job),pending);
+ // Never relabel an old completed job as having verified derived cleanup.
+ records.set(job,{...pending,status:"complete"});
+ assert.equal((await post()).status,503);
+ assert.equal(records.get(job).status,"complete");
+ assert.deepEqual(records.get(sourceFence),{schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"});
 });
 
 test("A3.5 both real handler factories reject malformed signing configuration before IO",()=>{

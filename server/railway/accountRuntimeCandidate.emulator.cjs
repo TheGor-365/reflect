@@ -48,6 +48,40 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   const result=await post(preview,{grantId,sourceId,scope:SCOPE});
   assert.equal(result.status,200);assert.deepEqual(result.body.turns.map(t=>t.content),["Synthetic question","Synthetic answer"]);
   assert.doesNotMatch(JSON.stringify(result.body),/FOREIGN_FIXTURE/);
+  // Same real SDK candidate: atomic source revocation and derived-memory
+  // isolation, with no hosted cleanup execution or provider transport.
+  const {DELETION_FLAG,JOB_ROOT,jobId}=require("../privacy/provenanceRetention.cjs");
+  const flag=db.doc(DELETION_FLAG),job=db.doc(JOB_ROOT+"/"+jobId(uid,sourceId));
+  const owner="artifacts/reflect-8fdc8/users/"+uid;
+  const sourceFence=db.doc(owner+"/memoryControl/sourceCleanup"),derived=db.doc(owner+"/memoryEvents/e1");
+  const guard=db.doc(root+"attemptOwners/"+uid+"/sessions/"+sourceId);
+  assert.equal((await flag.get()).exists,false);
+  refs.push(flag,job,sourceFence,derived,guard,db.doc(root+"sessionDeletionQuotas/"+uid));
+  await flag.set({enabled:true});
+  await derived.set({synthetic:true,sessionId:sourceId});
+  const deletion=()=>post("/v1/privacy/session-deletion",{confirmed:true,sessionId:sourceId});
+  const deleted=await deletion();
+  assert.equal(deleted.status,200);assert.deepEqual(deleted.body,{status:"revoked"});
+  assert.equal((await session.get()).exists,false);
+  assert.equal((await guard.get()).data().provenanceRevoked,true);
+  const expected={schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"};
+  assert.deepEqual((await sourceFence.get()).data(),expected);
+  const pending={schemaVersion:1,uid,sessionId:sourceId,status:"pending",memoryCleanupRequired:true};
+  assert.deepEqual((await job.get()).data(),pending);
+  assert.deepEqual((await derived.get()).data(),{synthetic:true,sessionId:sourceId});
+  assert.equal((await deletion()).status,200);
+  assert.deepEqual((await job.get()).data(),pending);
+  // The ordinary worker must not claim this job or report it complete.
+  const {createProvenanceRetentionWorker}=require("../privacy/provenanceRetentionWorker.cjs");
+  const worker=createProvenanceRetentionWorker({db:facade,projectId,deleteField:()=>FieldValue.delete(),accountFenceEnabled:true});
+  const sweep=await worker.runBatch({diagnostics:true});
+  assert.equal(sweep.scanned,1);assert.equal(sweep.completed,0);assert.equal(sweep.pending,1);
+  assert.equal(sweep.health.stale,1);
+  assert.deepEqual((await job.get()).data(),pending);
+  assert.deepEqual((await sourceFence.get()).data(),expected);
+  assert.deepEqual((await derived.get()).data(),{synthetic:true,sessionId:sourceId});
+  assert.equal((await post(preview,{grantId,sourceId,scope:SCOPE})).status,403);
+  console.log("C1_S3_HOSTED_DERIVED_ISOLATION_CANDIDATE_PASS");
   await marker.set({schemaVersion:1});
   const denied=await post(preview,{grantId,sourceId,scope:SCOPE});
   assert.equal(denied.status,403);assert.deepEqual(denied.body,{error:"permission-denied"});
