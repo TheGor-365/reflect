@@ -202,7 +202,7 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
   }
   // The stored snapshot is the exact session snapshot already read by
   // recovery.persistReply in the transaction that will append the answer.
-  async function authorizeCommit(tx,args,stored) {
+  async function authorizeSnapshot(tx,args,stored,replyText=null) {
     const target=safeSourcePrincipal(args?.principal,args?.grantId,args?.sourceId,args?.requestId,args?.message);
     if(typeof consentStore.checkInTransaction!=="function"||
        typeof tx?.get!=="function"||stored?.exists!==true||
@@ -211,7 +211,18 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
     const session=stored.data();
     if(!plain(session)||(session.ownerUid!=null&&session.ownerUid!==target.uid)||
        (session.uid!=null&&session.uid!==target.uid))fail("permission-denied");
-    const selected=boundedPreviousTurns(session.chatHistory,{
+    let history=session.chatHistory;
+    if(replyText!==null){
+      const answerId="assistant-"+args.requestId;
+      if(typeof replyText!=="string"||!replyText.trim()||!Array.isArray(history)||
+         history.filter(t=>t?.id===answerId).length!==1)fail("permission-denied");
+      const answer=history.at(-1);
+      if(answer?.id!==answerId||answer.role!=="assistant"||
+         answer.sourceTurnId!=="user-"+args.requestId||answer.content!==replyText.trim())
+        fail("permission-denied");
+      history=history.slice(0,-1);
+    }
+    const selected=boundedPreviousTurns(history,{
       requestId:args.requestId,message:args.message,requireCommitted:true,contextLevel:args.contextLevel
     });
     const digest=digestFor({uid:target.uid,sourceId:target.sourceId,requestId:args.requestId,
@@ -220,7 +231,17 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
        await consentStore.checkInTransaction(tx,target)!==true)fail("permission-denied");
     return true;
   }
-  return Object.freeze({ preview, authorize, authorizeCommit });
+  const authorizeCommit=(tx,args,stored)=>authorizeSnapshot(tx,args,stored);
+  async function authorizeDelivery(args,replyText){
+    const target=safeSourcePrincipal(args?.principal,args?.grantId,args?.sourceId,args?.requestId,args?.message);
+    if(typeof replyText!=="string"||!replyText.trim()||typeof db.runTransaction!=="function")fail("permission-denied");
+    const ref=db.doc(`artifacts/${NAMESPACE}/users/${target.uid}/sessions/${target.sourceId}`);
+    return db.runTransaction(async tx=>{
+      if(await consentStore.checkInTransaction(tx,target)!==true)fail("permission-denied");
+      return authorizeSnapshot(tx,args,await tx.get(ref),replyText);
+    });
+  }
+  return Object.freeze({ preview, authorize, authorizeCommit, authorizeDelivery });
 }
 
 module.exports = {

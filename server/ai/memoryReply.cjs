@@ -124,7 +124,8 @@ function createMemoryReplyExecutor({
       throw error;
     }
 
-    let reserved = false, providerAttempted = false;
+    let reserved = false, providerAttempted = false, budgetClosed = false;
+    let observedCharge = null;
     try {
       await budget.reserve({
         uid, requestId: input.requestId, message: input.message,
@@ -162,6 +163,8 @@ function createMemoryReplyExecutor({
       } : null, requireOwnerActive ? uid : undefined,
       preciseDispatch ? ()=>lifecycle.markDispatched() : null,
       reauthorizeContext);
+      // A validated provider receipt is independent of local persistence or delivery.
+      observedCharge=reply.actualUsdTicks ?? null;
       lifecycle?.markCompleted();
       // Reply and attempt receipt commit together BEFORE a public HTTP 200.
       await recovery.persistReply(attempt, reply,
@@ -170,10 +173,13 @@ function createMemoryReplyExecutor({
       try {
         await budget.finish({
           uid, requestId: input.requestId, status: "completed",
-          nowMs: clock(), actualUsdTicks: reply.actualUsdTicks
+          nowMs: clock(), actualUsdTicks: observedCharge
         });
+        budgetClosed=true;
       } catch { /* Never grant another attempt on ambiguous closeout. */ }
       if(requireOwnerActive) await requireOwnerActive(uid);
+      if(typeof memory.authorizeDelivery==="function"&&
+         await memory.authorizeDelivery(target,reply.text)!==true)fail("permission-denied");
       return Object.freeze({
         text: reply.text,
         ...(reply.interaction ? {
@@ -194,10 +200,11 @@ function createMemoryReplyExecutor({
           beforeProvider: !providerAttempted, error
         });
       } catch { /* Keep unknown receipt locked. */ }
-      if (reserved) {
+      if (reserved && !budgetClosed) {
         try {
           await budget.finish({
-            uid, requestId: input.requestId, status: "failed", nowMs: clock()
+            uid, requestId: input.requestId, status: "failed", nowMs: clock(),
+            actualUsdTicks: observedCharge
           });
         } catch { /* Full reservation is retained. */ }
       }

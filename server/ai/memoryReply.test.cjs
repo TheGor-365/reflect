@@ -281,3 +281,28 @@ test("C1 S3 memory executor binds commit authorization to exact approved request
  assert.deepEqual(events,["guard","failed"]);
  assert.ok(h.events.includes("finish:failed"));
 });
+
+test("C1 S3/S4 known charge survives denied persistence and post-commit delivery",async()=>{
+ for(const mode of ["commit","delivery","unknown"]){
+  const closeouts=[];let persisted=false,deliveredCheck=false;
+  const h=harness({overrides:{
+   memory:{authorize:async()=>authorizeResult(),authorizeDelivery:async(target,text)=>{
+    assert.equal(target.grantId,data.grantId);assert.equal(text,"Синтетический ответ.");
+    deliveredCheck=true;throw new PolicyError("permission-denied");
+   }},
+   recovery:{claim:async x=>x,providerStarted:async()=>{},
+    persistReply:async()=>{if(mode==="commit")throw new PolicyError("permission-denied");persisted=true;},
+    finishFailed:async()=>{}},
+   adapter:{invoke:async()=>{if(mode==="unknown")throw new PolicyError("unavailable");return {
+     text:"Синтетический ответ.",model:"grok-4.3",actualUsdTicks:195000
+   };}},
+   budget:{reserve:async()=>{},finish:async x=>closeouts.push(x)}
+  }});
+  await assert.rejects(h.handler(req()),{code:mode==="unknown"?"unavailable":"permission-denied"});
+  assert.equal(persisted,mode==="delivery");assert.equal(deliveredCheck,mode==="delivery");
+  assert.equal(closeouts.length,1);
+  assert.equal(closeouts[0].status,mode==="delivery"?"completed":"failed");
+  assert.equal(closeouts[0].actualUsdTicks,mode==="unknown"?null:195000);
+ }
+ console.log("C1_S4_KNOWN_CHARGE_ON_DENIED_REPLY_PASS");
+});

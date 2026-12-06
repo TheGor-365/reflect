@@ -473,6 +473,12 @@ async function integratedMemoryReply(){
    assert.equal(await persist(),"assistant-"+requestId);
    assert.equal((await session.get()).data().chatHistory.length,3);
    assert.equal((await receipt.get()).data().status,"persisted_reply");
+   assert.equal(await memory.authorizeDelivery(approved,responseText),true);
+   await assert.rejects(()=>memory.authorizeDelivery(approved,"SYNTHETIC_WRONG_REPLY"),{code:"permission-denied"});
+   await store.execute({action:"revoke",grantId},principal);
+   await assert.rejects(()=>memory.authorizeDelivery(approved,responseText),{code:"permission-denied"});
+   assert.equal((await receipt.get()).data().status,"persisted_reply");
+   assert.equal((await session.get()).data().chatHistory.length,3);
   }else{
    await assert.rejects(persist,{code:"permission-denied"});
    assert.deepEqual((await session.get()).data(),before);
@@ -482,6 +488,7 @@ async function integratedMemoryReply(){
   }
  }
  console.log("C1_S3_REPLY_COMMIT_CONSENT_FENCE_PASS");
+ console.log("C1_S3_POST_COMMIT_DELIVERY_FENCE_PASS");
  assert.equal((await makeSession(foreign).get()).data().chatHistory[0].content,foreignText);
  console.log("C1_S3_SIGNED_LISTENER_MEMORY_LIFECYCLE_PASS");
  // All fixtures belong exclusively to the disposable emulator process.
