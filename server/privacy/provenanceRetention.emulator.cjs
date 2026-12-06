@@ -164,3 +164,34 @@ test("real Admin SDK worker discovers and completes revoked cleanup", async () =
  assert.equal((await guard.collection("acceptances").get()).size,0);
  console.log("R139_C3C3C4D2_WORKER_PASS");
 });
+
+test("C1 S3 real SDK unsigned recovery respects deletion independently of provenance",async()=>{
+ const uid="unsigned-"+randomUUID(),sessionId="s1",requestId="request-unsigned-0001",sourceTurnId="user-"+requestId;
+ const session=db.doc(`artifacts/reflect-8fdc8/users/${uid}/sessions/${sessionId}`);
+ const guard=db.doc(`_reflectAiPrivate/reflect-8fdc8/attemptOwners/${uid}/sessions/${sessionId}`);
+ const receipt=guard.collection("turns").doc(sourceTurnId);
+ const job=db.doc(JOB_ROOT+"/"+jobId(uid,sessionId));
+ const initial={chatHistory:[{id:sourceTurnId,role:"user",content:"Synthetic source"}]};
+ const input={uid,sessionId,requestId,sourceTurnId,message:"Synthetic source",retryConfirmed:false};
+ const make=()=>createAiTurnRecovery({db,projectId});
+ try{
+   await session.set(initial);
+   const attempt=await make().claim(input);
+   await retention.revokeAndDeleteSession({sessionId,confirmed:true},{uid});
+   // Admin simulates legacy same-ID resurrection; never a supported restore.
+   await session.set(initial);
+   const denied=e=>e.code==="permission-denied";
+   await assert.rejects(make().claim(input),denied);
+   await assert.rejects(make().providerStarted(attempt),denied);
+   await assert.rejects(make().persistReply(attempt,{text:"Synthetic late reply"}),denied);
+   await assert.rejects(make().status({uid,sessionId,sourceTurnId}),denied);
+   assert.deepEqual((await session.get()).data(),initial);
+   assert.equal((await receipt.get()).data().billedPossible,false);
+   await make().finishFailed(attempt,{beforeProvider:true});
+   assert.equal((await receipt.get()).data().status,"failed_before_provider");
+   assert.equal((await guard.get()).data().provenanceRevoked,true);
+   console.log("C1_S3_UNSIGNED_RECOVERY_DELETION_FENCE_PASS");
+ }finally{
+   const cleanup=db.batch();for(const ref of [receipt,session,guard,job])cleanup.delete(ref);await cleanup.commit();
+ }
+});

@@ -327,7 +327,7 @@ test("M5b V2: foreign principal cannot sample or claim another owner's evidence"
   );
 });
 
-test("M5b V2: legacy owner claim has zero new private reads and no evidence payload",async()=>{
+test("M5b V2: legacy owner claim has no evidence payload",async()=>{
   const { store }=setup();
   const attempt=await store.claim(params());
   assert.equal(attempt.evidenceSnapshot,undefined);
@@ -429,16 +429,32 @@ test("R139 late reply cannot restore revoked provenance even after session recre
   assert.equal(db.docs.get(receiptPath(UID)).billedPossible, true);
 });
 
-test("R139 malformed private guard fails closed; unsigned legacy path is unchanged", async () => {
-  const { store, db } = setup(signingOptions);
-  db.docs.set(guardPath, {});
-  await forbid(() => store.claim(params()), "permission-denied");
-  const legacy = setup();
-  legacy.db.docs.set(guardPath, { provenanceRevoked: true });
-  const attempt = await legacy.store.claim(params());
-  await legacy.store.providerStarted(attempt);
-  await legacy.store.persistReply(attempt, signedReply);
-  assert.equal(legacy.db.docs.get(receiptPath(UID)).provenance, undefined);
+test("C1 S3 both signing modes deny malformed or revoked private guard before source reads", async () => {
+  for(const signing of [null,signingOptions]) for(const guard of [{},{provenanceRevoked:true},{provenanceRevoked:"false"}]){
+    const {store,db}=setup(signing);
+    db.docs.set(guardPath,guard);
+    await forbid(()=>store.claim(params()),"permission-denied");
+    await forbid(()=>store.status({uid:UID,sessionId:SID,sourceTurnId:USER_ID}),"permission-denied");
+    assert.deepEqual(db.reads,[guardPath,guardPath]);
+    assert.equal(db.docs.has(receiptPath(UID)),false);
+  }
+});
+
+test("C1 S3 unsigned recovery cannot start or persist after deletion; accounting closeout survives",async()=>{
+  for(const started of [false,true]){
+    const {store,db}=setup();
+    const attempt=await store.claim(params());
+    if(started)await store.providerStarted(attempt);
+    db.docs.set(guardPath,{provenanceRevoked:true});
+    const before=clone(db.docs);
+    await forbid(()=>store.providerStarted(attempt),"permission-denied");
+    await forbid(()=>store.persistReply(attempt,signedReply),"permission-denied");
+    await forbid(()=>store.status({uid:UID,sessionId:SID,sourceTurnId:USER_ID}),"permission-denied");
+    assert.deepEqual(db.docs,before);
+    await store.finishFailed(attempt,{beforeProvider:!started});
+    assert.equal(db.docs.get(receiptPath(UID)).billedPossible,started);
+    assert.equal(db.docs.get(sessionPath(UID)).chatHistory.length,1);
+  }
 });
 
 

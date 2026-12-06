@@ -189,10 +189,10 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
   const refs = target => ({ session: db.doc(sessionPath(target)),
     receipt: db.doc(receiptPath(target)),
     guard: db.doc(`_reflectAiPrivate/${NAMESPACE}/attemptOwners/${target.uid}/sessions/${target.sessionId}`) });
-  // Only opt-in signing consults the private tombstone. Legacy paths remain
-  // unchanged. Read inside the same transaction as the protected write.
+  // Deletion is independent of optional provenance signing. Both legacy
+  // and signed claims, provider-start receipts, reply writes and status
+  // must honor the same private tombstone inside their transaction.
   async function requireUnrevoked(tx, guard) {
-    if (!signing) return;
     const snap = await tx.get(guard);
     if (snap.exists && snap.data()?.provenanceRevoked !== false) {
       fail("permission-denied");
@@ -328,11 +328,12 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
 
   async function status({ uid, sessionId, sourceTurnId }) {
     const target = validateTurnTarget({ uid, sessionId, sourceTurnId });
-    const { session, receipt } = refs(target);
-    const [stored, snap] = accountFence ? await db.runTransaction(async tx=>{
-      await accountFence.requireActive(tx,target.uid);
+    const { session, receipt, guard } = refs(target);
+    const [stored, snap] = await db.runTransaction(async tx=>{
+      if(accountFence) await accountFence.requireActive(tx,target.uid);
+      await requireUnrevoked(tx,guard);
       return Promise.all([tx.get(session),tx.get(receipt)]);
-    }) : await Promise.all([session.get(), receipt.get()]);
+    });
     const { hasReply } = checkSession(stored, target);
     const data = snap.exists ? snap.data() : null;
     const state = publicState(data, hasReply, clock());
