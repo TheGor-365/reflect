@@ -251,10 +251,76 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
         eventCount:first.size,topicIds:Object.freeze([...new Set(first.values())].sort())});
     });
   }
+  // Remove only explicitly source-linked direct rebuildable caches, even
+  // when the corresponding event no longer exists. No ledger/head writes,
+  // arbitrary recursive erasure or claim about unknown cache schemas.
+  async function invalidateDeletedSessionCaches(input) {
+    requireDemo();
+    if (!exact(input,["ownerId","sessionId","scope","confirmed"]) ||
+        ![input.ownerId,input.sessionId].every(v=>typeof v==="string" && ID.test(v)) ||
+        input.scope !== "deleted-session-derived-memory" || input.confirmed !== true) {
+      throw Error("invalid-memory-cache-erasure-scope");
+    }
+    const {ownerId,sessionId}=input;
+    const root=ROOT+"/"+ownerId;
+    const {projectTopicMemory}=await import("../../src/features/Memory/topicMemoryProjection.js");
+    return db.runTransaction(async tx=>{
+      requireDemo();
+      const [wholeOwner,marker,source]=await Promise.all([
+        tx.get(db.doc(root+"/memoryControl/erasure")),
+        tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sessionId)),
+        tx.get(db.doc(root+"/sessions/"+sessionId))
+      ]);
+      if (wholeOwner.exists !== false) throw Error("owner-memory-erasure-fenced");
+      if (marker.exists !== true || marker.data()?.provenanceRevoked !== true ||
+          source.exists !== false) throw Error("deleted-source-fence-required");
+      const prefix=root+"/memoryProjections";
+      const page=await readBoundedPages(tx,db.collection(prefix),MAX_TOPIC_EVENTS,"memory-cache-erasure-limit");
+      const targets=[];
+      // Known v1 source pointers, including the normalized JSON fingerprint.
+      // Unknown/malformed schemas block the entire transaction, not just a row.
+      const matches=e=>{
+        if (!plain(e) || typeof e.sessionId!=="string" || !ID.test(e.sessionId) ||
+            !plain(e.source) || e.source.collection!=="sessions" ||
+            e.source.documentId!==e.sessionId || typeof e.eventId!=="string" ||
+            !ID.test(e.eventId)) throw Error("invalid-memory-cache-source");
+        return e.sessionId===sessionId;
+      };
+      for(const snap of page.docs){
+        const c=snap.data(), topicId=snap.id;
+        if (snap.exists!==true || !ID.test(topicId) || snap.ref.path!==prefix+"/"+topicId ||
+            !plain(c) || c.checkpointVersion!==1 || c.ownerId!==ownerId || c.topicId!==topicId ||
+            c.clientComputed!==true || c.providerUseAllowed!==false ||
+            !Number.isSafeInteger(c.asOfSequence) || c.asOfSequence<1 ||
+            c.projection?.lastProcessedSequence!==c.asOfSequence ||
+            c.projection?.lastEventId!==c.asOfEventId) throw Error("invalid-memory-cache-erasure-document");
+        // Reuse the existing structural projector validation. Do not trust
+        // client-computed caches as evidence or copy any payload to results.
+        const p=projectTopicMemory({ownerId,topicId,previous:c.projection,events:[]});
+        const entries=[...Object.values(p.hypothesisReviews),...Object.values(p.recommendations),...p.recentReturns];
+        const hits=entries.map(matches);
+        let fingerprint;
+        try {fingerprint=JSON.parse(p.lastEventFingerprint);}
+        catch {throw Error("invalid-memory-cache-fingerprint");}
+        if (!plain(fingerprint) || !plain(fingerprint.evidence) ||
+            fingerprint.evidence.ownerId!==ownerId || fingerprint.evidence.topicId!==topicId ||
+            fingerprint.evidence.eventId!==p.lastEventId ||
+            fingerprint.evidence.sequence!==p.lastProcessedSequence ||
+            fingerprint.topicScope!==p.topicScope) throw Error("invalid-memory-cache-fingerprint");
+        const fingerprintHit=matches(fingerprint.evidence);
+        if (hits.some(Boolean) || fingerprintHit) targets.push(snap.ref);
+      }
+      requireDemo();
+      for(const ref of targets) tx.delete(ref);
+      return Object.freeze({status:targets.length?"source-linked-caches-invalidated":"no-known-direct-cache-references",
+        scanned:page.size,invalidated:targets.length});
+    });
+  }
+
   // Keep the accepted strict 50-row API intact. The explicit expanded
   // operation is still bounded by the full-audit ceiling, not a global receipt.
   const discoverDeletedSessionTopics = input => discoverDeletedSessionTopicsBounded(input,MAX_PAGE);
   const discoverDeletedSessionTopicsPaged = input => discoverDeletedSessionTopicsBounded(input,MAX_TOPIC_EVENTS);
-  return Object.freeze({runPage,eraseDeletedSessionTopic,discoverDeletedSessionTopics,discoverDeletedSessionTopicsPaged});
+  return Object.freeze({runPage,eraseDeletedSessionTopic,discoverDeletedSessionTopics,discoverDeletedSessionTopicsPaged,invalidateDeletedSessionCaches});
 }
 module.exports = { createMemoryErasureWorker, MAX_PAGE, MAX_TOPIC_EVENTS };

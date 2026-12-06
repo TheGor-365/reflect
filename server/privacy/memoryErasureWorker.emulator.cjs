@@ -348,3 +348,68 @@ test("C1 S3 real SDK paged discovery and atomic larger-topic erasure", {timeout:
     finally{await db.terminate();await deleteApp(app);}
   }
 });
+
+test("C1 S3 SDK cache-only source invalidation preserves ledger and unrelated caches", {timeout:90000}, async()=>{
+  const {createProvenanceRetention,JOB_ROOT,jobId}=require("./provenanceRetention.cjs");
+  const {FieldValue}=require("firebase-admin/firestore");
+  const {projectTopicMemory}=await import("../../src/features/Memory/topicMemoryProjection.js");
+  const app=initializeApp({projectId:"demo-reflect-r139"},"cache-erasure-"+randomUUID());
+  const db=getFirestore(app),ownerId="cache-"+randomUUID(),foreignId="cache-"+randomUUID();
+  const root=uid=>"artifacts/reflect-8fdc8/users/"+uid,own=p=>db.doc(root(ownerId)+"/"+p);
+  const sid="deleted",scope={ownerId,sessionId:sid,scope:"deleted-session-derived-memory",confirmed:true};
+  const make=()=>createMemoryErasureWorker({db,locallyEnabled:true});
+  const retention=createProvenanceRetention({db,projectId:"reflect-ai-staging",deleteField:()=>FieldValue.delete()});
+  const source=own("sessions/"+sid),marker=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sid);
+  const job=db.doc(JOB_ROOT+"/"+jobId(ownerId,sid));
+  const head=own("memoryTopics/shared"),ledger=own("memoryEvents/keep-event"),survivor=own("sessions/keep"),goal=own("goals/g1");
+  const direct=own("memoryProjections/direct"),finger=own("memoryProjections/fingerprint"),safe=own("memoryProjections/shared");
+  const malformed=own("memoryProjections/zz-malformed"),foreign=db.doc(root(foreignId)+"/memoryProjections/direct");
+  const all=[source,marker,job,head,ledger,survivor,goal,direct,finger,safe,malformed,foreign];
+  function event(uid,topicId,sessionId,eventId){
+    const note="synthetic-"+eventId;
+    return {schemaVersion:1,eventId,ownerId:uid,topicId,sessionId,sequence:1,kind:"owner.topic.return",
+      origin:"owner",verification:"owner-observed",text:note,source:{collection:"sessions",documentId:sessionId,recordId:"v-"+eventId},topicScope:"explicit",payload:{note}};
+  }
+  function cache(uid,topicId,e){
+    return {checkpointVersion:1,ownerId:uid,topicId,asOfSequence:1,asOfEventId:e.eventId,clientComputed:true,
+      providerUseAllowed:false,projection:projectTopicMemory({ownerId:uid,topicId,events:[e]})};
+  }
+  const kept=event(ownerId,"shared","keep","keep-event"),onlyFingerprint=cache(ownerId,"fingerprint",event(ownerId,"fingerprint",sid,"finger-event"));
+  onlyFingerprint.projection.recentReturns=[]; // synthetic corrupted cache with residual serialized reference
+  const capture=async refs=>(await db.getAll(...refs)).map(s=>({exists:s.exists,data:s.data(),updated:s.updateTime?.toMillis()}));
+  try{
+    const seed=db.batch();
+    seed.set(source,{chatHistory:[]});seed.set(direct,cache(ownerId,"direct",event(ownerId,"direct",sid,"direct-event")));
+    seed.set(finger,onlyFingerprint);seed.set(safe,cache(ownerId,"shared",kept));
+    seed.set(foreign,cache(foreignId,"direct",event(foreignId,"direct",sid,"direct-event")));
+    seed.set(head,{ownerId,topicId:"shared",scopeMode:"explicit",lastSequence:1,lastEventId:kept.eventId});
+    seed.set(ledger,kept);seed.set(survivor,{topicId:"shared",chatHistory:[]});seed.set(goal,{synthetic:true});
+    await seed.commit();
+    await assert.rejects(make().invalidateDeletedSessionCaches(scope),/deleted-source-fence-required/);
+    await retention.revokeAndDeleteSession({sessionId:sid,confirmed:true},{uid:ownerId});
+    assert.deepEqual(await make().discoverDeletedSessionTopicsPaged(scope),{status:"no-direct-event-references",eventCount:0,topicIds:[]});
+    const before=await capture([direct,finger]),preserved=await capture([safe,foreign,head,ledger,survivor,goal,marker,job]);
+    await malformed.set({checkpointVersion:99,ownerId,topicId:"zz-malformed"});
+    await assert.rejects(make().invalidateDeletedSessionCaches(scope),/invalid-memory-cache-erasure-document/);
+    assert.deepEqual(await capture([direct,finger]),before);
+    await malformed.delete();
+    const broken=cache(ownerId,"zz-malformed",event(ownerId,"zz-malformed",sid,"bad-event"));
+    broken.projection.lastEventFingerprint="not-json";
+    await malformed.set(broken);
+    await assert.rejects(make().invalidateDeletedSessionCaches(scope),/invalid-memory-cache-fingerprint/);
+    assert.deepEqual(await capture([direct,finger]),before);
+    await malformed.delete();
+    const aborting={projectId:db.projectId,doc:db.doc.bind(db),collection:db.collection.bind(db),
+      runTransaction:fn=>db.runTransaction(async tx=>{await fn(tx);throw Error("synthetic-abort");})};
+    await assert.rejects(createMemoryErasureWorker({db:aborting,locallyEnabled:true}).invalidateDeletedSessionCaches(scope),/synthetic-abort/);
+    assert.deepEqual(await capture([direct,finger]),before);
+    assert.deepEqual(await make().invalidateDeletedSessionCaches(scope),{status:"source-linked-caches-invalidated",scanned:3,invalidated:2});
+    assert.ok((await db.getAll(direct,finger)).every(s=>!s.exists));
+    assert.deepEqual(await make().invalidateDeletedSessionCaches(scope),{status:"no-known-direct-cache-references",scanned:1,invalidated:0});
+    assert.deepEqual(await capture([safe,foreign,head,ledger,survivor,goal,marker,job]),preserved);
+    console.log("C1_S3_CACHE_ONLY_SOURCE_ERASURE_PASS");
+  }finally{
+    try{const cleanup=db.batch();for(const ref of all)cleanup.delete(ref);await cleanup.commit();}
+    finally{await db.terminate();await deleteApp(app);}
+  }
+});
