@@ -9,15 +9,33 @@ service cloud.firestore {
       let guard = /databases/$(database)/documents/_reflectAiPrivate/reflect-8fdc8/attemptOwners/$(uid)/sessions/$(sid);
       return !exists(guard) || get(guard).data.get('provenanceRevoked', false) == false;
     }
+    function memoryNotFenced(uid) {
+      return !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(uid)/memoryControl/erasure);
+    }
     match /_reflectAiPrivate/{document=**} {
       allow read, write: if false;
     }
     match /artifacts/reflect-8fdc8/users/{uid} {
       allow read, write: if own(uid);
-      // The collection discriminator prevents an overlapping recursive allow
-      // from authorizing a direct session delete.
+      // Exclude protected collections from the recursive allow entirely.
+      // A more specific deny cannot override an overlapping Firestore allow.
       match /{kind}/{document=**} {
-        allow read, write: if kind != 'sessions' && own(uid);
+        allow read, write: if !(kind in ['sessions','memoryControl','memoryTopics','memoryEvents','memoryProjections']) && own(uid);
+      }
+      // R10 memory writers remain disabled in the hosted candidate. Preserve
+      // exact owner read/export while unfenced, but no browser mutation,
+      // marker enumeration or arbitrary memory descendants.
+      match /memoryControl/erasure {
+        allow get: if own(uid);
+      }
+      match /memoryTopics/{topicId} {
+        allow get, list: if own(uid) && memoryNotFenced(uid);
+      }
+      match /memoryEvents/{eventId} {
+        allow get, list: if own(uid) && memoryNotFenced(uid);
+      }
+      match /memoryProjections/{projectionId} {
+        allow get, list: if own(uid) && memoryNotFenced(uid);
       }
       match /sessions/{sid} {
         allow read: if own(uid);

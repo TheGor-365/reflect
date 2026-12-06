@@ -290,3 +290,87 @@ test("async dispatcher candidate with real demo Auth and Firestore, synthetic Ap
    }
  }
 });
+
+test("C1 S3 deletion candidate excludes memory writers and protects erasure marker", {timeout:90000}, async()=>{
+ const {randomUUID}=require("node:crypto");
+ const app=admin.initializeApp({projectId:"demo-reflect-r139"},"memory-boundary-"+randomUUID());
+ const db=getFirestore(app),clients=[],fixtures=[];
+ async function client(name){
+   const app=web.initializeApp({projectId:"demo-reflect-r139",apiKey:"synthetic-only"},name+"-"+randomUUID());
+   const a=auth.getAuth(app);
+   auth.connectAuthEmulator(a,"http://127.0.0.1:19399",{disableWarnings:true});
+   const store=fs.getFirestore(app);
+   fs.connectFirestoreEmulator(store,"127.0.0.1",19381);
+   clients.push({app,store});
+   return {store,uid:(await auth.signInAnonymously(a)).user.uid};
+ }
+ const denied=e=>e.code==="permission-denied";
+ try{
+   const owner=await client("memory-owner"),foreign=await client("memory-foreign");
+   const root="artifacts/reflect-8fdc8/users/"+owner.uid,other="artifacts/reflect-8fdc8/users/"+foreign.uid;
+   const ref=(p,store=owner.store)=>fs.doc(store,p);
+   const seed=async(p,data)=>{const d=db.doc(p);fixtures.push(d);await d.set(data);};
+   const marker=root+"/memoryControl/erasure";
+   const fixture={synthetic:true};
+   const cols=["memoryTopics","memoryEvents","memoryProjections"];
+   const goal=root+"/goals/g1",diary=root+"/diaryNotes/d1",session=root+"/sessions/s1";
+   for(const p of [goal,diary,session])await seed(p,fixture);
+   assert.equal((await fs.getDocFromServer(ref(marker))).exists(),false);
+   await assert.rejects(fs.setDoc(ref(marker),fixture),denied);
+   await assert.rejects(fs.getDocsFromServer(fs.collection(owner.store,root+"/memoryControl")),denied);
+   await assert.rejects(fs.setDoc(ref(root+"/memoryControl/other"),fixture),denied);
+   for(const col of cols){
+     const path=root+"/"+col+"/existing",otherPath=other+"/"+col+"/existing";
+     await seed(path,fixture);await seed(otherPath,fixture);
+     const nested=path+"/nested/n1";await seed(nested,fixture);
+     assert.equal((await fs.getDocFromServer(ref(path))).exists(),true);
+     assert.equal((await fs.getDocsFromServer(fs.collection(owner.store,root+"/"+col))).size,1);
+     await assert.rejects(fs.getDocFromServer(ref(path,foreign.store)),denied);
+     await assert.rejects(fs.setDoc(ref(root+"/"+col+"/new"),fixture),denied);
+     await assert.rejects(fs.updateDoc(ref(path),{synthetic:false}),denied);
+     await assert.rejects(fs.deleteDoc(ref(path)),denied);
+     await assert.rejects(fs.getDocFromServer(ref(nested)),denied);
+     await assert.rejects(fs.setDoc(ref(nested),fixture),denied);
+   }
+   // A mixed batch or transaction must not smuggle an unauthorized memory
+   // write in with a legitimate primary data write.
+   const batch=fs.writeBatch(owner.store);
+   batch.update(ref(goal),{synthetic:false});
+   batch.set(ref(root+"/memoryEvents/batch"),fixture);
+   await assert.rejects(batch.commit(),denied);
+   await assert.rejects(fs.runTransaction(owner.store,async tx=>{
+     await tx.get(ref(diary));tx.update(ref(diary),{synthetic:false});
+     tx.set(ref(root+"/memoryProjections/transaction"),fixture);
+   }),denied);
+   assert.deepEqual((await db.doc(goal).get()).data(),fixture);
+   assert.deepEqual((await db.doc(diary).get()).data(),fixture);
+   await seed(marker,{schemaVersion:1,ownerId:owner.uid,state:"erasure-fenced",createdAtMs:1790000000000});
+   assert.equal((await fs.getDocFromServer(ref(marker))).exists(),true);
+   await assert.rejects(fs.getDocFromServer(ref(marker,foreign.store)),denied);
+   await assert.rejects(fs.updateDoc(ref(marker),{state:"active"}),denied);
+   await assert.rejects(fs.deleteDoc(ref(marker)),denied);
+   for(const col of cols){
+     const path=root+"/"+col+"/existing";
+     await assert.rejects(fs.getDocFromServer(ref(path)),denied);
+     await assert.rejects(fs.getDocsFromServer(fs.collection(owner.store,root+"/"+col)),denied);
+     await assert.rejects(fs.setDoc(ref(path),fixture),denied);
+     assert.equal((await fs.getDocFromServer(ref(other+"/"+col+"/existing",foreign.store))).exists(),true);
+     // Trusted Admin cleanup remains possible; client cannot recreate it.
+     await db.doc(path).delete();
+     await assert.rejects(fs.setDoc(ref(path),fixture),denied);
+     assert.equal((await db.doc(path).get()).exists,false);
+   }
+   for(const p of [goal,diary,session]){
+     await fs.updateDoc(ref(p),{edited:true});
+     assert.equal((await fs.getDocFromServer(ref(p))).data().edited,true);
+   }
+   assert.equal((await db.doc(marker).get()).data().state,"erasure-fenced");
+   console.log("C1_S3_DELETION_CANDIDATE_MEMORY_WRITER_FENCE_PASS");
+ }finally{
+   try{const batch=db.batch();for(const d of fixtures)batch.delete(d);await batch.commit();}
+   finally{
+     await Promise.all(clients.map(async({app,store})=>{await fs.terminate(store);await web.deleteApp(app);}));
+     await db.terminate();await admin.deleteApp(app);
+   }
+ }
+});
