@@ -263,3 +263,88 @@ test("C1 S3 real SDK source discovery across topics without caller topic list", 
     finally{await db.terminate();await deleteApp(app);}
   }
 });
+
+test("C1 S3 real SDK paged discovery and atomic larger-topic erasure", {timeout:90000}, async()=>{
+  const {createProvenanceRetention,JOB_ROOT,jobId}=require("./provenanceRetention.cjs");
+  const {MAX_TOPIC_EVENTS}=require("./memoryErasureWorker.cjs");
+  const {FieldValue}=require("firebase-admin/firestore");
+  const {projectTopicMemory}=await import("../../src/features/Memory/topicMemoryProjection.js");
+  const {auditTopicMemorySnapshot}=await import("../../src/features/Memory/topicMemoryAudit.r102c.js");
+  const app=initializeApp({projectId:"demo-reflect-r139"},"paged-memory-"+randomUUID());
+  const db=getFirestore(app),ownerId="paged-"+randomUUID(),foreignId="paged-"+randomUUID();
+  const root=uid=>"artifacts/reflect-8fdc8/users/"+uid,own=p=>db.doc(root(ownerId)+"/"+p);
+  const sid="removed",keep="survives",topicId="large",scope={ownerId,sessionId:sid,scope:"deleted-session-derived-memory",confirmed:true};
+  const make=()=>createMemoryErasureWorker({db,locallyEnabled:true});
+  const retention=createProvenanceRetention({db,projectId:"reflect-ai-staging",deleteField:()=>FieldValue.delete()});
+  const source=own("sessions/"+sid),survivor=own("sessions/"+keep),head=own("memoryTopics/"+topicId),cache=own("memoryProjections/"+topicId);
+  const marker=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sid);
+  const job=db.doc(JOB_ROOT+"/"+jobId(ownerId,sid));
+  const foreign=db.doc(root(foreignId)+"/memoryEvents/e001"),unrelated=own("goals/g1");
+  const rows=Array.from({length:60},(_,i)=>{
+    const n=i+1,eventId="e"+String(n).padStart(3,"0"),sessionId=n%12===0?keep:sid;
+    const note="synthetic-"+eventId;
+    return {schemaVersion:1,eventId,ownerId,topicId,sessionId,sequence:n,kind:"owner.topic.return",
+      origin:"owner",verification:"owner-observed",text:note,
+      source:{collection:"sessions",documentId:sessionId,recordId:"v-"+eventId},topicScope:"explicit",payload:{note}};
+  });
+  const refs=rows.map(e=>own("memoryEvents/"+e.eventId));
+  const headData={ownerId,topicId,scopeMode:"explicit",lastSequence:60,lastEventId:"e060"};
+  const sourceData=id=>({topicId,chatHistory:[],returnCheckIns:rows.filter(e=>e.sessionId===id).map(e=>({
+    id:e.source.recordId,author:"user",type:"return-check-in",memoryEventId:e.eventId,text:e.payload.note}))});
+  const overflow=Array.from({length:MAX_TOPIC_EVENTS-59},(_,i)=>own("memoryEvents/z"+String(i).padStart(3,"0")));
+  const bad=own("memoryEvents/zz-mismatch");
+  const all=[source,survivor,head,cache,marker,job,foreign,unrelated,bad,...refs,...overflow];
+  const capture=async refs=>(await db.getAll(...refs)).map(s=>({data:s.data(),exists:s.exists,updated:s.updateTime?.toMillis()}));
+  try{
+    const seed=db.batch();
+    rows.forEach((e,i)=>seed.set(refs[i],e));
+    seed.set(source,sourceData(sid));seed.set(survivor,sourceData(keep));seed.set(head,headData);
+    seed.set(cache,{checkpointVersion:1,ownerId,topicId,asOfSequence:60,asOfEventId:"e060",
+      clientComputed:true,providerUseAllowed:false,projection:projectTopicMemory({ownerId,topicId,events:rows})});
+    seed.set(foreign,{...rows[0],ownerId:foreignId});seed.set(unrelated,{synthetic:true});await seed.commit();
+    await retention.revokeAndDeleteSession({sessionId:sid,confirmed:true},{uid:ownerId});
+    const preserved=await capture([survivor,foreign,unrelated,marker,job]);
+    const before=await capture([head,cache,...refs]);
+    await assert.rejects(make().discoverDeletedSessionTopics(scope),/memory-source-discovery-limit/);
+    const discovery={status:"direct-event-topics-found",eventCount:55,topicIds:[topicId]};
+    assert.deepEqual(await make().discoverDeletedSessionTopicsPaged(scope),discovery);
+    // A mismatched pointer after the first page must block the whole read.
+    await bad.set({...rows[0],eventId:bad.id,source:{...rows[0].source,documentId:"other"}});
+    await assert.rejects(make().discoverDeletedSessionTopicsPaged(scope),/invalid-memory-source-discovery-event/);
+    await bad.delete();
+    // Reach the exact topic ceiling, then exceed it by one. No partial
+    // deletes even if the target events are all in the first page.
+    const bulk=db.batch();
+    overflow.forEach((ref,i)=>bulk.set(ref,{...rows[0],eventId:ref.id,sequence:61+i}));
+    await bulk.commit();
+    await assert.rejects(make().eraseDeletedSessionTopic({...scope,topicId}),/memory-source-erasure-topic-limit/);
+    // Add five more source hits to exercise the independent discovery cap.
+    const extra=Array.from({length:5},(_,i)=>own("memoryEvents/zz-overflow-"+i));
+    all.push(...extra);const extraBatch=db.batch();
+    extra.forEach((ref,i)=>extraBatch.set(ref,{...rows[0],eventId:ref.id,sequence:300+i}));
+    await extraBatch.commit();
+    await assert.rejects(make().discoverDeletedSessionTopicsPaged(scope),/memory-source-discovery-limit/);
+    assert.deepEqual(await capture([head,cache,...refs]),before);
+    const clear=db.batch();[...overflow,...extra].forEach(ref=>clear.delete(ref));await clear.commit();
+    assert.deepEqual(await make().discoverDeletedSessionTopicsPaged(scope),discovery);
+    const aborting={projectId:db.projectId,doc:db.doc.bind(db),collection:db.collection.bind(db),
+      runTransaction:fn=>db.runTransaction(async tx=>{await fn(tx);throw Error("synthetic-abort");})};
+    await assert.rejects(createMemoryErasureWorker({db:aborting,locallyEnabled:true}).eraseDeletedSessionTopic({...scope,topicId}),/synthetic-abort/);
+    assert.deepEqual(await capture([head,cache,...refs]),before);
+    assert.deepEqual(await make().eraseDeletedSessionTopic({...scope,topicId}),{status:"topic-source-erased",deleted:55,retained:5});
+    const saved=await db.getAll(...refs),retained=rows.filter(e=>e.sessionId===keep).map((e,i)=>({...e,sequence:i+1}));
+    assert.deepEqual(saved.filter(s=>s.exists).map(s=>s.data()),retained);
+    assert.equal((await cache.get()).exists,false);
+    const newHead=(await head.get()).data();
+    assert.deepEqual(newHead,{...headData,lastSequence:5});
+    const audit=auditTopicMemorySnapshot({ownerId,topicId,topic:newHead,events:retained,sessionsById:{[keep]:(await survivor.get()).data()}});
+    assert.equal(audit.expectedProjection.counts.explicitReturns,5);
+    assert.deepEqual(await make().discoverDeletedSessionTopicsPaged(scope),{status:"no-direct-event-references",eventCount:0,topicIds:[]});
+    assert.deepEqual(await make().eraseDeletedSessionTopic({...scope,topicId}),{status:"source-not-in-topic",deleted:0,retained:5});
+    assert.deepEqual(await capture([survivor,foreign,unrelated,marker,job]),preserved);
+    console.log("C1_S3_PAGED_SOURCE_ERASURE_PASS");
+  }finally{
+    try{const cleanup=db.batch();for(const ref of all)cleanup.delete(ref);await cleanup.commit();}
+    finally{await db.terminate();await deleteApp(app);}
+  }
+});

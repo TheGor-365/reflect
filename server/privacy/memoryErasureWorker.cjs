@@ -9,6 +9,8 @@ const PROJECT = "demo-reflect-r139";
 const ROOT = "artifacts/reflect-8fdc8/users";
 const COLLECTIONS = Object.freeze(["memoryProjections","memoryEvents","memoryTopics"]);
 const MAX_PAGE = 50;
+// Match the existing full replay audit ceiling. Never perform partial compaction.
+const MAX_TOPIC_EVENTS = 250;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const plain = v => v !== null && typeof v === "object" &&
   Object.getPrototypeOf(v) === Object.prototype;
@@ -27,6 +29,29 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
         env.REFLECT_XAI_KEY) throw Error("unsafe-memory-erasure");
   }
   requireDemo();
+
+  // All pages are read in ONE transaction. Independent invocations or
+  // mutable cursors cannot be concatenated into an erasure attestation.
+  async function readBoundedPages(tx, query, cap, errorCode) {
+    const rows = [], seen = new Set();
+    let cursor = null;
+    for (;;) {
+      const count = Math.min(MAX_PAGE, cap + 1 - rows.length);
+      let next = query.orderBy("__name__");
+      if (cursor !== null) next = next.startAfter(cursor);
+      const page = await tx.get(next.limit(count));
+      if (!Array.isArray(page?.docs) || page.size !== page.docs.length ||
+          page.size > count) throw Error(errorCode);
+      for (const row of page.docs) {
+        if (typeof row.id !== "string" || !row.id || seen.has(row.id)) throw Error(errorCode);
+        seen.add(row.id);
+        rows.push(row);
+      }
+      if (rows.length > cap) throw Error(errorCode);
+      if (page.size < count) return {docs:rows,size:rows.length};
+      cursor = page.docs[page.docs.length-1].id;
+    }
+  }
 
   async function runPage(input) {
     requireDemo();
@@ -105,10 +130,9 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
       if (marker.exists !== true || marker.data()?.provenanceRevoked !== true ||
           source.exists !== false) throw Error("deleted-source-fence-required");
       const prefix = root+"/memoryEvents";
-      const page = await tx.get(db.collection(prefix).where("topicId","==",topicId).limit(MAX_PAGE+1));
-      if (!Array.isArray(page?.docs) || page.size !== page.docs.length || page.size > MAX_PAGE) {
-        throw Error("memory-source-erasure-topic-limit");
-      }
+      const page = await readBoundedPages(tx,
+        db.collection(prefix).where("topicId","==",topicId),
+        MAX_TOPIC_EVENTS,"memory-source-erasure-topic-limit");
       if (!head.exists) {
         if (page.size || cache.exists) throw Error("memory-source-erasure-incomplete-topic");
         return {status:"topic-absent",deleted:0,retained:0};
@@ -174,7 +198,7 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
   // Discover direct event references from the owner ledger, never from a
   // caller-supplied topic list. This is a bounded snapshot, not a global
   // deletion receipt. Cache-only or nested references require other review.
-  async function discoverDeletedSessionTopics(input) {
+  async function discoverDeletedSessionTopicsBounded(input, cap) {
     requireDemo();
     if (!exact(input,["ownerId","sessionId","scope","confirmed"]) ||
         ![input.ownerId,input.sessionId].every(v=>typeof v==="string" && ID.test(v)) ||
@@ -198,12 +222,12 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
       // Two independent indexes catch a mismatched session/source pointer
       // instead of incorrectly treating malformed rows as absent.
       const [bySession,bySource]=await Promise.all([
-        tx.get(events.where("sessionId","==",sessionId).limit(MAX_PAGE+1)),
-        tx.get(events.where("source.documentId","==",sessionId).limit(MAX_PAGE+1))
+        readBoundedPages(tx,events.where("sessionId","==",sessionId),cap,"memory-source-discovery-limit"),
+        readBoundedPages(tx,events.where("source.documentId","==",sessionId),cap,"memory-source-discovery-limit")
       ]);
       const collect=page=>{
         if (!Array.isArray(page?.docs) || page.size !== page.docs.length ||
-            page.size > MAX_PAGE) throw Error("memory-source-discovery-limit");
+            page.size > cap) throw Error("memory-source-discovery-limit");
         const ids=new Map();
         for (const snap of page.docs) {
           const e=snap.data();
@@ -227,6 +251,10 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
         eventCount:first.size,topicIds:Object.freeze([...new Set(first.values())].sort())});
     });
   }
-  return Object.freeze({runPage,eraseDeletedSessionTopic,discoverDeletedSessionTopics});
+  // Keep the accepted strict 50-row API intact. The explicit expanded
+  // operation is still bounded by the full-audit ceiling, not a global receipt.
+  const discoverDeletedSessionTopics = input => discoverDeletedSessionTopicsBounded(input,MAX_PAGE);
+  const discoverDeletedSessionTopicsPaged = input => discoverDeletedSessionTopicsBounded(input,MAX_TOPIC_EVENTS);
+  return Object.freeze({runPage,eraseDeletedSessionTopic,discoverDeletedSessionTopics,discoverDeletedSessionTopicsPaged});
 }
-module.exports = { createMemoryErasureWorker, MAX_PAGE };
+module.exports = { createMemoryErasureWorker, MAX_PAGE, MAX_TOPIC_EVENTS };
