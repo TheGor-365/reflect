@@ -11,7 +11,7 @@ const {getFirestore}=require("firebase-admin/firestore");
 const {getAuth}=require("firebase-admin/auth");
 const web=require("firebase/app"),auth=require("firebase/auth"),fs=require("firebase/firestore");
 const {ROOT}=require("./accountRevocationFence.cjs");
-test("account fence blocks revoked owner and preserves active owner session boundaries",async()=>{
+test("account fence blocks revoked owner and composes active session and memory boundaries", {timeout:90000},async()=>{
  const app=admin.initializeApp({projectId:"demo-reflect-r139"},"ad3-rules");
  const db=getFirestore(app),clients=[],refs=[];
  async function client(name){
@@ -28,13 +28,69 @@ test("account fence blocks revoked owner and preserves active owner session boun
  try{
    assert.equal(db.projectId,"demo-reflect-r139");
    const alice=await client("ad3-alice"),bob=await client("ad3-bob");
-   const paths=["","/sessions/s1","/goals/g1","/moods/m1","/diaryNotes/n1","/profiles/userProfile","/goals/g1/nested/n1","/aiSettings/preferences","/memoryTopics/t1","/memoryEvents/e1","/memoryProjections/t1","/memoryControl/erasure","/historicalUnknown/missingParent/nested/child"];
+   const paths=["","/sessions/s1","/goals/g1","/moods/m1","/diaryNotes/n1","/profiles/userProfile","/goals/g1/nested/n1","/aiSettings/preferences","/historicalUnknown/missingParent/nested/child"];
    for(const suffix of paths){
      const path=track(root(alice.uid)+suffix);
      await fs.setDoc(fs.doc(alice.store,path),{synthetic:true});
      assert.equal((await fs.getDocFromServer(fs.doc(alice.store,path))).exists(),true);
      await assert.rejects(fs.getDocFromServer(fs.doc(bob.store,path)),denied);
    }
+   // Exercise the two memory fences independently on separate synthetic
+   // owners. No marker clearing/recycling is needed. A malformed marker
+   // must deny by existence, not by trusting its fields.
+   const derived=["/memoryTopics/t1","/memoryEvents/e1","/memoryProjections/t1"];
+   const controls=["/memoryControl/erasure","/memoryControl/sourceCleanup"];
+   const protectedPaths=[];
+   for(const person of [alice,bob]){
+     const other=person===alice?bob:alice;
+     for(const suffix of controls){
+       const p=track(root(person.uid)+suffix);
+       if(person===alice)protectedPaths.push(p);
+       const ref=fs.doc(person.store,p);
+       assert.equal((await fs.getDocFromServer(ref)).exists(),false);
+       await assert.rejects(fs.setDoc(ref,{synthetic:true}),denied);
+       await assert.rejects(fs.getDocFromServer(fs.doc(other.store,p)),denied);
+     }
+     await assert.rejects(fs.getDocsFromServer(fs.collection(person.store,root(person.uid)+"/memoryControl")),denied);
+     for(const suffix of derived){
+       const p=track(root(person.uid)+suffix),child=track(p+"/nested/n1");
+       if(person===alice)protectedPaths.push(p,child);
+       await db.doc(p).set({synthetic:true});
+       await db.doc(child).set({synthetic:true});
+       const ref=fs.doc(person.store,p);
+       const col=root(person.uid)+suffix.slice(0,suffix.lastIndexOf("/"));
+       assert.equal((await fs.getDocFromServer(ref)).exists(),true);
+       assert.equal((await fs.getDocsFromServer(fs.collection(person.store,col))).size,1);
+       await assert.rejects(fs.getDocFromServer(fs.doc(other.store,p)),denied);
+       await assert.rejects(fs.getDocsFromServer(fs.collection(other.store,col)),denied);
+       await assert.rejects(fs.setDoc(fs.doc(person.store,col+"/new"),{}),denied);
+       await assert.rejects(fs.updateDoc(ref,{changed:true}),denied);
+       await assert.rejects(fs.deleteDoc(ref),denied);
+       await assert.rejects(fs.getDocFromServer(fs.doc(person.store,child)),denied);
+       await assert.rejects(fs.setDoc(fs.doc(person.store,child),{}),denied);
+     }
+   }
+   // A new source cleanup marker denies only Alice's derived collections.
+   // Bob still reads all his own derived rows until his independent erasure.
+   for(const [person,control] of [[alice,controls[1]],[bob,controls[0]]]){
+     const p=root(person.uid)+control;
+     const ref=fs.doc(person.store,p);
+     await db.doc(p).set({synthetic:true});
+     assert.equal((await fs.getDocFromServer(ref)).exists(),true);
+     await assert.rejects(fs.updateDoc(ref,{state:"clear"}),denied);
+     await assert.rejects(fs.deleteDoc(ref),denied);
+     for(const suffix of derived){
+       const path=root(person.uid)+suffix;
+       await assert.rejects(fs.getDocFromServer(fs.doc(person.store,path)),denied);
+       await assert.rejects(fs.getDocsFromServer(fs.collection(person.store,root(person.uid)+suffix.slice(0,suffix.lastIndexOf("/")))),denied);
+       assert.deepEqual((await db.doc(path).get()).data(),{synthetic:true});
+       if(person===alice)assert.equal((await fs.getDocFromServer(fs.doc(bob.store,root(bob.uid)+suffix))).exists(),true);
+     }
+   }
+   // Ensure sourceCleanup alone does not block primary data, and account
+   // revocation below also denies both otherwise-readable public markers.
+   await fs.updateDoc(fs.doc(alice.store,root(alice.uid)+"/goals/g1"),{synthetic:true});
+   await db.doc(root(alice.uid)+controls[0]).set({synthetic:true});
    const nested=track(root(alice.uid)+"/sessions/s1/nested/n1");
    await db.doc(nested).set({synthetic:true});
    // Missing parent must not exempt an existing descendant from the fence.
@@ -45,7 +101,7 @@ test("account fence blocks revoked owner and preserves active owner session boun
    await assert.rejects(fs.deleteDoc(fs.doc(alice.store,root(alice.uid)+"/sessions/s1")),denied);
    // Even a malformed marker must close every owner access path.
    await db.doc(marker).set({revoked:false});
-   for(const path of [...paths.map(s=>root(alice.uid)+s),nested]){
+   for(const path of [...paths.map(s=>root(alice.uid)+s),...protectedPaths,nested]){
      const ref=fs.doc(alice.store,path);
      await assert.rejects(fs.getDocFromServer(ref),denied);
      await assert.rejects(fs.setDoc(ref,{changed:true}),denied);
@@ -53,6 +109,8 @@ test("account fence blocks revoked owner and preserves active owner session boun
      assert.deepEqual((await db.doc(path).get()).data(),{synthetic:true});
    }
    await assert.rejects(fs.getDocsFromServer(fs.collection(alice.store,root(alice.uid)+"/goals")),denied);
+   for(const suffix of derived)
+     await assert.rejects(fs.getDocsFromServer(fs.collection(alice.store,root(alice.uid)+suffix.slice(0,suffix.lastIndexOf("/")))),denied);
    await assert.rejects(fs.setDoc(fs.doc(alice.store,root(alice.uid)+"/sessions/new"),{}),denied);
    await assert.rejects(fs.setDoc(fs.doc(alice.store,root(alice.uid)+"/historicalUnknown/new"),{}),denied);
    await assert.rejects(fs.setDoc(fs.doc(alice.store,root(alice.uid)+"/historicalUnknown/missingParent/nested/new"),{}),denied);
@@ -73,6 +131,7 @@ test("account fence blocks revoked owner and preserves active owner session boun
    await assert.rejects(fs.updateDoc(fs.doc(bob.store,active),{edited:true}),denied);
    assert.equal((await fs.getDocFromServer(fs.doc(bob.store,activeGoal))).data().edited,true);
    console.log("AD3B_ACCOUNT_RULES_EMULATOR_PASS");
+   console.log("C1_S3_AD3_MEMORY_RULES_COMPOSITION_PASS");
  }finally{
    try{const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();
      for(const c of clients)if(c.uid)await getAuth(app).deleteUser(c.uid);
