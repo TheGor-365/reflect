@@ -47,9 +47,11 @@ service cloud.firestore {
         allow create, update: if own(uid) && notRevoked(uid, sid);
         allow delete: if false;
       }
-      // Session descendants require separate inventory before permitting writes.
+      // Parent deletion is not recursive. Fence historical descendants
+      // using the same durable source tombstone, even if the parent is absent.
+      // Preserve active-source reads; writes still require separate inventory.
       match /sessions/{sid}/{child}/{document=**} {
-        allow read: if own(uid);
+        allow read: if own(uid) && notRevoked(uid, sid);
         allow write: if false;
       }
     }

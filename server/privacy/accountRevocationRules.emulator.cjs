@@ -81,6 +81,15 @@ test("account fence blocks revoked owner and composes active session and memory 
    assert.equal((await db.doc(flag).get()).exists,false);
    await db.doc(flag).set({enabled:true});
    await fs.setDoc(fs.doc(alice.store,source),{synthetic:true});
+   const child=track(source+"/historical/c1"),deep=track(source+"/historical/missing/nested/c2");
+   const activeChild=track(root(alice.uid)+"/sessions/s1/historical/c1");
+   for(const p of [child,deep,activeChild]){
+     await db.doc(p).set({synthetic:true});
+     assert.equal((await fs.getDocFromServer(fs.doc(alice.store,p))).exists(),true);
+     await assert.rejects(fs.getDocFromServer(fs.doc(bob.store,p)),denied);
+   }
+   assert.equal((await fs.getDocsFromServer(fs.collection(alice.store,source+"/historical"))).size,1);
+   assert.equal((await fs.getDocsFromServer(fs.collection(alice.store,source+"/historical/missing/nested"))).size,1);
    const facade={projectId:"reflect-ai-staging",doc:p=>db.doc(p),collection:p=>db.collection(p),
      runTransaction:(...args)=>db.runTransaction(...args)};
    const retention=createProvenanceRetention({db:facade,projectId:"reflect-ai-staging",
@@ -93,6 +102,15 @@ test("account fence blocks revoked owner and composes active session and memory 
    const expectedFence={schemaVersion:1,ownerId:alice.uid,state:"source-cleanup-unverified"};
    assert.deepEqual((await db.doc(root(alice.uid)+controls[1]).get()).data(),expectedFence);
    await assert.rejects(fs.setDoc(fs.doc(alice.store,source),{synthetic:true}),denied);
+   for(const p of [child,deep]){
+     await assert.rejects(fs.getDocFromServer(fs.doc(alice.store,p)),denied);
+     assert.deepEqual((await db.doc(p).get()).data(),{synthetic:true});
+   }
+   for(const p of [source+"/historical",source+"/historical/missing/nested"]){
+     await assert.rejects(fs.getDocsFromServer(fs.collection(alice.store,p)),denied);
+   }
+   assert.equal((await fs.getDocFromServer(fs.doc(alice.store,activeChild))).exists(),true);
+   console.log("C1_S3_REVOKED_SESSION_DESCENDANT_READ_FENCE_PASS");
    // The server-created sourceCleanup marker denies only Alice's derived
    // collections. Bob retains his rows until independent erasure.
    for(const [person,control] of [[alice,controls[1]],[bob,controls[0]]]){

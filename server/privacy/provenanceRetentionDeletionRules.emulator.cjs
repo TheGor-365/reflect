@@ -30,6 +30,15 @@ test("candidate rules block direct session delete and revoked ID reuse; preserve
    const goal=fs.doc(alice.store,root,"goals","g1");
    const guard=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+alice.uid+"/sessions/s1");
    await fs.setDoc(session,{chatHistory:[]});
+   const child=db.doc(session.path+"/historical/c1");
+   const deep=db.doc(session.path+"/historical/missing/nested/c2");
+   const active=db.doc(root+"/sessions/s2/historical/c1");
+   for(const ref of [child,deep,active]){
+     await ref.set({synthetic:true});
+     assert.equal((await fs.getDocFromServer(fs.doc(alice.store,ref.path))).exists(),true);
+     await assert.rejects(fs.getDocFromServer(fs.doc(bob.store,ref.path)),denied);
+   }
+   assert.equal((await fs.getDocsFromServer(fs.collection(alice.store,session.path+"/historical"))).size,1);
    await fs.setDoc(goal,{text:"synthetic",sessionId:"s1"});
    await fs.updateDoc(session,{archivedAt:fs.serverTimestamp()});
    await fs.updateDoc(session,{archivedAt:fs.deleteField()});
@@ -44,6 +53,15 @@ test("candidate rules block direct session delete and revoked ID reuse; preserve
    assert.equal((await guard.get()).data().provenanceRevoked,true);
    assert.equal((await db.doc(JOB_ROOT+"/"+jobId(alice.uid,"s1")).get()).data().status,"pending");
    await assert.rejects(fs.setDoc(session,{chatHistory:[]}),denied);
+   for(const ref of [child,deep]){
+     await assert.rejects(fs.getDocFromServer(fs.doc(alice.store,ref.path)),denied);
+     assert.deepEqual((await ref.get()).data(),{synthetic:true});
+   }
+   for(const p of [session.path+"/historical",session.path+"/historical/missing/nested"]){
+     await assert.rejects(fs.getDocsFromServer(fs.collection(alice.store,p)),denied);
+   }
+   assert.equal((await fs.getDocFromServer(fs.doc(alice.store,active.path))).exists(),true);
+   console.log("R139_REVOKED_SESSION_DESCENDANT_READ_FENCE_PASS");
    assert.equal((await fs.getDoc(goal)).data().text,"synthetic");
    await fs.updateDoc(goal,{text:"edited"});
    await fs.setDoc(fs.doc(alice.store,root,"sessions","s2"),{chatHistory:[]});
