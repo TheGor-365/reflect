@@ -324,7 +324,8 @@ async function integratedMemoryReply(){
  const store=createContextConsentStore(common),quota=createPreviewQuota(common);
  const memory=createSessionMemoryAdapter({...common,consentStore:store});
  const replay=createAppCheckReplayGuard({db,projectId:PROJECT_ID,clock:()=>nowMs});
- const owner=await createIdentity(),foreign=await createIdentity(),revokedOwner=await createIdentity();
+ const owner=await createIdentity(),foreign=await createIdentity(),revokedOwner=await createIdentity(),
+  inflightOwner=await createIdentity(),deletedOwner=await createIdentity();
  const verifyAuth=token=>auth.verifyIdToken(token,true);
  const verifyAppCheck=async token=>{
   const claims={alreadyConsumed:false,token:{exp:Math.floor(nowMs/1000)+300}};
@@ -332,7 +333,7 @@ async function integratedMemoryReply(){
  };
  // Test-only ACL for the three anonymous emulator identities. Do not
  // represent this as actual production entitlement or signed App Check.
- const authorizeAccount=async p=>[owner.uid,foreign.uid,revokedOwner.uid].includes(p.uid);
+ const authorizeAccount=async p=>[owner.uid,foreign.uid,revokedOwner.uid,inflightOwner.uid,deletedOwner.uid].includes(p.uid);
  const trust={verifyAuth,verifyAppCheck,authorizeAccount};
  const consentRoute=createConsentHttpListener({...trust,execute:(body,p)=>store.execute(body,p),list:p=>store.list(p)});
  const previewRoute=createSessionMemoryPreviewHttpListener({...trust,rateLimit:uid=>quota.consume(uid),preview:args=>memory.preview(args)});
@@ -353,7 +354,7 @@ async function integratedMemoryReply(){
  const sourceId="integrated-memory";
  const makeSession=identity=>db.doc("artifacts/reflect-8fdc8/users/"+identity.uid+"/sessions/"+sourceId);
  await makeSession(foreign).set({ownerUid:foreign.uid,chatHistory:[{id:"prior",role:"user",content:foreignText}]});
- for(const [identity,mode] of [[owner,"allowed"],[revokedOwner,"revoked"]]){
+ for(const [identity,mode] of [[owner,"allowed"],[revokedOwner,"revoked"],[inflightOwner,"inflight"],[deletedOwner,"deleted"]]){
   const requestId=randomUUID(),grantId="grant-"+randomUUID(),sourceTurnId="user-"+requestId;
   const session=makeSession(identity),initial={ownerUid:identity.uid,chatHistory:[{id:"prior",role:"user",content:prior}]};
   await session.set(initial);
@@ -366,7 +367,7 @@ async function integratedMemoryReply(){
   assert.equal((await post(previewRoute,previewPath,previewInput,foreign)).status,403);
   const committed={...initial,chatHistory:[...initial.chatHistory,{id:sourceTurnId,role:"user",content:message}]};
   await session.set(committed);
-  let revokeStatus=null;
+  let revokeStatus=null,abortObserved=false,deleteResult=null;
   const handler=createMemoryReplyHandler({...common,appId:APP_ID,consentStore:store,
    readSecret:async()=>{
     keys++;
@@ -379,11 +380,25 @@ async function integratedMemoryReply(){
    },
    transport:async(url,options)=>{
     calls++;
-    assert.equal(mode,"allowed");assert.equal(url,"https://api.x.ai/v1/responses");
+    assert.notEqual(mode,"revoked");assert.equal(url,"https://api.x.ai/v1/responses");
     const body=JSON.parse(options.body);
     assert.equal(body.store,false);assert.equal(body.input.at(-1).content,message);
     assert.ok(JSON.stringify(body.input).includes(prior));
     assert.ok(!JSON.stringify(body.input).includes(foreignText));
+    if(mode==="inflight"){
+     const result=await post(consentRoute,consentPath,{action:"revoke",grantId},identity);
+     revokeStatus=result.status;
+     return new Promise((resolve,reject)=>{
+      const abort=()=>{abortObserved=true;clearTimeout(watchdog);reject(Error("synthetic-abort"));};
+      const watchdog=setTimeout(()=>reject(Error("synthetic watchdog")),8000);
+      if(options.signal.aborted)abort();
+      else options.signal.addEventListener("abort",abort,{once:true});
+     });
+    }
+    if(mode==="deleted"){
+     const retention=createProvenanceRetention({db:facade,projectId:PROJECT_ID,deleteField:()=>FieldValue.delete()});
+     deleteResult=await retention.revokeAndDeleteSession({sessionId:sourceId,confirmed:true},{uid:identity.uid});
+    }
     const answer={version:VERSION,answer:responseText,intent:"vent",stage:"synthesize",clarifyingQuestion:"",
      insights:[],recommendationCandidates:[],goalCandidates:[],sourceRefs:["current-message"],unknowns:[],safetyFlags:[]};
     return new Response(JSON.stringify({model:"grok-4.3",status:"completed",output:[{type:"message",role:"assistant",content:[{type:"output_text",text:JSON.stringify(answer)}]}],
@@ -398,7 +413,8 @@ async function integratedMemoryReply(){
   const ledger=db.doc(root+"requestLedger/"+createHash("sha256").update("request\0"+identity.uid+"\0"+requestId).digest("hex"));
   const entry=(await ledger.get()).data(),record=(await receipt.get()).data();
   assert.equal(entry.reservedUsdTicks,LIMITS_TICKS.maxPerRequestTicks);
-  assert.equal((await db.doc(root+"providerAdmissions/"+identity.uid).get()).data().active.length,0);
+  assert.equal((await db.doc(root+"providerAdmissions/"+identity.uid).get()).data().active.length,
+   mode==="inflight"||mode==="deleted"?1:0);
   if(mode==="allowed"){
    assert.equal(out.status,200);assert.equal(out.body.text,responseText);assert.equal(out.body.persistedByServer,true);
    assert.equal(record.status,"persisted_reply");assert.equal(entry.actualUsdTicks,195000);assert.equal(entry.status,"completed");
@@ -406,17 +422,27 @@ async function integratedMemoryReply(){
    assert.equal((await post(listener,replyPath,reply,identity)).status,403);
    assert.equal((await post(consentRoute,consentPath,{action:"revoke",grantId},identity)).status,200);
   }else{
-   assert.equal(revokeStatus,200);assert.equal(out.status,403);assert.deepEqual(out.body,{error:"permission-denied"});
-   assert.deepEqual((await session.get()).data(),committed);
+   assert.equal(out.status,403);assert.deepEqual(out.body,{error:"permission-denied"});
+   if(mode==="deleted"){
+    assert.deepEqual(deleteResult,{revoked:true});
+    assert.equal((await session.get()).exists,false);
+    assert.equal((await db.doc(root+"attemptOwners/"+identity.uid+"/sessions/"+sourceId).get()).data().provenanceRevoked,true);
+   }else{
+    assert.equal(revokeStatus,200);
+    assert.deepEqual((await session.get()).data(),committed);
+   }
+   if(mode==="inflight")assert.equal(abortObserved,true);
    assert.equal(entry.status,"failed");assert.equal(entry.actualUsdTicks,null);
-   // Receipt stays conservative: adapter entered, actual transport not called.
+   // Receipt stays conservative after entering the adapter. A dispatched
+   // request without verified completion must retain its admission ticket.
    assert.equal(record.billedPossible,true);assert.equal(record.status,"failed_after_provider");
   }
   assert.equal((await post(previewRoute,previewPath,previewInput,identity)).status,403);
   assert.equal((await post(listener,replyPath,reply,identity)).status,403);
   assert.equal((await post(consentRoute,consentPath,{action:"list"},identity)).body.grants.length,0);
  }
- assert.equal(keys,2);assert.equal(calls,1);
+ assert.equal(keys,4);assert.equal(calls,3);
+ console.log("C1_S3_INFLIGHT_CONTEXT_REVOCATION_PASS");
  assert.equal((await makeSession(foreign).get()).data().chatHistory[0].content,foreignText);
  console.log("C1_S3_SIGNED_LISTENER_MEMORY_LIFECYCLE_PASS");
  // All fixtures belong exclusively to the disposable emulator process.

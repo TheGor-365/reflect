@@ -230,15 +230,39 @@ function createXaiProviderAdapter({
         fail("unavailable");
       }
     }
-    // Poll only while a fenced transport is in flight. No overlapping reads.
+    // Reuse the same owner and exact-context authorization at response
+    // boundaries and during transport. A remote request may already have
+    // received bytes: cancellation is NOT a remote erasure/drain receipt.
+    const fenced=Boolean(requireOwnerActive||reauthorizeContext);
+    const checkBoundary=async()=>{
+      if(requireOwnerActive)await checkOwner();
+      if(reauthorizeContext!==null){
+        try{if(await reauthorizeContext()!==true)fail("permission-denied");}
+        catch(error){
+          if(error instanceof PolicyError && error.code==="permission-denied")throw error;
+          fail("unavailable");
+        }
+      }
+    };
+    // Serialize boundary reads, so a final check never reuses an older
+    // in-flight polling result. The existing deadline bounds the caller.
+    let boundaryTail=Promise.resolve();
+    const freshBoundary=()=>{
+      const next=boundaryTail.then(()=>{
+        if(signal.aborted)fail("unavailable");
+        return checkBoundary();
+      });
+      boundaryTail=next.catch(()=>{});
+      return abortable(()=>next,signal);
+    };
     // Abort is local cancellation, not proof of upstream completion.
     const poll=async()=>{
       if(stopped||signal.aborted)return;
-      try{await abortable(checkOwner,signal);}
-      catch(error){if(!stopped){denial=error;controller.abort();}return;}
+      try{await freshBoundary();}
+      catch(error){if(!stopped&&!signal.aborted){denial=error;controller.abort();}return;}
       if(!stopped&&!signal.aborted){timer=setTimeout(poll,ownerPollMs);timer.unref?.();}
     };
-    if(requireOwnerActive){timer=setTimeout(poll,ownerPollMs);timer.unref?.();}
+    if(fenced){timer=setTimeout(poll,ownerPollMs);timer.unref?.();}
     let response;
     try {
       response = await abortable(()=>{
@@ -270,8 +294,8 @@ function createXaiProviderAdapter({
     }
 
     if(denial||signal.aborted){discardBody(response);if(denial)throw denial;fail("unavailable");}
-    if(requireOwnerActive){
-      try{await abortable(checkOwner,signal);}catch(error){try{await response?.body?.cancel?.();}catch{}throw error;}
+    if(fenced){
+      try{await freshBoundary();}catch(error){discardBody(response);throw denial||error;}
     }
     if (!response || !Number.isInteger(response.status) ||
         typeof response.ok !== "boolean" ||
@@ -331,7 +355,9 @@ function createXaiProviderAdapter({
     const charge = readProviderCharge(payload.usage);
     if(denial)throw denial;
     if(signal.aborted)fail("unavailable");
-    if(requireOwnerActive) await abortable(checkOwner,signal);
+    if(fenced){
+      try{await freshBoundary();}catch(error){throw denial||error;}
+    }
     if(denial)throw denial;
     if(signal.aborted)fail("unavailable");
     return Object.freeze({

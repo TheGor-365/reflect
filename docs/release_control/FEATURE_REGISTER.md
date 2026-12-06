@@ -10,7 +10,7 @@
 | F04 | Sessions/library/composer/modes | Existing composer/library, saved session/mode and writer admission; S5 | C1-S4 actual provider outcomes; C1-ACCOUNT |
 | F05 | Recommendations/goals | S2 linked goal/clarification/accept/progress/follow-up synthetic cycle; review and return admission | C1-RC deployed verification; C2 incremental intellectual outcomes only |
 | F06 | SessionSchema/JourneyMap/Archive | Existing archive/restore and source links; S5 saved-session/chronology evidence | C1-RC affected regression; C2 incremental gaps only |
-| F07 | Consent/context/AI budget | S3 consent and browser recovery accepted; signed/unsigned recovery fence accepted; late context reauth accepted b44d17f6; integrated listener lifecycle candidate | C1-S3 remaining integrated boundary; C1-S4 |
+| F07 | Consent/context/AI budget | S3 consent and browser recovery accepted; signed/unsigned recovery fence accepted; late context reauth accepted b44d17f6; integrated listener lifecycle accepted 8e0c8a5a; in-flight context revocation candidate | C1-S3 remaining integrated boundary; C1-S4 |
 | F08 | Owner export/recovery/delete | Local admission, correlated synthetic cleanup, native negative/retry, candidate offline SDK fence accepted | C1-ACCOUNT actual lifecycle and P0 |
 | F09 | Railway Grok API | R1/R2 shared-ledger synthetic SDK/HTTP accepted; historical live SHA 1c4c121e, not current deployment | C1-S4 and C1-RC |
 | F10 | Durable memory | S3 bounded direct erasure, topic/source discovery, v1 cache invalidation, writer Rules, demo queue accepted | C1-S3 residual release scope; C3 persistent retrieval and new derived layers |
