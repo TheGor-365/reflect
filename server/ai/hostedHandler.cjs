@@ -160,6 +160,7 @@ function createHostedHandler({
       }
       throw error;
     }
+    let observedCharge=null, budgetClosed=false;
     try {
       const settings = interactionEnabled
         ? settingsForCommittedTurn(await readOwnerSettings(db, input.uid, {projectId,accountFenceEnabled}), attempt)
@@ -172,6 +173,8 @@ function createHostedHandler({
           sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
         } : null, accountFenceEnabled ? input.uid : undefined,
         lifecycle ? ()=>lifecycle.markDispatched() : null);
+      // A validated upstream charge is independent of local persistence.
+      observedCharge=value.actualUsdTicks ?? null;
       lifecycle?.markCompleted();
       if (recovery) {
         // Atomic server-owned answer + receipt BEFORE HTTP 200.
@@ -183,8 +186,9 @@ function createHostedHandler({
         await budget.finish({
           uid: input.uid, requestId: input.requestId,
           status: "completed", nowMs: clock(),
-          actualUsdTicks: value.actualUsdTicks
+          actualUsdTicks: observedCharge
         });
+        budgetClosed=true;
       } catch {
         if (!recovery) throw new PolicyError("unavailable");
       }
@@ -208,12 +212,14 @@ function createHostedHandler({
         try { await recovery.finishFailed(attempt, { beforeProvider: false, error }); }
         catch { /* status endpoint reports stale/unknown without granting retries */ }
       }
-      try {
-        await budget.finish({
-          uid: input.uid, requestId: input.requestId,
-          status: "failed", nowMs: clock()
-        });
-      } catch { /* full reserve is retained; no retry budget is freed */ }
+      if(!budgetClosed){
+        try {
+          await budget.finish({
+            uid: input.uid, requestId: input.requestId,
+            status: "failed", nowMs: clock(), actualUsdTicks: observedCharge
+          });
+        } catch { /* full reserve is retained; no retry budget is freed */ }
+      }
       if (error instanceof PolicyError) throw error;
       fail("unavailable");
     }
