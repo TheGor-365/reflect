@@ -140,8 +140,22 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
   await fresh.getByRole("button",{name:"Открыть цели",exact:true}).click();
   await goal.waitFor({state:"visible"});
   const checkbox=goal.getByRole("checkbox",{name:step,exact:true});
-  await checkbox.check();
-  await goal.locator('[role="progressbar"][aria-valuenow="100"]').waitFor();
+  // Like the existing accepted independent-goal journey, do not require
+  // the controlled checkbox to change synchronously at the click boundary.
+  // One explicit click, then wait for the actual transaction acknowledgment.
+  assert.equal(await checkbox.isChecked(),false,"new goal starts incomplete");
+  await checkbox.click();
+  const savedProgress=goal.getByRole("status").filter({hasText:/^Сохранено$/});
+  const progressError=goal.getByRole("alert");
+  await savedProgress.or(progressError).waitFor({state:"visible",timeout:30000});
+  assert.equal(await progressError.isVisible(),false,"goal progress transaction failed");
+  await goal.locator('[role="progressbar"][aria-valuenow="100"]').waitFor({timeout:30000});
+  assert.equal(await checkbox.isChecked(),true);
+  const persistedProgress=await linkedGoals();
+  assert.equal(persistedProgress.length,1);
+  assert.equal(persistedProgress[0].name.split("/").at(-1),id);
+  assert.equal(persistedProgress[0].fields.subItems.arrayValue.values[0].mapValue.fields.completed.booleanValue,true);
+  console.log("S2_LINKED_PROGRESS_COMMIT_PASS");
   await page.reload();
   assert.equal(await uidInSidebar(page),uid);
   await nav("Цели");
