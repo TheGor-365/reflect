@@ -184,7 +184,7 @@ jobs:
             legacyRetentionWorker) expected=1 ;;
             legacyRevocationInventory) expected=1 ;;
             legacyScanCoordinator) expected=1 ;;
-            accountRuntimeCandidate) expected=2; suite_dir="railway" ;;
+            accountRuntimeCandidate) expected=3; suite_dir="railway" ;;
             accountRevocationRules) expected=3; rules="tests/staging/firestore.ad3.account.candidate.rules"; rules_mode="AD3_ACCOUNT_CANDIDATE" ;;
             *) echo "STOP: unsupported SDK suite"; exit 1 ;;
           esac
