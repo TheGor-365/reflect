@@ -171,6 +171,62 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
       return {status:"topic-source-erased",deleted:removed.length,retained:retained.length};
     });
   }
-  return Object.freeze({runPage,eraseDeletedSessionTopic});
+  // Discover direct event references from the owner ledger, never from a
+  // caller-supplied topic list. This is a bounded snapshot, not a global
+  // deletion receipt. Cache-only or nested references require other review.
+  async function discoverDeletedSessionTopics(input) {
+    requireDemo();
+    if (!exact(input,["ownerId","sessionId","scope","confirmed"]) ||
+        ![input.ownerId,input.sessionId].every(v=>typeof v==="string" && ID.test(v)) ||
+        input.scope !== "deleted-session-derived-memory" || input.confirmed !== true) {
+      throw Error("invalid-memory-source-discovery-scope");
+    }
+    const {ownerId,sessionId}=input;
+    const root=ROOT+"/"+ownerId;
+    return db.runTransaction(async tx=>{
+      requireDemo();
+      const [wholeOwner,marker,source]=await Promise.all([
+        tx.get(db.doc(root+"/memoryControl/erasure")),
+        tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sessionId)),
+        tx.get(db.doc(root+"/sessions/"+sessionId))
+      ]);
+      if (wholeOwner.exists !== false) throw Error("owner-memory-erasure-fenced");
+      if (marker.exists !== true || marker.data()?.provenanceRevoked !== true ||
+          source.exists !== false) throw Error("deleted-source-fence-required");
+      const prefix=root+"/memoryEvents";
+      const events=db.collection(prefix);
+      // Two independent indexes catch a mismatched session/source pointer
+      // instead of incorrectly treating malformed rows as absent.
+      const [bySession,bySource]=await Promise.all([
+        tx.get(events.where("sessionId","==",sessionId).limit(MAX_PAGE+1)),
+        tx.get(events.where("source.documentId","==",sessionId).limit(MAX_PAGE+1))
+      ]);
+      const collect=page=>{
+        if (!Array.isArray(page?.docs) || page.size !== page.docs.length ||
+            page.size > MAX_PAGE) throw Error("memory-source-discovery-limit");
+        const ids=new Map();
+        for (const snap of page.docs) {
+          const e=snap.data();
+          if (snap.exists !== true || typeof snap.id !== "string" || !ID.test(snap.id) ||
+              snap.ref.path !== prefix+"/"+snap.id || ids.has(snap.id) ||
+              e?.schemaVersion !== 1 || e.eventId !== snap.id || e.ownerId !== ownerId ||
+              e.sessionId !== sessionId || e.source?.collection !== "sessions" ||
+              e.source.documentId !== sessionId || typeof e.topicId !== "string" || !ID.test(e.topicId)) {
+            throw Error("invalid-memory-source-discovery-event");
+          }
+          ids.set(snap.id,e.topicId);
+        }
+        return ids;
+      };
+      const first=collect(bySession), second=collect(bySource);
+      if(first.size!==second.size || [...first].some(([id,topic])=>second.get(id)!==topic)) {
+        throw Error("memory-source-discovery-index-mismatch");
+      }
+      requireDemo();
+      return Object.freeze({status:first.size?"direct-event-topics-found":"no-direct-event-references",
+        eventCount:first.size,topicIds:Object.freeze([...new Set(first.values())].sort())});
+    });
+  }
+  return Object.freeze({runPage,eraseDeletedSessionTopic,discoverDeletedSessionTopics});
 }
 module.exports = { createMemoryErasureWorker, MAX_PAGE };

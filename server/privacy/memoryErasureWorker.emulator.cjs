@@ -183,3 +183,83 @@ test("C1 S3 real SDK source-specific shared-topic erasure preserves other eviden
     finally {await db.terminate();await deleteApp(app);}
   }
 });
+
+test("C1 S3 real SDK source discovery across topics without caller topic list", {timeout:90000}, async()=>{
+  const {createProvenanceRetention,JOB_ROOT,jobId}=require("./provenanceRetention.cjs");
+  const {FieldValue}=require("firebase-admin/firestore");
+  const {projectTopicMemory}=await import("../../src/features/Memory/topicMemoryProjection.js");
+  const app=initializeApp({projectId:"demo-reflect-r139"},"source-discovery-"+randomUUID());
+  const db=getFirestore(app),ownerId="discovery-"+randomUUID(),foreignId="discovery-"+randomUUID();
+  const root=uid=>"artifacts/reflect-8fdc8/users/"+uid,own=p=>db.doc(root(ownerId)+"/"+p);
+  const sid="deleted",scope={ownerId,sessionId:sid,scope:"deleted-session-derived-memory",confirmed:true};
+  const make=()=>createMemoryErasureWorker({db,locallyEnabled:true});
+  const retention=createProvenanceRetention({db,projectId:"reflect-ai-staging",deleteField:()=>FieldValue.delete()});
+  const source=own("sessions/"+sid),marker=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sid);
+  const job=db.doc(JOB_ROOT+"/"+jobId(ownerId,sid));
+  const ownerFence=own("memoryControl/erasure");
+  const all=[source,marker,job,ownerFence],seed=db.batch(),records=[];
+  function event(id,topicId,sequence,uid=ownerId,sessionId=sid){
+    const note="synthetic-"+id;
+    return {schemaVersion:1,eventId:id,ownerId:uid,topicId,sessionId,sequence,
+      kind:"owner.topic.return",origin:"owner",verification:"owner-observed",text:note,
+      source:{collection:"sessions",documentId:sessionId,recordId:"visit-"+id},
+      topicScope:"explicit",payload:{note}};
+  }
+  function add(ref,data){all.push(ref);seed.set(ref,data);}
+  for(const [topicId,ids] of [["topic-z",["z1","z2"]],["topic-a",["a1"]]]){
+    const events=ids.map((id,i)=>event(id,topicId,i+1));
+    events.forEach(e=>{records.push(e);add(own("memoryEvents/"+e.eventId),e);});
+    add(own("memoryTopics/"+topicId),{ownerId,topicId,scopeMode:"explicit",lastSequence:events.length,lastEventId:ids.at(-1)});
+    add(own("memoryProjections/"+topicId),{checkpointVersion:1,ownerId,topicId,asOfSequence:events.length,asOfEventId:ids.at(-1),clientComputed:true,providerUseAllowed:false,projection:projectTopicMemory({ownerId,topicId,events})});
+  }
+  const unrelated=own("memoryEvents/unrelated"),foreign=db.doc(root(foreignId)+"/memoryEvents/a1");
+  add(unrelated,event("unrelated","unrelated-topic",1,ownerId,"other-session"));
+  add(foreign,event("a1","foreign-topic",1,foreignId));
+  const malformed=own("memoryEvents/malformed");all.push(malformed);
+  const overflow=Array.from({length:51},(_,i)=>own("memoryEvents/overflow-"+i));all.push(...overflow);
+  try{
+    seed.set(source,{topicId:"topic-a",chatHistory:[]});await seed.commit();
+    await assert.rejects(make().discoverDeletedSessionTopics(scope),/deleted-source-fence-required/);
+    await assert.rejects(make().discoverDeletedSessionTopics({...scope,topicId:"topic-a"}),/invalid-memory-source-discovery-scope/);
+    await retention.revokeAndDeleteSession({sessionId:sid,confirmed:true},{uid:ownerId});
+    const expected={status:"direct-event-topics-found",eventCount:3,topicIds:["topic-a","topic-z"]};
+    const before=await db.getAll(...records.map(e=>own("memoryEvents/"+e.eventId)));
+    assert.deepEqual(await make().discoverDeletedSessionTopics(scope),expected);
+    assert.deepEqual(await make().discoverDeletedSessionTopics(scope),expected);
+    const after=await db.getAll(...records.map(e=>own("memoryEvents/"+e.eventId)));
+    assert.deepEqual(after.map(s=>s.updateTime.toMillis()),before.map(s=>s.updateTime.toMillis()));
+    // Mismatch in either direction is a blocker, not a partial success.
+    for(const broken of [
+      {...event("malformed","bad",1),sessionId:"other-session"},
+      {...event("malformed","bad",1),source:{collection:"sessions",documentId:"other-session",recordId:"v"}}
+    ]){
+      await malformed.set(broken);
+      await assert.rejects(make().discoverDeletedSessionTopics(scope),/invalid-memory-source-discovery-event/);
+    }
+    await malformed.delete();
+    const bulk=db.batch();overflow.forEach((ref,i)=>bulk.set(ref,event("overflow-"+i,"too-large",i+1)));await bulk.commit();
+    await assert.rejects(make().discoverDeletedSessionTopics(scope),/memory-source-discovery-limit/);
+    const clear=db.batch();overflow.forEach(ref=>clear.delete(ref));await clear.commit();
+    await ownerFence.set({schemaVersion:1,ownerId,state:"erasure-fenced",createdAtMs:1790000000000});
+    await assert.rejects(make().discoverDeletedSessionTopics(scope),/owner-memory-erasure-fenced/);
+    await ownerFence.delete(); // synthetic fixture reset only
+    const preserved=(await db.getAll(unrelated,foreign)).map(s=>({data:s.data(),updated:s.updateTime.toMillis()}));
+    // Process each discovered topic with the accepted atomic erasure path.
+    for(const topicId of (await make().discoverDeletedSessionTopics(scope)).topicIds){
+      const result=await make().eraseDeletedSessionTopic({...scope,topicId});
+      assert.equal(result.status,"topic-source-erased");assert.equal(result.retained,0);
+      assert.equal((await own("memoryTopics/"+topicId).get()).exists,false);
+      assert.equal((await own("memoryProjections/"+topicId).get()).exists,false);
+    }
+    const empty={status:"no-direct-event-references",eventCount:0,topicIds:[]};
+    assert.deepEqual(await make().discoverDeletedSessionTopics(scope),empty);
+    assert.deepEqual(await make().discoverDeletedSessionTopics(scope),empty);
+    assert.ok((await db.getAll(...records.map(e=>own("memoryEvents/"+e.eventId)))).every(s=>!s.exists));
+    assert.deepEqual((await db.getAll(unrelated,foreign)).map(s=>({data:s.data(),updated:s.updateTime.toMillis()})),preserved);
+    assert.equal((await marker.get()).data().provenanceRevoked,true);
+    console.log("C1_S3_SOURCE_TOPIC_DISCOVERY_PASS");
+  }finally{
+    try{const cleanup=db.batch();for(const ref of all)cleanup.delete(ref);await cleanup.commit();}
+    finally{await db.terminate();await deleteApp(app);}
+  }
+});
