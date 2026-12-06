@@ -299,8 +299,129 @@ async function main() {
   }, principal), { revoked: true });
   assert.equal((await db.doc(ownSession).get()).exists, false);
   console.log("C1_S3_DELETED_SOURCE_GRANT_FENCE_PASS");
+  await integratedMemoryReply();
   console.log("PASS: synthetic Auth, Firestore replay transactions, owner Rules, Admin grant/revoke, browser denial");
 }
+
+/** Actual HTTP listeners + real emulator Auth and Admin transactions.
+ * App Check and entitlement are explicitly synthetic fixture boundaries.
+ * The runtime candidate's hard-disabled provider wiring is NOT modified.
+ */
+async function integratedMemoryReply(){
+ const {Readable}=require("node:stream");
+ const {randomUUID}=require("node:crypto");
+ const {createConsentHttpListener}=require("../../server/privacy/contextConsentHttp.cjs");
+ const {createSessionMemoryPreviewHttpListener}=require("../../server/ai/sessionMemoryPreviewHttp.cjs");
+ const {createSessionMemoryAdapter}=require("../../server/ai/sessionMemory.cjs");
+ const {createMemoryReplyHandler,APP_ID}=require("../../server/ai/memoryReply.cjs");
+ const {createRequestListener}=require("../../server/railway/index.cjs");
+ const {CONSENT_VERSION:MESSAGE_CONSENT}=require("../../server/ai/policy.cjs");
+ const {VERSION}=require("../../server/ai/interactionContract.cjs");
+ const {LIMITS_TICKS}=require("../../server/ai/hostedBudget.cjs");
+ const auth=getAuth(app),origin="https://reflect-ai-staging.web.app",root="_reflectAiPrivate/reflect-8fdc8/";
+ const facade={projectId:PROJECT_ID,doc:p=>db.doc(p),collection:p=>db.collection(p),runTransaction:(...args)=>db.runTransaction(...args)};
+ const common={db:facade,projectId:PROJECT_ID,clock:()=>nowMs,accountFenceEnabled:true};
+ const store=createContextConsentStore(common),quota=createPreviewQuota(common);
+ const memory=createSessionMemoryAdapter({...common,consentStore:store});
+ const replay=createAppCheckReplayGuard({db,projectId:PROJECT_ID,clock:()=>nowMs});
+ const owner=await createIdentity(),foreign=await createIdentity(),revokedOwner=await createIdentity();
+ const verifyAuth=token=>auth.verifyIdToken(token,true);
+ const verifyAppCheck=async token=>{
+  const claims={alreadyConsumed:false,token:{exp:Math.floor(nowMs/1000)+300}};
+  return {appId:APP_ID,alreadyConsumed:!await replay.consume(token,claims)};
+ };
+ // Test-only ACL for the three anonymous emulator identities. Do not
+ // represent this as actual production entitlement or signed App Check.
+ const authorizeAccount=async p=>[owner.uid,foreign.uid,revokedOwner.uid].includes(p.uid);
+ const trust={verifyAuth,verifyAppCheck,authorizeAccount};
+ const consentRoute=createConsentHttpListener({...trust,execute:(body,p)=>store.execute(body,p),list:p=>store.list(p)});
+ const previewRoute=createSessionMemoryPreviewHttpListener({...trust,rateLimit:uid=>quota.consume(uid),preview:args=>memory.preview(args)});
+ async function post(listener,path,body,identity,token="fixture-"+randomUUID()){
+  const payload=Buffer.from(JSON.stringify(body)),req=Readable.from([payload]);
+  Object.assign(req,{url:path,method:"POST",headers:{origin,"content-type":"application/json","content-length":String(payload.length),authorization:"Bearer "+identity.token,"x-firebase-appcheck":token}});
+  const res={writeHead(status){this.status=status;},end(raw){this.body=JSON.parse(raw);}};
+  await listener(req,res);return res;
+ }
+ const consentPath="/v1/privacy/context-consent",previewPath="/v1/ai/session-memory-preview",replyPath="/v1/ai/session-memory-reply";
+ const flag=db.doc(root+"runtimeFlags/ai");
+ assert.equal((await flag.get()).exists,false);
+ await flag.set({enabled:true});
+ let calls=0,keys=0;
+ const prior="SYNTHETIC_APPROVED_HISTORY",foreignText="SYNTHETIC_FOREIGN_HISTORY";
+ const message="Сегодня был тяжёлый день. Я просто хочу записать, что меня расстроило, не нужно давать решение";
+ const responseText="Вы можете рассказать, что именно расстроило.";
+ const sourceId="integrated-memory";
+ const makeSession=identity=>db.doc("artifacts/reflect-8fdc8/users/"+identity.uid+"/sessions/"+sourceId);
+ await makeSession(foreign).set({ownerUid:foreign.uid,chatHistory:[{id:"prior",role:"user",content:foreignText}]});
+ for(const [identity,mode] of [[owner,"allowed"],[revokedOwner,"revoked"]]){
+  const requestId=randomUUID(),grantId="grant-"+randomUUID(),sourceTurnId="user-"+requestId;
+  const session=makeSession(identity),initial={ownerUid:identity.uid,chatHistory:[{id:"prior",role:"user",content:prior}]};
+  await session.set(initial);
+  const command={action:"grant",grantId,sourceId,scope:SCOPE,consentVersion:CONSENT_VERSION};
+  assert.equal((await post(consentRoute,consentPath,command,identity)).status,200);
+  const previewInput={grantId,sourceId,scope:SCOPE,requestId,message};
+  const preview=await post(previewRoute,previewPath,previewInput,identity);
+  assert.equal(preview.status,200);assert.equal(preview.body.providerDispatchAllowed,false);
+  assert.equal(preview.body.turns[0].content,prior);assert.ok(/^[a-f0-9]{64}$/.test(preview.body.approvalDigest));
+  assert.equal((await post(previewRoute,previewPath,previewInput,foreign)).status,403);
+  const committed={...initial,chatHistory:[...initial.chatHistory,{id:sourceTurnId,role:"user",content:message}]};
+  await session.set(committed);
+  let revokeStatus=null;
+  const handler=createMemoryReplyHandler({...common,appId:APP_ID,consentStore:store,
+   readSecret:async()=>{
+    keys++;
+    if(mode==="revoked"){
+     const result=await post(consentRoute,consentPath,{action:"revoke",grantId},identity);
+     revokeStatus=result.status;
+     assert.equal(result.body.status,"revoked");
+    }
+    return "xai-"+"X".repeat(40);
+   },
+   transport:async(url,options)=>{
+    calls++;
+    assert.equal(mode,"allowed");assert.equal(url,"https://api.x.ai/v1/responses");
+    const body=JSON.parse(options.body);
+    assert.equal(body.store,false);assert.equal(body.input.at(-1).content,message);
+    assert.ok(JSON.stringify(body.input).includes(prior));
+    assert.ok(!JSON.stringify(body.input).includes(foreignText));
+    const answer={version:VERSION,answer:responseText,intent:"vent",stage:"synthesize",clarifyingQuestion:"",
+     insights:[],recommendationCandidates:[],goalCandidates:[],sourceRefs:["current-message"],unknowns:[],safetyFlags:[]};
+    return new Response(JSON.stringify({model:"grok-4.3",status:"completed",output:[{type:"message",role:"assistant",content:[{type:"output_text",text:JSON.stringify(answer)}]}],
+     usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:195000}}),{status:200,headers:{"content-type":"application/json"}});
+   }});
+  const listener=createRequestListener({...trust,ready:()=>true,allowProvider:()=>true,checkRuntime:async()=>true,
+   checkProvider:async()=>{throw Error("no diagnostics");},handleReply:async()=>{throw Error("no fallback");},contextReplyEnabled:true,handleContextReply:handler});
+  const reply={requestId,message,sessionId:sourceId,sourceTurnId,grantId,approvedDigest:preview.body.approvalDigest,externalHistoryApproved:true,
+   consent:{granted:true,scope:"one-message",version:MESSAGE_CONSENT}};
+  const out=await post(listener,replyPath,reply,identity);
+  const receipt=db.doc(root+"attemptOwners/"+identity.uid+"/sessions/"+sourceId+"/turns/"+sourceTurnId);
+  const ledger=db.doc(root+"requestLedger/"+createHash("sha256").update("request\0"+identity.uid+"\0"+requestId).digest("hex"));
+  const entry=(await ledger.get()).data(),record=(await receipt.get()).data();
+  assert.equal(entry.reservedUsdTicks,LIMITS_TICKS.maxPerRequestTicks);
+  assert.equal((await db.doc(root+"providerAdmissions/"+identity.uid).get()).data().active.length,0);
+  if(mode==="allowed"){
+   assert.equal(out.status,200);assert.equal(out.body.text,responseText);assert.equal(out.body.persistedByServer,true);
+   assert.equal(record.status,"persisted_reply");assert.equal(entry.actualUsdTicks,195000);assert.equal(entry.status,"completed");
+   assert.equal((await session.get()).data().chatHistory.length,3);
+   assert.equal((await post(listener,replyPath,reply,identity)).status,403);
+   assert.equal((await post(consentRoute,consentPath,{action:"revoke",grantId},identity)).status,200);
+  }else{
+   assert.equal(revokeStatus,200);assert.equal(out.status,403);assert.deepEqual(out.body,{error:"permission-denied"});
+   assert.deepEqual((await session.get()).data(),committed);
+   assert.equal(entry.status,"failed");assert.equal(entry.actualUsdTicks,null);
+   // Receipt stays conservative: adapter entered, actual transport not called.
+   assert.equal(record.billedPossible,true);assert.equal(record.status,"failed_after_provider");
+  }
+  assert.equal((await post(previewRoute,previewPath,previewInput,identity)).status,403);
+  assert.equal((await post(listener,replyPath,reply,identity)).status,403);
+  assert.equal((await post(consentRoute,consentPath,{action:"list"},identity)).body.grants.length,0);
+ }
+ assert.equal(keys,2);assert.equal(calls,1);
+ assert.equal((await makeSession(foreign).get()).data().chatHistory[0].content,foreignText);
+ console.log("C1_S3_SIGNED_LISTENER_MEMORY_LIFECYCLE_PASS");
+ // All fixtures belong exclusively to the disposable emulator process.
+}
+
 main().catch(error => {
   console.error("Context consent emulator QA failed:", error.message);
   process.exitCode = 1;
