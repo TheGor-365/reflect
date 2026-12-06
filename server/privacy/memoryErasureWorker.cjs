@@ -11,6 +11,8 @@ const COLLECTIONS = Object.freeze(["memoryProjections","memoryEvents","memoryTop
 const MAX_PAGE = 50;
 // Match the existing full replay audit ceiling. Never perform partial compaction.
 const MAX_TOPIC_EVENTS = 250;
+// At most 20 existing adapter calls (10s each), below the 5min job lease.
+const MAX_DESCENDANT_INSPECTION_REQUESTS = 20;
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const plain = v => v !== null && typeof v === "object" &&
   Object.getPrototypeOf(v) === Object.prototype;
@@ -323,10 +325,69 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
     });
   }
 
+  // Observe unknown descendants in the three known derived-memory roots,
+  // including subcollections below missing documents. This is deliberately
+  // NOT a source-wide absence proof or recursive deletion authorization.
+  async function inspectDeletedSessionMemoryDescendants(input) {
+    requireDemo();
+    if(!exact(input,["ownerId","sessionId","scope","confirmed"])||
+       ![input.ownerId,input.sessionId].every(v=>typeof v==="string"&&ID.test(v))||
+       input.scope!=="deleted-session-derived-memory"||input.confirmed!==true)
+      throw Error("invalid-memory-descendant-inspection-scope");
+    const {ownerId,sessionId}=input,root=ROOT+"/"+ownerId;
+    const checkFence=()=>db.runTransaction(async tx=>{
+      requireDemo();
+      const checkLease=requireLease===null?()=>{}:await requireLease(tx,ownerId,sessionId);
+      const [wholeOwner,marker,source]=await Promise.all([
+        tx.get(db.doc(root+"/memoryControl/erasure")),
+        tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sessionId)),
+        tx.get(db.doc(root+"/sessions/"+sessionId))
+      ]);
+      if(wholeOwner.exists!==false)throw Error("owner-memory-erasure-fenced");
+      if(marker.exists!==true||marker.data()?.provenanceRevoked!==true||source.exists!==false)
+        throw Error("deleted-source-fence-required");
+      checkLease();
+    });
+    await checkFence();
+    const adapter=require("./ownerTreePageAdapter.cjs").createOwnerTreePageAdapter({locallyEnabled:true,env});
+    let requests=0;
+    let observation="no-descendants-observed";
+    scan:for(const collection of COLLECTIONS){
+      let pageToken=null;
+      const seenIds=new Set(),seenTokens=new Set();
+      do{
+        if(requests>=MAX_DESCENDANT_INSPECTION_REQUESTS){observation="inspection-limit";break scan;}
+        requests++;
+        const page=await adapter.readDocuments({uid:ownerId,root:"owner",relativePath:[collection],pageToken});
+        for(const id of page.documentIds){
+          if(seenIds.has(id))throw Error("invalid-memory-descendant-inspection-page");
+          seenIds.add(id);
+          if(requests>=MAX_DESCENDANT_INSPECTION_REQUESTS){observation="inspection-limit";break scan;}
+          requests++;
+          const children=await adapter.readCollections({uid:ownerId,root:"owner",relativePath:[collection,id]});
+          // The existing disposition policy has no approved nested memory
+          // schema. Even a collection continuation is sufficient to block.
+          if(children.collectionIds.length||children.nextPageToken!==null){
+            observation="unknown-descendants-observed";break scan;
+          }
+        }
+        pageToken=page.nextPageToken;
+        if(pageToken!==null){
+          if(seenTokens.has(pageToken))throw Error("invalid-memory-descendant-inspection-page");
+          seenTokens.add(pageToken);
+        }
+      }while(pageToken!==null);
+    }
+    // Separate metadata reads are not a transactional tree snapshot.
+    // Recheck the trusted scope and lease before returning the observation.
+    await checkFence();
+    return Object.freeze({status:observation,requests});
+  }
+
   // Keep the accepted strict 50-row API intact. The explicit expanded
   // operation is still bounded by the full-audit ceiling, not a global receipt.
   const discoverDeletedSessionTopics = input => discoverDeletedSessionTopicsBounded(input,MAX_PAGE);
   const discoverDeletedSessionTopicsPaged = input => discoverDeletedSessionTopicsBounded(input,MAX_TOPIC_EVENTS);
-  return Object.freeze({runPage,eraseDeletedSessionTopic,discoverDeletedSessionTopics,discoverDeletedSessionTopicsPaged,invalidateDeletedSessionCaches});
+  return Object.freeze({runPage,eraseDeletedSessionTopic,discoverDeletedSessionTopics,discoverDeletedSessionTopicsPaged,invalidateDeletedSessionCaches,inspectDeletedSessionMemoryDescendants});
 }
 module.exports = { createMemoryErasureWorker, MAX_PAGE, MAX_TOPIC_EVENTS };

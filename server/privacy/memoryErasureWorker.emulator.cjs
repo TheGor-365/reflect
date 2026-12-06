@@ -431,7 +431,9 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
  const blockedSource=own("sessions/"+blockedSid),blockedJob=jobFor(blockedSid),blockedGuard=guardFor(blockedSid);
  const turn=guard.collection("turns").doc("t1"),acceptance=guard.collection("acceptances").doc("a1");
  const diary=own("diaryNotes/d1"),goal=own("goals/g1"),unknown=own("memoryEvents/e1/nested/x1");
- const fixtures=[source,job,guard,blockedSource,blockedJob,blockedGuard,turn,acceptance,diary,goal,unknown];
+ const cleanSid="clean",cleanSource=own("sessions/"+cleanSid),cleanJob=jobFor(cleanSid),cleanGuard=guardFor(cleanSid);
+ const foreignNested=db.doc("artifacts/reflect-8fdc8/users/foreign-"+uid+"/memoryEvents/absent/nested/x1");
+ const fixtures=[source,job,guard,blockedSource,blockedJob,blockedGuard,turn,acceptance,diary,goal,unknown,cleanSource,cleanJob,cleanGuard,foreignNested];
  const seed=db.batch();
  const event=(eventId,topicId,sessionId,sequence=1)=>({schemaVersion:1,eventId,ownerId:uid,topicId,sessionId,sequence,
   kind:"owner.topic.return",origin:"owner",verification:"owner-observed",text:"synthetic-"+eventId,
@@ -451,7 +453,7 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
  // existing queue cursor, not a client-chosen cleanup target.
  const before=id=>(BigInt("0x"+jobId(uid,id))-1n).toString(16).padStart(64,"0");
  try{
-   seed.set(source,{chatHistory:[]});seed.set(blockedSource,{chatHistory:[]});
+   seed.set(source,{chatHistory:[]});seed.set(blockedSource,{chatHistory:[]});seed.set(cleanSource,{chatHistory:[]});seed.set(foreignNested,{synthetic:true});
    seed.set(turn,{billedPossible:true,provenance:{synthetic:true}});seed.set(acceptance,{synthetic:true});
    for(const ref of [diary,goal,unknown])seed.set(ref,{synthetic:true});
    await seed.commit();
@@ -478,12 +480,31 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
    await make().runBatch({after:before(sid)});
    const final=(await job.get()).data();
    assert.equal(final.status,"attention");
-   assert.deepEqual(final.memoryCleanup,{scope:"known-direct-v1",status:"known-direct-pass-observed",reason:"residual-scope-unverified"});
+   assert.deepEqual(final.memoryCleanup,{scope:"known-direct-v1",status:"known-direct-pass-observed",reason:"unknown-descendants-blocked"});
    assert.equal(final.attempt,null);
    assert.equal((await residual.get()).exists,false);
    for(const ref of [diary,goal,unknown])assert.deepEqual((await ref.get()).data(),{synthetic:true});
    await retention.revokeAndDeleteSession({sessionId:sid,confirmed:true},{uid});
    assert.deepEqual((await job.get()).data(),final);
+   // Missing parent still exposes an unknown subtree; remove only the
+   // synthetic fixture to exercise the independent negative observation.
+   assert.equal((await own("memoryEvents/e1").get()).exists,false);
+   assert.equal((await foreignNested.get()).exists,true);
+   await unknown.delete();
+   await retention.revokeAndDeleteSession({sessionId:cleanSid,confirmed:true},{uid});
+   await make().runBatch({after:before(cleanSid)});
+   assert.equal((await cleanJob.get()).data().status,"attention");
+   assert.deepEqual((await cleanJob.get()).data().memoryCleanup,{scope:"known-direct-v1",status:"known-direct-pass-observed",reason:"residual-scope-unverified"});
+   assert.deepEqual((await foreignNested.get()).data(),{synthetic:true});
+   // Read-only bounded observation must not imply exhaustion at its cap.
+   const parents=Array.from({length:20},(_,i)=>own("memoryTopics/diagnostic-"+i));
+   fixtures.push(...parents);
+   const sample=db.batch();parents.forEach(ref=>sample.set(ref,{synthetic:true}));await sample.commit();
+   const inspector=createMemoryErasureWorker({db,locallyEnabled:true});
+   const observed=await inspector.inspectDeletedSessionMemoryDescendants({ownerId:uid,sessionId:cleanSid,scope:"deleted-session-derived-memory",confirmed:true});
+   assert.deepEqual(observed,{status:"inspection-limit",requests:20});
+   assert.ok((await db.getAll(...parents)).every(s=>s.exists));
+   console.log("C1_S3_MEMORY_DESCENDANT_ATTENTION_PASS");
    // Overflow is durable attention, never a truncated success.
    const bulk=db.batch();overflow.forEach((ref,i)=>bulk.set(ref,event(ref.id,"oversized",blockedSid,i+1)));await bulk.commit();
    await retention.revokeAndDeleteSession({sessionId:blockedSid,confirmed:true},{uid});

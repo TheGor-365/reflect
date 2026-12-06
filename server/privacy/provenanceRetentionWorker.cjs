@@ -105,9 +105,12 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
                 memoryObservation="topic-processed";
               }else{
                 await memory.invalidateDeletedSessionCaches(scope);
-                // Separate snapshots cannot attest all derived or nested data.
+                const inspection=await memory.inspectDeletedSessionMemoryDescendants(scope);
+                // Never claim complete from separate metadata snapshots.
+                // An unknown subtree may belong to a different source.
                 memoryObservation="known-direct-pass-observed";
-                memoryAttention="residual-scope-unverified";
+                memoryAttention=inspection.status==="unknown-descendants-observed"?"unknown-descendants-blocked":
+                  inspection.status==="inspection-limit"?"descendant-inspection-limit":"residual-scope-unverified";
               }
               finished=false;
             }catch(e){
