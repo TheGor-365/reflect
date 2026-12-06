@@ -70,12 +70,35 @@ test("account fence blocks revoked owner and composes active session and memory 
        await assert.rejects(fs.setDoc(fs.doc(person.store,child),{}),denied);
      }
    }
-   // A new source cleanup marker denies only Alice's derived collections.
-   // Bob still reads all his own derived rows until his independent erasure.
+   // Connect the accepted hosted deletion transaction to these actual
+   // AD3 candidate Rules, using an isolated emulator-only staging facade.
+   // Keep the original session fixture for the independent account fence.
+   const {createProvenanceRetention,DELETION_FLAG,JOB_ROOT,jobId}=require("./provenanceRetention.cjs");
+   const {FieldValue}=require("firebase-admin/firestore");
+   const sourceId="hosted-delete",source=track(root(alice.uid)+"/sessions/"+sourceId);
+   const tombstone=track("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+alice.uid+"/sessions/"+sourceId);
+   const job=track(JOB_ROOT+"/"+jobId(alice.uid,sourceId)),flag=track(DELETION_FLAG);
+   assert.equal((await db.doc(flag).get()).exists,false);
+   await db.doc(flag).set({enabled:true});
+   await fs.setDoc(fs.doc(alice.store,source),{synthetic:true});
+   const facade={projectId:"reflect-ai-staging",doc:p=>db.doc(p),collection:p=>db.collection(p),
+     runTransaction:(...args)=>db.runTransaction(...args)};
+   const retention=createProvenanceRetention({db:facade,projectId:"reflect-ai-staging",
+     deleteField:()=>FieldValue.delete(),requireDeletionFlag:true,accountFenceEnabled:true,isolateDerivedMemory:true});
+   assert.deepEqual(await retention.revokeAndDeleteSession({sessionId:sourceId,confirmed:true},{uid:alice.uid}),{revoked:true});
+   assert.equal((await db.doc(source).get()).exists,false);
+   assert.equal((await db.doc(tombstone).get()).data().provenanceRevoked,true);
+   const pending={schemaVersion:1,uid:alice.uid,sessionId:sourceId,status:"pending",memoryCleanupRequired:true};
+   assert.deepEqual((await db.doc(job).get()).data(),pending);
+   const expectedFence={schemaVersion:1,ownerId:alice.uid,state:"source-cleanup-unverified"};
+   assert.deepEqual((await db.doc(root(alice.uid)+controls[1]).get()).data(),expectedFence);
+   await assert.rejects(fs.setDoc(fs.doc(alice.store,source),{synthetic:true}),denied);
+   // The server-created sourceCleanup marker denies only Alice's derived
+   // collections. Bob retains his rows until independent erasure.
    for(const [person,control] of [[alice,controls[1]],[bob,controls[0]]]){
      const p=root(person.uid)+control;
      const ref=fs.doc(person.store,p);
-     await db.doc(p).set({synthetic:true});
+     if(person===bob)await db.doc(p).set({synthetic:true});
      assert.equal((await fs.getDocFromServer(ref)).exists(),true);
      await assert.rejects(fs.updateDoc(ref,{state:"clear"}),denied);
      await assert.rejects(fs.deleteDoc(ref),denied);
@@ -90,6 +113,17 @@ test("account fence blocks revoked owner and composes active session and memory 
    // Ensure sourceCleanup alone does not block primary data, and account
    // revocation below also denies both otherwise-readable public markers.
    await fs.updateDoc(fs.doc(alice.store,root(alice.uid)+"/goals/g1"),{synthetic:true});
+   assert.equal((await fs.getDocFromServer(fs.doc(alice.store,root(alice.uid)+"/goals/g1"))).exists(),true);
+   assert.deepEqual((await db.doc(job).get()).data(),pending);
+   assert.deepEqual((await db.doc(root(alice.uid)+controls[1]).get()).data(),expectedFence);
+   console.log("C1_S3_HOSTED_DELETION_AD3_RULES_PASS");
+   // Preserve the earlier malformed-marker regression independently:
+   // only this synthetic Admin fixture overwrites it; never clear a fence.
+   await db.doc(root(alice.uid)+controls[1]).set({synthetic:true});
+   for(const suffix of derived){
+     await assert.rejects(fs.getDocFromServer(fs.doc(alice.store,root(alice.uid)+suffix)),denied);
+     await assert.rejects(fs.getDocsFromServer(fs.collection(alice.store,root(alice.uid)+suffix.slice(0,suffix.lastIndexOf("/")))),denied);
+   }
    await db.doc(root(alice.uid)+controls[0]).set({synthetic:true});
    const nested=track(root(alice.uid)+"/sessions/s1/nested/n1");
    await db.doc(nested).set({synthetic:true});
