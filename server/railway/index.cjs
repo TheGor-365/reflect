@@ -262,6 +262,17 @@ function createPrivacyDeletionRoute({ db, auth, appCheck, deleteField,
   });
 }
 
+// Single construction path for ordinary R7/R8 runtime and isolated SDK QA.
+ // Both handlers reserve against the same db/project ledger; legacy never
+ // claims a recovery receipt or enables structured evidence v2.
+function createRailwayReplyHandlers({attemptRecoveryEnabled=false,evidenceV2Enabled=false,...options}){
+  if(evidenceV2Enabled&&!attemptRecoveryEnabled)throw Error("Evidence v2 requires recovery");
+  return {
+    handleReply:createHostedHandler({...options,attemptRecoveryEnabled:false,evidenceV2Enabled:false}),
+    handleRecoveryReply:attemptRecoveryEnabled?createHostedHandler({...options,attemptRecoveryEnabled:true,evidenceV2Enabled}):null
+  };
+}
+
 function createRuntime() {
   if (process.env.REFLECT_ACCOUNT_FENCE_ENABLED === "yes") {
     throw Error("AD3 account fence activation blocked pending coordinated review");
@@ -359,14 +370,10 @@ function createRuntime() {
       readSecret: () => providerKey, transport: fetch,
       interactionEnabled: process.env.REFLECT_AI_INTERACTION_V1_ENABLED === "yes"
     };
-    // R7 legacy and R8 server-owned recovery share the same Firestore
-    // budget ledger. Only the explicit recovery route owns receipts/v2.
-    const handler = createHostedHandler({
-      ...handlerOptions, attemptRecoveryEnabled: false, evidenceV2Enabled: false
+    const handlers = createRailwayReplyHandlers({
+      ...handlerOptions, attemptRecoveryEnabled, evidenceV2Enabled
     });
-    handleRecoveryReply = attemptRecoveryEnabled ? createHostedHandler({
-      ...handlerOptions, attemptRecoveryEnabled: true, evidenceV2Enabled
-    }) : null;
+    handleRecoveryReply = handlers.handleRecoveryReply;
     authorizeAccount = createStagingEntitlementVerifier({
       db, projectId: STAGE_PROJECT, getUser: uid => getAuth(app).getUser(uid)
     });
@@ -390,7 +397,7 @@ function createRuntime() {
       // Preserve the SDK response shape; every route checks this marker.
       return firstUse ? result : { ...result, alreadyConsumed: true };
     };
-    handleReply = handler;
+    handleReply = handlers.handleReply;
     if (attemptRecoveryEnabled) {
       const { createAiTurnRecovery, validateStatusBody } =
         require("../ai/aiTurnRecovery.cjs");
@@ -504,4 +511,4 @@ if (require.main === module) {
     process.stdout.write("Reflect Stage04H staging API listening; no request bodies logged.\n");
   });
 }
-module.exports = { createRequestListener, createRuntime, createRuntimeDispatcher, createPrivacyDeletionRoute, STAGE_ORIGIN };
+module.exports = { createRequestListener, createRuntime, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN };
