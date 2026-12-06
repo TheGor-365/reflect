@@ -355,16 +355,33 @@ test("C1 S3 deletion candidate excludes memory writers and protects erasure mark
    const retention=createProvenanceRetention({db,projectId:"reflect-ai-staging",deleteField:()=>FieldValue.delete(),demoMemoryCleanup:true});
    await assert.rejects(retention.revokeAndDeleteSession({sessionId:"missing",confirmed:true},{uid:owner.uid}),/session-not-found/);
    assert.equal((await db.doc(pending).get()).exists,false);
-   // The disconnected SDK can retain old data and cached marker absence.
-   // Server-only reads must fail rather than returning that cached state.
-   await fs.disableNetwork(owner.store);
+   // Pin the existing event via a live SDK target. With the default eager
+   // memory GC, earlier one-shot reads/rejected writes need not retain it.
+   // Require a fresh server snapshot AND cached positive data before going
+   // offline, so the stale-cache challenge cannot pass vacuously.
+   const staleRef=ref(root+"/memoryEvents/existing");
+   let stopPinned=()=>{};
    try{
-     await retention.revokeAndDeleteSession({sessionId:"deleted-source",confirmed:true},{uid:owner.uid});
-     const cached=await fs.getDocFromCache(ref(root+"/memoryEvents/existing"));
-     assert.equal(cached.exists(),true);assert.equal(cached.metadata.fromCache,true);
-     await assert.rejects(fs.getDocFromServer(ref(pending)),e=>e.code==="unavailable");
-     await assert.rejects(fs.getDocFromServer(ref(root+"/memoryEvents/existing")),e=>e.code==="unavailable");
-   }finally{await fs.enableNetwork(owner.store);}
+     await new Promise((resolve,reject)=>{
+       stopPinned=fs.onSnapshot(staleRef,{includeMetadataChanges:true},snap=>{
+         if(snap.metadata.fromCache||snap.metadata.hasPendingWrites)return;
+         if(!snap.exists()){reject(Error("offline-fixture-missing-server-event"));return;}
+         resolve();
+       },reject);
+     });
+     const beforeOffline=await fs.getDocFromCache(staleRef);
+     assert.equal(beforeOffline.exists(),true);
+     assert.deepEqual(beforeOffline.data(),fixture);
+     await fs.disableNetwork(owner.store);
+     try{
+       await retention.revokeAndDeleteSession({sessionId:"deleted-source",confirmed:true},{uid:owner.uid});
+       const cached=await fs.getDocFromCache(staleRef);
+       assert.equal(cached.exists(),true);assert.equal(cached.metadata.fromCache,true);
+       assert.deepEqual(cached.data(),fixture);
+       await assert.rejects(fs.getDocFromServer(ref(pending)),e=>e.code==="unavailable");
+       await assert.rejects(fs.getDocFromServer(staleRef),e=>e.code==="unavailable");
+     }finally{await fs.enableNetwork(owner.store);}
+   }finally{stopPinned();}
    assert.equal((await db.doc(deleted).get()).exists,false);
    assert.equal((await db.doc(marker).get()).exists,false);
    assert.deepEqual((await fs.getDocFromServer(ref(pending))).data(),{schemaVersion:1,ownerId:owner.uid,state:"source-cleanup-unverified"});
