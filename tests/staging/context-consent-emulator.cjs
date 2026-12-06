@@ -138,6 +138,17 @@ async function main() {
     action: "grant", grantId, scope: SCOPE, sourceId: sessionId,
     consentVersion: CONSENT_VERSION
   };
+  const previewer = createSessionContextPreview({
+    db, consentStore: store, projectId: PROJECT_ID
+  });
+  // Default-off, even though the exact source already exists.
+  const target = { uid: verifiedA.uid, grantId, scope: SCOPE, sourceId: sessionId };
+  assert.deepEqual((await store.list(principal)).grants, []);
+  assert.equal(await store.check(target), false);
+  await assert.rejects(() => previewer.preview({
+    principal, grantId, sourceId: sessionId, scope: SCOPE
+  }), { code: "permission-denied" });
+
   const created = await store.execute(command, principal);
   assert.equal(created.status, "active");
   assert.equal(created.expiresAtMs, nowMs + TTL_MS);
@@ -154,9 +165,6 @@ async function main() {
 
   // Privileged, provider-disconnected preview: the actual Admin source read
   // is allowed only with the exact active owner grant. No HTTP endpoint.
-  const previewer = createSessionContextPreview({
-    db, consentStore: store, projectId: PROJECT_ID
-  });
   const preview = await previewer.preview({
     principal, grantId, sourceId: sessionId, scope: SCOPE
   });
@@ -174,7 +182,37 @@ async function main() {
     grantId, sourceId: sessionId, scope: SCOPE
   }), { code: "permission-denied" });
   assert.equal(await rest(privatePath, a.token), 403);
-  await store.execute({ action: "revoke", grantId }, principal);
+  // A second service instance revokes the real persisted grant after the
+  // first real check returns true, before the pending preview reads its source.
+  // The controlled interleaving is synthetic; both consent checks and the
+  // revoke are real Firestore Emulator operations, not mocked grant values.
+  const secondStore = createContextConsentStore({
+    db, projectId: PROJECT_ID, clock: () => nowMs
+  });
+  let checks = 0;
+  const pendingPreviewer = createSessionContextPreview({
+    db, projectId: PROJECT_ID,
+    consentStore: { async check(request) {
+      assert.deepEqual(request, target);
+      const active = await store.check(request);
+      checks += 1;
+      if (checks === 1) {
+        assert.equal(active, true);
+        assert.equal((await secondStore.execute({
+          action: "revoke", grantId
+        }, principal)).status, "revoked");
+      } else {
+        assert.equal(active, false);
+      }
+      return active;
+    } }
+  });
+  await assert.rejects(() => pendingPreviewer.preview({
+    principal, grantId, sourceId: sessionId, scope: SCOPE
+  }), { code: "permission-denied" });
+  assert.equal(checks, 2, "pending preview must recheck after reading source");
+  assert.equal(await secondStore.check(target), false);
+  assert.deepEqual((await secondStore.list(principal)).grants, []);
   assert.equal(await store.check({
     uid: verifiedA.uid, grantId, scope: SCOPE, sourceId: sessionId
   }), false);
@@ -199,6 +237,17 @@ async function main() {
   assert.equal((await store.list(principal)).grants.length, MAX_GRANTS_PER_DAY - 1);
   assert.equal(await rest(quotaPath, a.token), 403);
 
+  // An existing active grant must not turn a deleted source into a preview.
+  // This is exact source absence only, not full derived-data erasure.
+  const remainingGrantId = "synthetic-quota-grant-000001";
+  const remainingTarget = { ...target, grantId: remainingGrantId };
+  assert.equal(await secondStore.check(remainingTarget), true);
+  await db.doc(ownSession).delete();
+  assert.equal((await db.doc(ownSession).get()).exists, false);
+  await assert.rejects(() => previewer.preview({
+    principal, grantId: remainingGrantId, sourceId: sessionId, scope: SCOPE
+  }), { code: "not-found" });
+  console.log("C1_S3_CONSENT_REVOKE_INTERLEAVING_PASS");
   console.log("PASS: synthetic Auth, Firestore replay transactions, owner Rules, Admin grant/revoke, browser denial");
 }
 main().catch(error => {
