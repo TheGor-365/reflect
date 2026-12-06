@@ -31,3 +31,6 @@ Deletion dialog S5 correction (2026-12-06): use the existing reflect-auth-field 
 
 
 Shared dialog focus (2026-12-06): extract ReflectDialog focus logic into useDialogFocus for existing dialog shells, no change to palettes/layout. Initial focus on panel, dynamic hidden/disabled filtering incl collapsed details, keyboard wrap and focus containment, honor inner control Escape, return to visible opener or menu/profile fallback only after DOM commit. No return into hidden/quarantined owner workspace; busy/mandatory or non-idle deletion Escape never dismisses protected state. Browser acceptance at 1440/390 both themes for account/profile and existing deletion checkpoints; shared component tests and real generic dialog route evidence required before S5 closure.
+
+
+Shared focus scoped acceptance at b5a6284f: component tests 5/5, account/profile 4+4 and deletion idle/accepted keyboard states PASS in actual Chromium; profile screenshots reviewed in both themes and widths. Remaining existing generic routes: reflection, goal feedback, chronology full-text. Reuse shared ReflectDialog; no new visual direction.

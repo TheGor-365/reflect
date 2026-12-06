@@ -874,7 +874,10 @@ async function runBrowserSuite() {
       // This is persisted synthetic output, NOT a provider response.
       const array=values=>({arrayValue:{values}});
       const map=fields=>({mapValue:{fields}});
-      const reply=turn("synthetic-a","assistant","Synthetic saved response","2026-11-10T12:01:00Z");
+      // Long response exercises the actual chronology full-text dialog.
+      // Preserve the existing prefix used by the recommendation source check.
+      const longResponse="Synthetic saved response. "+"Synthetic text for full chronology display and keyboard focus. ".repeat(4).trim();
+      const reply=turn("synthetic-a","assistant",longResponse,"2026-11-10T12:01:00Z");
       reply.mapValue.fields.interaction=map({
         version:string("reflect.interaction.v1"),intent:string("plan"),stage:string("synthesize"),
         clarifyingQuestion:string(""),insights:array([]),unknowns:array([]),safetyFlags:array([]),
@@ -892,6 +895,7 @@ async function runBrowserSuite() {
       });
       if(!populated.ok)throw new Error("Synthetic recommendation fixture update failed: HTTP "+populated.status);
       await visual.runVisualPopulatedRecommendationMatrix(recovered,savedTitle);
+      await visual.runVisualGenericDialogMatrix(recovered,savedTitle,longResponse);
     } finally {
       const removed = await fetch(savedUrl,{method:"DELETE",headers:savedHeaders,signal:AbortSignal.timeout(15000)});
       if (!removed.ok) throw new Error("Synthetic saved session cleanup failed: HTTP "+removed.status);

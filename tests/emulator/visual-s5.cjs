@@ -674,4 +674,111 @@ async function runVisualAccountDialogMatrix(page){
  }
  console.log("S5_ACCOUNT_DIALOG_MATRIX_COMPLETE");
 }
-module.exports={runVisualS5,runVisualStateMatrix,runVisualSavedSessionMatrix,runVisualPopulatedRecommendationMatrix,runVisualAccountDialogMatrix,captureOpenDialogWidths};
+// Exercise actual existing ReflectDialog routes, without saving draft text,
+// invoking speech recognition, or sending AI requests.
+async function runVisualGenericDialogMatrix(page,title,longResponse){
+ const app=page.locator(".reflect-app"),originalTheme=await app.getAttribute("data-theme");
+ const originalViewport=page.viewportSize();
+ const originalReduced=await page.evaluate(()=>matchMedia("(prefers-reduced-motion: reduce)").matches);
+ const dir=dialogArtifactDir();
+ async function theme(mode){
+  if(await app.getAttribute("data-theme")!==mode)
+   await page.getByRole("button",{name:mode==="light"?"Включить светлую тему":"Включить тёмную тему"}).click();
+  await page.waitForFunction(expected=>document.querySelector(".reflect-app")?.dataset.theme===expected,mode);
+ }
+ async function navigate(name,width){
+  if(width===390)await page.getByRole("button",{name:"Открыть меню"}).click();
+  await page.getByRole("navigation",{name:"Основные разделы"}).getByRole("button",{name,exact:true}).click();
+ }
+ async function open(opener,name){
+  await opener.focus();
+  await page.keyboard.press("Enter");
+  const panel=page.getByRole("dialog",{name,exact:true});
+  await panel.waitFor();
+  await page.waitForFunction(()=>document.activeElement?.matches('.reflect-dialog[role="dialog"]'));
+  return panel;
+ }
+ async function wrap(panel,last){
+  const close=panel.getByRole("button",{name:"Закрыть окно",exact:true});
+  await page.keyboard.press("Tab");
+  assert.equal(await close.evaluate(el=>el===document.activeElement),true,"first keyboard stop");
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await last.evaluate(el=>el===document.activeElement),true,"reverse wrap");
+  await page.keyboard.press("Tab");
+  assert.equal(await close.evaluate(el=>el===document.activeElement),true,"forward wrap");
+ }
+ async function close(panel,opener){
+  await page.keyboard.press("Escape");
+  await panel.waitFor({state:"hidden"});
+  await page.waitForFunction(el=>el===document.activeElement,await opener.elementHandle());
+ }
+ await page.emulateMedia({reducedMotion:"reduce"});
+ try{
+  // The existing synthetic goal already has 100% task progress and a
+  // previously verified paused status. Complete it exactly once in QA,
+  // after those assertions; no new goal or feedback record is created.
+  await page.setViewportSize({width:1440,height:900});
+  await navigate("Цели",1440);
+  await page.getByRole("tab",{name:/На паузе/}).click();
+  const goal=page.locator(".reflect-goal-card").filter({hasText:"Synthetic goal without deadline"});
+  await goal.getByRole("button",{name:"Завершены",exact:true}).click();
+  const initial=page.getByRole("dialog",{name:"Итог по цели",exact:true});
+  await initial.waitFor();
+  await initial.getByRole("button",{name:"Пропустить",exact:true}).click();
+  await initial.waitFor({state:"hidden"});
+  for(const width of [1440,390]){
+   await page.setViewportSize({width,height:width===390?844:900});
+   for(const mode of ["dark","light"]){
+    await theme(mode);
+    await navigate("Дневник",width);
+    const note=page.locator('.reflect-journal-card[data-kind="note"]').filter({hasText:"Synthetic versioned journal revised"}).first();
+    const append=note.getByRole("button",{name:"Дополнить заметку",exact:true});
+    const reflection=await open(append,"Дополнить запись");
+    const saveReflection=reflection.getByRole("button",{name:"Сохранить",exact:true});
+    assert.equal(await saveReflection.isDisabled(),true,"empty reflection cannot save");
+    await wrap(reflection,reflection.getByRole("button",{name:"Отмена",exact:true}));
+    const text=reflection.getByRole("textbox",{name:"Дополнение",exact:true});
+    await text.fill("Synthetic unsaved reflection for keyboard QA");
+    await text.focus();
+    assert.equal(await saveReflection.isEnabled(),true);
+    await captureDialog(page,reflection,dir,"reflection-dialog-"+width+"-"+mode,text);
+    await close(reflection,append);
+    assert.equal(await note.getByText("Synthetic unsaved reflection for keyboard QA",{exact:true}).count(),0);
+    console.log("S5_GENERIC_DIALOG_FOCUS_PASS reflection "+width+"-"+mode);
+    await navigate("Цели",width);
+    await page.getByRole("tab",{name:/Завершены/}).click();
+    const feedbackButton=goal.getByRole("button",{name:"Добавить итог",exact:true});
+    const feedback=await open(feedbackButton,"Итог по цели");
+    const saveFeedback=feedback.getByRole("button",{name:"Сохранить",exact:true});
+    await wrap(feedback,saveFeedback);
+    await feedback.getByRole("button",{name:"Оценка 4 из 5",exact:true}).click();
+    const comment=feedback.getByRole("textbox",{name:"Комментарий (необязательно)",exact:true});
+    await comment.fill("Synthetic unsaved feedback for keyboard QA");
+    await captureDialog(page,feedback,dir,"goal-feedback-dialog-"+width+"-"+mode,comment);
+    await close(feedback,feedbackButton);
+    await feedbackButton.waitFor({state:"visible"});
+    console.log("S5_GENERIC_DIALOG_FOCUS_PASS feedback "+width+"-"+mode);
+    await navigate("Схема сеансов",width);
+    const schema=page.locator(".reflect-session-schema");
+    await schema.getByRole("button",{name:"Хронология",exact:true}).click();
+    const group=schema.locator(".reflect-session-schema-group").filter({has:page.getByRole("heading",{name:title,exact:true})});
+    const more=group.getByRole("button",{name:"Читать далее",exact:true});
+    await more.scrollIntoViewIfNeeded();
+    const content=await open(more,"Полное содержание");
+    await content.getByText(longResponse,{exact:true}).waitFor();
+    await wrap(content,content.getByRole("button",{name:"Закрыть окно",exact:true}));
+    await captureDialog(page,content,dir,"full-content-dialog-"+width+"-"+mode);
+    await close(content,more);
+    console.log("S5_GENERIC_DIALOG_FOCUS_PASS full-content "+width+"-"+mode);
+   }
+  }
+ }finally{
+  const openDialog=page.locator(".reflect-dialog[role=dialog]");
+  if(await openDialog.isVisible())await openDialog.getByRole("button",{name:"Закрыть окно",exact:true}).click();
+  await page.setViewportSize(originalViewport);
+  await theme(originalTheme);
+  await page.emulateMedia({reducedMotion:originalReduced?"reduce":null});
+ }
+ console.log("S5_GENERIC_DIALOG_MATRIX_COMPLETE");
+}
+module.exports={runVisualS5,runVisualStateMatrix,runVisualSavedSessionMatrix,runVisualPopulatedRecommendationMatrix,runVisualAccountDialogMatrix,captureOpenDialogWidths,runVisualGenericDialogMatrix};
