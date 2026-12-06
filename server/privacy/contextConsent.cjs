@@ -110,6 +110,16 @@ function createContextConsentStore({ db, projectId, clock = Date.now, accountFen
     return db.doc(`_reflectAiPrivate/${NAMESPACE}/contextConsentQuotas/${uid}`);
   }
 
+  // The secure session deletion transaction writes this permanent marker
+  // atomically with source removal. A stale grant must not regain access if
+  // the same session ID is accidentally restored by a privileged writer.
+  async function sourceRevoked(tx, uid, sourceId) {
+    const marker = await tx.get(db.doc(
+      `_reflectAiPrivate/${NAMESPACE}/attemptOwners/${uid}/sessions/${sourceId}`
+    ));
+    return marker.exists && marker.data()?.provenanceRevoked === true;
+  }
+
   async function execute(body, principal) {
     const cmd = parseContextConsentCommand(body, principal);
     const nowMs = clock();
@@ -139,7 +149,10 @@ function createContextConsentStore({ db, projectId, clock = Date.now, accountFen
         if (isActiveContextGrant(existing, {
           uid: cmd.uid, grantId: cmd.grantId, sourceId: cmd.sourceId,
           scope: cmd.scope, nowMs
-        })) return Object.freeze({ status: "active", expiresAtMs: existing.expiresAtMs });
+        })) {
+          if (await sourceRevoked(tx, cmd.uid, cmd.sourceId)) fail("permission-denied");
+          return Object.freeze({ status: "active", expiresAtMs: existing.expiresAtMs });
+        }
         // Never replay an expired, revoked, malformed or collided grant ID.
         fail("already-exists");
       }
@@ -151,6 +164,7 @@ function createContextConsentStore({ db, projectId, clock = Date.now, accountFen
       );
       const sessionSnapshot = await tx.get(sessionRef);
       if (!sessionSnapshot.exists) fail("not-found");
+      if (await sourceRevoked(tx, cmd.uid, cmd.sourceId)) fail("permission-denied");
 
       // A single server-private quota document is read and written inside
       // the SAME Firestore transaction as the grant. Concurrent requests
@@ -204,15 +218,17 @@ function createContextConsentStore({ db, projectId, clock = Date.now, accountFen
     // Read from private Admin Firestore on every check: no client cache.
     try {
       const ref = privateGrantRef(uid, grantId);
-      if(accountFence) return await db.runTransaction(async tx=>{
+      return await db.runTransaction(async tx => {
         await requireActive(tx,uid);
-        const doc=await tx.get(ref);
-        const checkedAt=clock();
-        return doc.exists && isActiveContextGrant(doc.data(),{uid,grantId,sourceId,scope,nowMs:checkedAt});
-      });
-      const doc = await ref.get();
-      return doc.exists && isActiveContextGrant(doc.data(), {
-        uid, grantId, sourceId, scope, nowMs
+        const doc = await tx.get(ref);
+        if (!doc.exists || !isActiveContextGrant(doc.data(), {
+          uid, grantId, sourceId, scope, nowMs: clock()
+        })) return false;
+        if (await sourceRevoked(tx, uid, sourceId)) return false;
+        // A marker read can take time; do not return expired permission.
+        return isActiveContextGrant(doc.data(), {
+          uid, grantId, sourceId, scope, nowMs: clock()
+        });
       });
     } catch {
       return false; // server outage must never become permission
@@ -227,23 +243,32 @@ function createContextConsentStore({ db, projectId, clock = Date.now, accountFen
     const query = () => db.collection("_reflectAiPrivate").doc(NAMESPACE)
       .collection("contextGrants").doc(uid).collection("grants")
       .where("status", "==", "active").limit(100);
-    const snap = accountFence ? await db.runTransaction(async tx=>{
+    return db.runTransaction(async tx => {
       await requireActive(tx,uid);
-      return tx.get(query());
-    }) : await query().get();
-    // Prefer an explicit failure over an incomplete consent ledger.
-    if (snap.size >= 100) fail("resource-exhausted");
-    const grants = [];
-    for (const item of snap.docs) {
-      const d = item.data();
-      if (isActiveContextGrant(d, {
-        uid, grantId: item.id, sourceId: d?.sourceId, scope: SCOPE, nowMs
-      })) grants.push(Object.freeze({
-        grantId: item.id, sourceId: d.sourceId,
-        scope: SCOPE, expiresAtMs: d.expiresAtMs
-      }));
-    }
-    return Object.freeze({ grants });
+      const snap = await tx.get(query());
+      // Prefer an explicit failure over an incomplete consent ledger.
+      if (snap.size >= 100) fail("resource-exhausted");
+      const grants = [];
+      const revocations = new Map();
+      for (const item of snap.docs) {
+        const d = item.data();
+        if (typeof d?.sourceId !== "string" || !SOURCE_ID.test(d.sourceId) ||
+            !isActiveContextGrant(d, {
+              uid, grantId: item.id, sourceId: d.sourceId, scope: SCOPE, nowMs
+            })) continue;
+        // Deduplicate bounded private marker reads for repeated source IDs.
+        if (!revocations.has(d.sourceId)) {
+          revocations.set(d.sourceId, await sourceRevoked(tx, uid, d.sourceId));
+        }
+        if (!revocations.get(d.sourceId) && isActiveContextGrant(d, {
+          uid, grantId: item.id, sourceId: d.sourceId, scope: SCOPE, nowMs: clock()
+        })) grants.push(Object.freeze({
+          grantId: item.id, sourceId: d.sourceId,
+          scope: SCOPE, expiresAtMs: d.expiresAtMs
+        }));
+      }
+      return Object.freeze({ grants });
+    });
   }
   return Object.freeze({ execute, check, list });
 }

@@ -23,6 +23,8 @@ const grantPath = (uid = UID, id = GRANT) =>
   `_reflectAiPrivate/${NAMESPACE}/contextGrants/${uid}/grants/${id}`;
 const sessionPath = (uid = UID, id = SESSION) =>
   `artifacts/${NAMESPACE}/users/${uid}/sessions/${id}`;
+const markerPath = (uid = UID, id = SESSION) =>
+  `_reflectAiPrivate/${NAMESPACE}/attemptOwners/${uid}/sessions/${id}`;
 const quotaPath = (uid = UID) =>
   `_reflectAiPrivate/${NAMESPACE}/contextConsentQuotas/${uid}`;
 
@@ -304,10 +306,8 @@ test("private Firestore read failures cannot become permission", async () => {
   const { store, api } = build();
   store.state.set(sessionPath(), {});
   await api.execute(grant(), principal());
-  const ref = store.db.doc;
-  store.db.doc = path => ({
-    ...ref(path),
-    async get() { throw Error("PRIVATE_DATABASE_FAILURE"); }
+  store.db.runTransaction = async fn => fn({
+    get: async () => { throw Error("PRIVATE_DATABASE_FAILURE"); }
   });
   assert.equal(await api.check({
     uid: UID, grantId: GRANT, sourceId: SESSION, scope: SCOPE
@@ -347,10 +347,10 @@ test("active owner checks and lists in fenced transactions, foreign fence irrele
  await api.execute(grant(),principal());
  store.reads.length=0;
  assert.equal(await api.check(checkInput),true);
- assert.deepEqual(store.reads,[fencePath(UID),grantPath()]);
+ assert.deepEqual(store.reads,[fencePath(UID),grantPath(),markerPath()]);
  store.reads.length=0;
  assert.deepEqual(await api.list(principal()),{grants:[{grantId:GRANT,sourceId:SESSION,scope:SCOPE,expiresAtMs:START+TTL_MS}]});
- assert.deepEqual(store.reads,[fencePath(UID),"query:_reflectAiPrivate/"+NAMESPACE+"/contextGrants/"+UID+"/grants"]);
+ assert.deepEqual(store.reads,[fencePath(UID),"query:_reflectAiPrivate/"+NAMESPACE+"/contextGrants/"+UID+"/grants",markerPath()]);
  await api.execute(revoke(),principal());
  assert.equal(await api.check(checkInput),false);
 });
@@ -368,4 +368,24 @@ test("default off preserves legacy grant behavior even with marker",async()=>{
  await api.execute(grant(),principal());
  assert.equal(await api.check(checkInput),true);
  assert.equal(store.reads.includes(fencePath(UID)),false);
+});
+
+test("secure session revocation fences old and new grants even after source restoration", async () => {
+  const {store,api}=build();
+  store.state.set(sessionPath(), {});
+  store.state.set(sessionPath(OTHER_UID), {});
+  store.state.set(sessionPath(UID,"unrelated"), {});
+  await api.execute(grant(),principal());
+  const otherId="grant-unrelated-000001";
+  await api.execute(grant({grantId:otherId,sourceId:"unrelated"}),principal());
+  await api.execute(grant(),principal(OTHER_UID));
+  store.state.set(markerPath(),{provenanceRevoked:true});
+  const before=structuredClone(store.state);
+  assert.equal(await api.check(checkInput),false);
+  assert.equal(await api.check({...checkInput,uid:OTHER_UID}),true);
+  assert.deepEqual((await api.list(principal())).grants.map(x=>x.grantId),[otherId]);
+  await assert.rejects(api.execute(grant(),principal()),{code:"permission-denied"});
+  await assert.rejects(api.execute(grant({grantId:"grant-new-after-delete"}),principal()),{code:"permission-denied"});
+  assert.deepEqual(store.state,before);
+  assert.deepEqual(await api.execute(revoke(),principal()),{status:"revoked"});
 });

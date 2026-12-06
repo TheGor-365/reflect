@@ -13,7 +13,8 @@ const { createRequire } = require("node:module");
 const serverRequire = createRequire(require.resolve("../../server/package.json"));
 const { initializeApp, deleteApp } = serverRequire("firebase-admin/app");
 const { getAuth } = serverRequire("firebase-admin/auth");
-const { getFirestore } = serverRequire("firebase-admin/firestore");
+const { getFirestore, FieldValue } = serverRequire("firebase-admin/firestore");
+const { createProvenanceRetention, JOB_ROOT, jobId } = require("../../server/privacy/provenanceRetention.cjs");
 const {
   createContextConsentStore, PROJECT_ID, CONSENT_VERSION, SCOPE, TTL_MS, MAX_GRANTS_PER_DAY
 } = require("../../server/privacy/contextConsent.cjs");
@@ -252,6 +253,52 @@ async function main() {
     principal, grantId: remainingGrantId, sourceId: sessionId, scope: SCOPE
   }), { code: "not-found" });
   console.log("C1_S3_CONSENT_REVOKE_INTERLEAVING_PASS");
+
+  // Secure deletion uses the actual retention service, not a fabricated
+  // tombstone. A privileged fixture restoration deliberately simulates
+  // a stale backup writer; existing grant records and quota must not
+  // resurrect access. All SDK I/O is bound to the guarded demo project.
+  const restoredFixture = { title: "Synthetic restored source",
+    chatHistory: [{ role: "user", content: "SYNTHETIC_RESTORED_SOURCE" }] };
+  await db.doc(ownSession).create(restoredFixture);
+  const foreignSession = `artifacts/${namespace}/users/${b.uid}/sessions/${sessionId}`;
+  await db.doc(foreignSession).create(restoredFixture);
+  const foreignPrincipal = { ...principal, uid: verifiedB.uid };
+  assert.equal((await secondStore.execute(command, foreignPrincipal)).status, "active");
+  const retention = createProvenanceRetention({
+    db, projectId: PROJECT_ID, deleteField: () => FieldValue.delete()
+  });
+  assert.deepEqual(await retention.revokeAndDeleteSession({
+    sessionId, confirmed: true
+  }, principal), { revoked: true });
+  const marker = `_reflectAiPrivate/${namespace}/attemptOwners/${a.uid}/sessions/${sessionId}`;
+  assert.equal((await db.doc(ownSession).get()).exists, false);
+  assert.equal((await db.doc(marker).get()).data().provenanceRevoked, true);
+  assert.equal((await db.doc(JOB_ROOT + "/" + jobId(a.uid,sessionId)).get()).data().status, "pending");
+  assert.equal(await secondStore.check(remainingTarget), false);
+  assert.deepEqual((await secondStore.list(principal)).grants, []);
+  await db.doc(ownSession).create(restoredFixture);
+  assert.equal(await secondStore.check(remainingTarget), false);
+  await assert.rejects(() => previewer.preview({
+    principal, grantId: remainingGrantId, sourceId: sessionId, scope: SCOPE
+  }), { code: "permission-denied" });
+  await assert.rejects(() => secondStore.execute({
+    ...command, grantId: remainingGrantId
+  }, principal), { code: "permission-denied" });
+  await assert.rejects(() => secondStore.execute({
+    ...command, grantId: "synthetic-regrant-after-delete"
+  }, principal), { code: "permission-denied" });
+  assert.deepEqual((await secondStore.list(principal)).grants, []);
+  assert.deepEqual((await db.doc(quotaPath).get()).data(), issuedQuota.data());
+  assert.equal(await secondStore.check({ ...target, uid: verifiedB.uid }), true);
+  assert.equal((await secondStore.list(foreignPrincipal)).grants.length, 1);
+  assert.equal((await db.doc(foreignSession).get()).exists, true);
+  // Clear the deliberately restored source via the real idempotent path.
+  assert.deepEqual(await retention.revokeAndDeleteSession({
+    sessionId, confirmed: true
+  }, principal), { revoked: true });
+  assert.equal((await db.doc(ownSession).get()).exists, false);
+  console.log("C1_S3_DELETED_SOURCE_GRANT_FENCE_PASS");
   console.log("PASS: synthetic Auth, Firestore replay transactions, owner Rules, Admin grant/revoke, browser denial");
 }
 main().catch(error => {
