@@ -255,6 +255,10 @@ test("AD5.15a private disposition and memory fence contracts",()=>{
   disposition("owner","memoryControl","erasure"),
   "coordinate"
  );
+ assert.equal(
+  disposition("owner","memoryControl","sourceCleanup"),
+  "coordinate"
+ );
 
  for(const root of ["owner","attempts","grants"]){
   assert.equal(

@@ -438,7 +438,8 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
  const diary=own("diaryNotes/d1"),goal=own("goals/g1"),unknown=own("memoryEvents/e1/nested/x1");
  const cleanSid="clean",cleanSource=own("sessions/"+cleanSid),cleanJob=jobFor(cleanSid),cleanGuard=guardFor(cleanSid);
  const foreignNested=db.doc("artifacts/reflect-8fdc8/users/foreign-"+uid+"/memoryEvents/absent/nested/x1");
- const fixtures=[source,job,guard,blockedSource,blockedJob,blockedGuard,turn,acceptance,diary,goal,unknown,cleanSource,cleanJob,cleanGuard,foreignNested];
+ const sourceCleanup=own("memoryControl/sourceCleanup");
+ const fixtures=[source,job,guard,blockedSource,blockedJob,blockedGuard,turn,acceptance,diary,goal,unknown,cleanSource,cleanJob,cleanGuard,foreignNested,sourceCleanup];
  const seed=db.batch();
  const event=(eventId,topicId,sessionId,sequence=1)=>({schemaVersion:1,eventId,ownerId:uid,topicId,sessionId,sequence,
   kind:"owner.topic.return",origin:"owner",verification:"owner-observed",text:"synthetic-"+eventId,
@@ -527,6 +528,7 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
    assert.deepEqual(await make().retryMemoryAttention(retry),{status:"conflict"});
    assert.deepEqual((await turn.get()).data(),receiptBefore);
    assert.deepEqual((await foreignNested.get()).data(),{synthetic:true});
+   assert.deepEqual((await sourceCleanup.get()).data(),{schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"});
    console.log("C1_S3_MEMORY_ATTENTION_RETRY_PASS");
    // Exercise the actual existing HTTP composition and scheduler instead of
    // manually calling the retention service/worker for this clean-source case.
@@ -586,6 +588,7 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
    assert.equal(blocked.status,"attention");
    assert.deepEqual(blocked.memoryCleanup,{scope:"known-direct-v1",status:"blocked",reason:"bounded-scope-exceeded"});
    assert.ok((await db.getAll(...overflow)).every(x=>x.exists));
+   assert.equal((await sourceCleanup.get()).data().state,"source-cleanup-unverified");
    console.log("C1_S3_RETENTION_MEMORY_COMPOSITION_PASS");
  }finally{
    try{const cleanup=db.batch();for(const ref of fixtures)cleanup.delete(ref);await cleanup.commit();}

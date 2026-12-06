@@ -154,6 +154,11 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
         tx.set(job, {schemaVersion:1, uid, sessionId, status:"pending",
           ...(demoMemoryCleanup?{memoryCleanupRequired:true}:{})});
       }
+      // Demo-only fail-closed derived-memory read fence. A shared topic may
+      // contain multiple sources; no bounded worker observation clears this.
+      // Distinct from the permanent whole-account erasure marker.
+      if (demoMemoryCleanup) tx.set(db.doc(`artifacts/reflect-8fdc8/users/${uid}/memoryControl/sourceCleanup`),
+        {schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"},{merge:true});
       if (!revoked) tx.set(guard, {provenanceRevoked:true}, {merge:true});
       if (live.exists) tx.delete(session);
       return {revoked:true};

@@ -344,6 +344,40 @@ test("C1 S3 deletion candidate excludes memory writers and protects erasure mark
    }),denied);
    assert.deepEqual((await db.doc(goal).get()).data(),fixture);
    assert.deepEqual((await db.doc(diary).get()).data(),fixture);
+   // Atomic source deletion fences ALL derived reads for this owner until
+   // full source cleanup is proven. This conservative demo candidate cannot
+   // infer source completeness from a shared topic head or a bounded scan.
+   const pending=root+"/memoryControl/sourceCleanup",deleted=root+"/sessions/deleted-source";
+   await seed(deleted,{chatHistory:[]});
+   fixtures.push(db.doc(pending),db.doc(JOB_ROOT+"/"+jobId(owner.uid,"deleted-source")),db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+owner.uid+"/sessions/deleted-source"));
+   assert.equal((await fs.getDocFromServer(ref(pending))).exists(),false);
+   await assert.rejects(fs.setDoc(ref(pending),fixture),denied);
+   const retention=createProvenanceRetention({db,projectId:"reflect-ai-staging",deleteField:()=>FieldValue.delete(),demoMemoryCleanup:true});
+   await assert.rejects(retention.revokeAndDeleteSession({sessionId:"missing",confirmed:true},{uid:owner.uid}),/session-not-found/);
+   assert.equal((await db.doc(pending).get()).exists,false);
+   await retention.revokeAndDeleteSession({sessionId:"deleted-source",confirmed:true},{uid:owner.uid});
+   assert.equal((await db.doc(deleted).get()).exists,false);
+   assert.equal((await db.doc(marker).get()).exists,false);
+   assert.deepEqual((await fs.getDocFromServer(ref(pending))).data(),{schemaVersion:1,ownerId:owner.uid,state:"source-cleanup-unverified"});
+   await assert.rejects(fs.getDocFromServer(ref(pending,foreign.store)),denied);
+   await assert.rejects(fs.updateDoc(ref(pending),{state:"clear"}),denied);
+   await assert.rejects(fs.deleteDoc(ref(pending)),denied);
+   for(const col of cols){
+     const path=root+"/"+col+"/existing";
+     await assert.rejects(fs.getDocFromServer(ref(path)),denied);
+     await assert.rejects(fs.getDocsFromServer(fs.collection(owner.store,root+"/"+col)),denied);
+     assert.equal((await db.doc(path).get()).exists,true);
+     assert.equal((await fs.getDocFromServer(ref(other+"/"+col+"/existing",foreign.store))).exists(),true);
+   }
+   for(const p of [goal,diary,session])assert.equal((await fs.getDocFromServer(ref(p))).exists(),true);
+   await fs.updateDoc(ref(goal),{sourceFenceIndependent:true});
+   await retention.revokeAndDeleteSession({sessionId:"deleted-source",confirmed:true},{uid:owner.uid});
+   assert.equal((await db.doc(pending).get()).data().state,"source-cleanup-unverified");
+   console.log("C1_S3_SOURCE_CLEANUP_RULES_FENCE_PASS");
+   // Synthetic fixture reset ONLY, so the pre-existing whole-owner erasure
+   // scenario still independently exercises its own marker.
+   await db.doc(pending).delete();
+   for(const col of cols)assert.equal((await fs.getDocFromServer(ref(root+"/"+col+"/existing"))).exists(),true);
    await seed(marker,{schemaVersion:1,ownerId:owner.uid,state:"erasure-fenced",createdAtMs:1790000000000});
    assert.equal((await fs.getDocFromServer(ref(marker))).exists(),true);
    await assert.rejects(fs.getDocFromServer(ref(marker,foreign.store)),denied);

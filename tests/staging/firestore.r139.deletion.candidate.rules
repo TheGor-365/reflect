@@ -10,7 +10,8 @@ service cloud.firestore {
       return !exists(guard) || get(guard).data.get('provenanceRevoked', false) == false;
     }
     function memoryNotFenced(uid) {
-      return !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(uid)/memoryControl/erasure);
+      return !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(uid)/memoryControl/erasure)
+        && !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(uid)/memoryControl/sourceCleanup);
     }
     match /_reflectAiPrivate/{document=**} {
       allow read, write: if false;
@@ -26,6 +27,10 @@ service cloud.firestore {
       // exact owner read/export while unfenced, but no browser mutation,
       // marker enumeration or arbitrary memory descendants.
       match /memoryControl/erasure {
+        allow get: if own(uid);
+      }
+      // A separate, owner-readable demo fence; no browser clearing or writes.
+      match /memoryControl/sourceCleanup {
         allow get: if own(uid);
       }
       match /memoryTopics/{topicId} {

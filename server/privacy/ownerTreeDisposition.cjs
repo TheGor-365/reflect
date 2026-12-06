@@ -96,7 +96,7 @@ function classifyOwnerDocument(input){
 
   if(
    collection==="memoryControl"&&
-   id==="erasure"
+   ["erasure","sourceCleanup"].includes(id)
   )return "coordinate";
  }
 
