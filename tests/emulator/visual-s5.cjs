@@ -688,7 +688,14 @@ async function runVisualGenericDialogMatrix(page,title,longResponse){
  }
  async function navigate(name,width){
   if(width===390)await page.getByRole("button",{name:"Открыть меню"}).click();
-  await page.getByRole("navigation",{name:"Основные разделы"}).getByRole("button",{name,exact:true}).click();
+  // NavItem includes an accessible pending-count badge for goals and
+  // recommendations. Match the exact visible section label within the
+  // primary navigation, not a mutable composite accessible button name.
+  const nav=page.getByRole("navigation",{name:"Основные разделы"});
+  const target=nav.getByRole("button").filter({has:page.getByText(name,{exact:true})});
+  await target.waitFor({state:"visible"});
+  assert.equal(await target.count(),1,"unique primary navigation: "+name);
+  await target.click();
  }
  async function open(opener,name){
   await opener.focus();
