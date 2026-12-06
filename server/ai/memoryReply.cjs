@@ -144,13 +144,24 @@ function createMemoryReplyExecutor({
       const preciseDispatch=Boolean(lifecycle)&&hasTransportBoundary(adapter)&&requireOwnerActive!==null;
       // Unknown/injected adapters cannot certify that transport was never invoked.
       if(!preciseDispatch)lifecycle?.markDispatched();
+      const reauthorizeContext=hasTransportBoundary(adapter)?async()=>{
+        const latest=await memory.authorize(target);
+        // Never send a newly generated excerpt bundle in place of the exact
+        // approved one. The existing digest covers the selected bytes.
+        if(latest.approvalDigest!==checked.approvalDigest||
+           latest.sourceId!==checked.sourceId||latest.requestId!==checked.requestId||
+           latest.totalBytes!==checked.totalBytes||
+           JSON.stringify(latest.turns)!==JSON.stringify(checked.turns))fail("permission-denied");
+        return true;
+      }:null;
       const reply = await adapter.invoke(input.message, settings, {
         sourceId: envelope.sessionId, requestId: input.requestId,
         authorizedContext: checked
       }, evidenceV2Enabled ? {
         sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
       } : null, requireOwnerActive ? uid : undefined,
-      preciseDispatch ? ()=>lifecycle.markDispatched() : null);
+      preciseDispatch ? ()=>lifecycle.markDispatched() : null,
+      reauthorizeContext);
       lifecycle?.markCompleted();
       // Reply and attempt receipt commit together BEFORE a public HTTP 200.
       await recovery.persistReply(attempt, reply);

@@ -157,7 +157,12 @@ function createXaiProviderAdapter({
   }
 
   async function invoke(message, interactionConfig = null, consentedContext = null,
-    turnEvidence = null, ownerUid = undefined, onTransportStart = null) {
+    turnEvidence = null, ownerUid = undefined, onTransportStart = null,
+    reauthorizeContext = null) {
+    // Only a trusted server caller may supply this final authorization.
+    // It does not constitute a lock across the external provider boundary.
+    if(reauthorizeContext!==null&&(typeof reauthorizeContext!=="function"||consentedContext===null))
+      fail("unsafe-environment");
     if(onTransportStart!==null&&(typeof onTransportStart!=="function"||requireOwnerActive===null))
       fail("unsafe-environment");
     if(requireOwnerActive !== null && (typeof ownerUid!=="string" || !/^[A-Za-z0-9_-]{1,128}$/.test(ownerUid))) fail("permission-denied");
@@ -213,6 +218,18 @@ function createXaiProviderAdapter({
 
     // Recheck after asynchronous secret resolution, outside transport error mapping.
     if(requireOwnerActive){try{await abortable(checkOwner,signal);}catch(error){secret=undefined;throw error;}}
+    // Secret resolution and account checks may have suspended execution
+    // after the original digest/grant validation. Re-read the exact grant,
+    // source and approved digest before starting the external transport.
+    if(reauthorizeContext!==null){
+      try{
+        if(await abortable(reauthorizeContext,signal)!==true)fail("permission-denied");
+      }catch(error){
+        secret=undefined;
+        if(error instanceof PolicyError && error.code==="permission-denied")throw error;
+        fail("unavailable");
+      }
+    }
     // Poll only while a fenced transport is in flight. No overlapping reads.
     // Abort is local cancellation, not proof of upstream completion.
     const poll=async()=>{

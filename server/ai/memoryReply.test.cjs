@@ -232,3 +232,33 @@ test("AD5.22a memory executor exact real adapter boundary, unknown adapter remai
   assert.equal(completed,0);
  }
 });
+
+test("C1 S3 real adapter rechecks exact consent after asynchronous key resolution",async()=>{
+ const {createXaiProviderAdapter}=require("./xaiProviderAdapter.cjs");
+ for(const mode of ["revoked","changed","allowed"]){
+  let active=true,calls=0,authorizations=0,marks=0;
+  const original=authorizeResult();
+  const adapter=createXaiProviderAdapter({
+   readSecret:async()=>{await Promise.resolve();active=false;return "xai-"+"A".repeat(40);},
+   requireOwnerActive:async()=>true,
+   transport:()=>{calls++;throw new PolicyError("unavailable");}
+  });
+  const h=harness({overrides:{
+   adapter,requireOwnerActive:async()=>true,
+   admitted:async(_uid,work)=>work({markDispatched(){marks++;},markCompleted(){throw Error("unexpected completion");}}),
+   memory:{authorize:async()=>{
+    authorizations++;
+    if(!active&&mode==="revoked")throw new PolicyError("permission-denied");
+    if(!active&&mode==="changed")return {...original,approvalDigest:"b".repeat(64)};
+    return original;
+   }}
+  }});
+  await assert.rejects(h.handler(req()),{code:mode==="allowed"?"unavailable":"permission-denied"});
+  assert.equal(authorizations,3);
+  assert.equal(calls,mode==="allowed"?1:0);
+  assert.equal(marks,calls);
+  assert.ok(h.events.includes("finish:failed"));
+  assert.ok(!h.events.includes("persistReply"));
+ }
+ console.log("C1_S3_LATE_CONTEXT_REAUTHORIZATION_PASS");
+});
