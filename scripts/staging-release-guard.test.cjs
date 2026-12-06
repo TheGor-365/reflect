@@ -94,3 +94,15 @@ test('no firebase config, malformed config and no public key fail closed',()=>{
   placeholder.VITE_FIREBASE_CONFIG=JSON.stringify(config);
   assert.match(checkConfig(placeholder,hosting).join('\n'),/must be configured locally/);
 });
+
+test('Hosting-only preflight refuses secure deletion before coordinated API/Rules approval',()=>{
+  for(const value of ['true','yes','TRUE','']) {
+    const env=fixture();
+    env.VITE_ENABLE_REFLECT_SESSION_DELETION=value;
+    assert.match(checkConfig(env,hosting).join('\n'),/Secure session deletion must remain OFF/);
+  }
+  const off=fixture();
+  off.VITE_ENABLE_REFLECT_SESSION_DELETION='false';
+  assert.deepEqual(checkConfig(off,hosting),[]);
+  assert.deepEqual(checkConfig(fixture(),hosting),[]);
+});

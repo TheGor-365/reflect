@@ -87,6 +87,13 @@ function checkConfig(env,config){
     'Private history Preview must remain OFF in this release.');
   push(env.VITE_ENABLE_REFLECT_PREVIEW_GATE5_QA==='false',
     'Gate 5 signed replay QA must remain OFF in the general product build.');
+  // This is a Hosting-only preflight, not approval to switch the API or
+  // Rules. Secure session deletion requires their coordinated activation;
+  // createRuntime still rejects the server flag. Keep the existing client
+  // transport selection unchanged until the separate integrated gate.
+  push(env.VITE_ENABLE_REFLECT_SESSION_DELETION===undefined ||
+    env.VITE_ENABLE_REFLECT_SESSION_DELETION==='false',
+    'Secure session deletion must remain OFF in Hosting-only preflight pending coordinated API/Rules approval.');
   // Consent management UI is independent of provider history transfer.
   push(['true','false'].includes(env.VITE_ENABLE_REFLECT_CONTEXT_CONSENT),
     'Set the existing context-consent UI flag explicitly true/false.');
