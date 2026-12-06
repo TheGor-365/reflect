@@ -41,7 +41,13 @@ function fixture(count = 2, clock = Date.now) {
           writes.push(() => docs.set(r.path, options?.merge ? { ...docs.get(r.path), ...data } : data)); },
         delete(r) { writes.push(() => docs.delete(r.path)); },
         update(r, data) { writes.push(() => {
-          if (data.status === "complete") { docs.set(r.path,{...docs.get(r.path),...data}); return; }
+          assert.ok(docs.has(r.path), "update requires an existing document");
+          if (r.path.startsWith(JOB_ROOT + "/") && !r.path.slice(JOB_ROOT.length + 1).includes("/")) {
+            assert.ok(["pending", "attention", "complete"].includes(data.status));
+            // Firestore update replaces a top-level map, unlike recursive merge.
+            docs.set(r.path, { ...docs.get(r.path), ...data });
+            return;
+          }
           assert.equal(data.provenance, DELETE);
           const next = { ...docs.get(r.path) }; delete next.provenance; docs.set(r.path, next);
         }); }
