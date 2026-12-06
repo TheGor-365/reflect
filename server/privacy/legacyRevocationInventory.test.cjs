@@ -38,7 +38,7 @@ test("rejects malformed duplicate or oversized targets before reading",async()=>
 });
 test("missing session with nonrevoked marker is not proof of deletion",async()=>{
  const f=fixture(new Map([[root("a"),{provenanceRevoked:false}],[root("b"),{}]]));
- assert.deepEqual(await f.inventory.inspect([target("a"),target("b")]),{scanned:2,live:0,missingUnproven:2,revokedWithoutJob:0,revokedWithJob:0,conflict:0});
+ assert.deepEqual(await f.inventory.inspect([target("a"),target("b")]),{scanned:2,live:0,missingUnproven:1,revokedWithoutJob:0,revokedWithJob:0,conflict:1});
 });
 test("storage failures are redacted",async()=>{
  const db={projectId,doc(){throw Error("synthetic sensitive path");},async runTransaction(fn){return fn({});}};

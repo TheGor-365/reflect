@@ -91,3 +91,56 @@ test("real demo concurrent repair creates exactly one job and preserves blocked 
    finally{await db.terminate();await deleteApp(app);}
  }
 });
+
+test("isolated historical repair creates flagged pending job and public fence atomically",async()=>{
+ const app=initializeApp({projectId:"demo-reflect-r139"},"legacy-isolated-repair");
+ const db=getFirestore(app),uid="isolated-"+randomUUID(),projectId="reflect-ai-staging";
+ const root="artifacts/reflect-8fdc8/users/"+uid;
+ const fence=db.doc(root+"/memoryControl/sourceCleanup"),erasure=db.doc(root+"/memoryControl/erasure");
+ const account=db.doc("_reflectAiPrivate/reflect-8fdc8/accountRevocations/"+uid);
+ const marker=id=>db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/"+id);
+ const job=id=>db.doc(JOB_ROOT+"/"+jobId(uid,id));
+ const ids=["first","second","malformed","old","erased","revoked","bad-guard"];
+ const refs=[fence,erasure,account,...ids.flatMap(id=>[marker(id),job(id)])];
+ try{
+   const seed=db.batch();
+   for(const id of ids)seed.set(marker(id),id==="bad-guard"?{}:{provenanceRevoked:true});
+   const prior={schemaVersion:1,uid,sessionId:"old",status:"complete"};
+   seed.set(job("old"),prior);
+   await seed.commit();
+   const facade={projectId,doc:db.doc.bind(db),runTransaction:db.runTransaction.bind(db)};
+   const repair=createLegacyQueueRepair({db:facade,projectId,locallyEnabled:true,isolateDerivedMemory:true});
+   const run=sessionId=>repair.repair({uid,sessionId,confirmed:true});
+   assert.deepEqual(await run("old"),{status:"reviewExistingJob",created:false});
+   assert.deepEqual((await job("old").get()).data(),prior);
+   assert.deepEqual(await run("bad-guard"),{status:"conflict",created:false});
+   assert.equal((await fence.get()).exists,false);
+   const malformed={schemaVersion:1,ownerId:"foreign",state:"source-cleanup-unverified"};
+   await fence.set(malformed);
+   await assert.rejects(run("malformed"),{message:"legacy-repair-unavailable"});
+   assert.deepEqual((await fence.get()).data(),malformed);
+   assert.equal((await job("malformed").get()).exists,false);
+   // Synthetic fixture only: restore the initially absent state.
+   await fence.delete();
+   const outcomes=await Promise.all(Array.from({length:3},()=>run("first")));
+   assert.equal(outcomes.filter(x=>x.created&&x.status==="queued").length,1);
+   assert.equal(outcomes.filter(x=>!x.created&&x.status==="reviewExistingJob").length,2);
+   const expected={schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"};
+   const observed=await fence.get();
+   assert.deepEqual(observed.data(),expected);
+   assert.deepEqual((await job("first").get()).data(),{schemaVersion:1,uid,sessionId:"first",status:"pending",memoryCleanupRequired:true});
+   assert.deepEqual(await run("second"),{status:"queued",created:true});
+   assert.equal((await fence.get()).updateTime.isEqual(observed.updateTime),true);
+   await erasure.set({synthetic:true});
+   await assert.rejects(run("erased"),{message:"legacy-repair-unavailable"});
+   assert.equal((await job("erased").get()).exists,false);
+   await account.set({schemaVersion:1});
+   await assert.rejects(run("revoked"),{message:"legacy-repair-unavailable"});
+   assert.equal((await job("revoked").get()).exists,false);
+   assert.deepEqual((await fence.get()).data(),expected);
+   console.log("C1_S3_LEGACY_ISOLATED_REPAIR_PASS");
+ }finally{
+   try{const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();}
+   finally{await db.terminate();await deleteApp(app);}
+ }
+});

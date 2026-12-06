@@ -14,7 +14,7 @@ test("real demo read-only transaction classifies targets without mutation",async
  const app=initializeApp({projectId:"demo-reflect-r139"},"legacy-inventory");
  const db=getFirestore(app),uid="inventory-"+randomUUID();
  const projectId="reflect-ai-staging";
- const targets="abcdef".split("").map(sessionId=>({uid,sessionId}));
+ const targets="abcdefgh".split("").map(sessionId=>({uid,sessionId}));
  const live=id=>db.doc("artifacts/reflect-8fdc8/users/"+uid+"/sessions/"+id);
  const marker=id=>db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/"+id);
  const job=id=>db.doc(JOB_ROOT+"/"+jobId(uid,id));
@@ -30,6 +30,8 @@ test("real demo read-only transaction classifies targets without mutation",async
    seed.set(live("e"),{chatHistory:[]});
    seed.set(marker("e"),{provenanceRevoked:true});
    seed.set(marker("f"),{provenanceRevoked:"invalid"});
+   seed.set(marker("g"),{});
+   seed.set(marker("h"),{provenanceRevoked:false});
    await seed.commit();
    const capture=async()=>Promise.all(refs.map(async ref=>{
      const snap=await ref.get();
@@ -39,7 +41,7 @@ test("real demo read-only transaction classifies targets without mutation",async
    // Test-only metadata facade; all reads remain bound to demo SDK.
    const facade={projectId,doc:db.doc.bind(db),runTransaction:db.runTransaction.bind(db)};
    const inventory=createLegacyRevocationInventory({db:facade,projectId,locallyEnabled:true});
-   const expected={scanned:6,live:1,missingUnproven:1,revokedWithoutJob:1,revokedWithJob:1,conflict:2};
+   const expected={scanned:8,live:1,missingUnproven:2,revokedWithoutJob:1,revokedWithJob:1,conflict:3};
    assert.deepEqual(await inventory.inspect(targets),expected);
    assert.deepEqual(await inventory.inspect(targets),expected);
    assert.deepEqual(await capture(),before);

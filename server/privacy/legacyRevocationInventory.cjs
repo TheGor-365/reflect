@@ -39,8 +39,8 @@ function createLegacyRevocationInventory({db,projectId,locallyEnabled=false}={})
           const state=marker.exists?marker.data():null;
           const queued=job.exists?job.data():null;
           const revoked=state?.provenanceRevoked===true;
-          const malformed=marker.exists&&(!state||
-            (Object.hasOwn(state,"provenanceRevoked")&&typeof state.provenanceRevoked!=="boolean"));
+          const malformed=marker.exists&&(!state||typeof state!=="object"||
+            !Object.hasOwn(state,"provenanceRevoked")||typeof state.provenanceRevoked!=="boolean");
           const validJob=queued?.schemaVersion===1&&queued.uid===uid&&queued.sessionId===sessionId&&
             ["pending","complete","attention"].includes(queued.status);
           if(malformed||(job.exists&&(!validJob||!revoked))||(live.exists&&revoked))result.conflict++;

@@ -18,9 +18,9 @@ async function assessLegacyRevocation({db,tx,projectId,uid,sessionId}={}){
    const state=marker.exists?marker.data():null;
    const queued=job.exists?job.data():null;
    const revoked=state?.provenanceRevoked===true;
-   if(live.exists)return revoked||job.exists?"conflict":"live";
    if(marker.exists&&(!state||typeof state!=="object"||
-     (Object.hasOwn(state,"provenanceRevoked")&&typeof state.provenanceRevoked!=="boolean")))return "conflict";
+     !Object.hasOwn(state,"provenanceRevoked")||typeof state.provenanceRevoked!=="boolean"))return "conflict";
+   if(live.exists)return revoked||job.exists?"conflict":"live";
    if(!revoked)return job.exists?"conflict":"unproven";
    if(job.exists)return queued?.schemaVersion===1&&queued.uid===uid&&queued.sessionId===sessionId&&
      ["pending","complete","attention"].includes(queued.status)?"alreadyQueued":"conflict";

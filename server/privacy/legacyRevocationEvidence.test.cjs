@@ -15,7 +15,7 @@ function fixture(entries=[]){
  return {reads,args:{db,tx,projectId,uid,sessionId}};
 }
 test("missing session alone or nonrevoked marker is never evidence",async()=>{
- for(const entries of [[],[[marker,{}]],[[marker,{provenanceRevoked:false}]]])
+ for(const entries of [[],[[marker,{provenanceRevoked:false}]]])
    assert.equal(await assessLegacyRevocation(fixture(entries).args),"unproven");
 });
 test("existing server marker and absent session eligible for queue repair only",async()=>{
@@ -29,6 +29,10 @@ test("existing live sessions and contradictory records never eligible",async()=>
    [[[live,{}],[marker,{provenanceRevoked:true}]],"conflict"],
    [[[job,validJob]],"conflict"],
    [[[marker,{provenanceRevoked:"yes"}]],"conflict"],
+   [[[marker,{}]],"conflict"],
+   [[[live,{}],[marker,{}]],"conflict"],
+   [[[live,{}],[marker,{provenanceRevoked:null}]],"conflict"],
+   [[[live,{}],[marker,{provenanceRevoked:false}]],"live"],
    [[[marker,{provenanceRevoked:true}],[job,{...validJob,uid:"bob"}]],"conflict"]
  ])assert.equal(await assessLegacyRevocation(fixture(entries).args),expected);
 });

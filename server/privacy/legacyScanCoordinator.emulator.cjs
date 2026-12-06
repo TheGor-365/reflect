@@ -49,7 +49,7 @@ test("composed demo scan aggregates multiple pages without mutating data",async(
    assert.equal(partial.complete,false);assert.equal(partial.pages,1);assert.ok(partial.scanned<=25);
    const result=await scanner.scan({uid});
    assert.ok(result.pages>=2);assert.equal(result.complete,true);assert.equal(result.scanned,28);
-   assert.deepEqual(result.inventory,{live:7,missingUnproven:7,revokedWithoutJob:7,revokedWithJob:7,conflict:0});
+   assert.deepEqual(result.inventory,{live:0,missingUnproven:7,revokedWithoutJob:7,revokedWithJob:7,conflict:7});
    assert.deepEqual(result.descendants,{missingWithDescendants:7,missingWithoutKnownDescendants:14,liveWithDescendants:7,liveWithoutKnownDescendants:0,missingPrivateParentWithDescendants:7});
    assert.deepEqual(Object.keys(result).sort(),["complete","descendants","inventory","pages","scanned"]);
    assert.deepEqual(await scanner.scan({uid}),result);
