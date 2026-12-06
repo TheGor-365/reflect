@@ -208,31 +208,26 @@ function createContextConsentStore({ db, projectId, clock = Date.now, accountFen
     });
   }
 
-  async function check({ uid, grantId, sourceId, scope }) {
+  // The caller may use this read in its own protected write transaction.
+  // No nested transactions and no grant authorization from cached data.
+  async function checkInTransaction(tx,{uid,grantId,sourceId,scope}) {
     if (typeof uid !== "string" || !UID.test(uid) ||
         typeof grantId !== "string" || !ID.test(grantId) ||
         typeof sourceId !== "string" || !SOURCE_ID.test(sourceId) ||
-        scope !== SCOPE) return false;
-    const nowMs = clock();
-    if (!safeTime(nowMs)) return false;
-    // Read from private Admin Firestore on every check: no client cache.
+        scope !== SCOPE || !safeTime(clock()) || typeof tx?.get !== "function") return false;
     try {
-      const ref = privateGrantRef(uid, grantId);
-      return await db.runTransaction(async tx => {
-        await requireActive(tx,uid);
-        const doc = await tx.get(ref);
-        if (!doc.exists || !isActiveContextGrant(doc.data(), {
-          uid, grantId, sourceId, scope, nowMs: clock()
-        })) return false;
-        if (await sourceRevoked(tx, uid, sourceId)) return false;
-        // A marker read can take time; do not return expired permission.
-        return isActiveContextGrant(doc.data(), {
-          uid, grantId, sourceId, scope, nowMs: clock()
-        });
-      });
-    } catch {
-      return false; // server outage must never become permission
-    }
+      await requireActive(tx,uid);
+      const doc=await tx.get(privateGrantRef(uid,grantId));
+      if (!doc.exists || !isActiveContextGrant(doc.data(),{
+        uid,grantId,sourceId,scope,nowMs:clock()
+      })) return false;
+      if (await sourceRevoked(tx,uid,sourceId)) return false;
+      return isActiveContextGrant(doc.data(),{uid,grantId,sourceId,scope,nowMs:clock()});
+    }catch{return false;}
+  }
+  async function check(target) {
+    try{return await db.runTransaction(tx=>checkInTransaction(tx,target));}
+    catch{return false;}
   }
   async function list(principal) {
     const uid = assertPrincipal(principal);
@@ -270,7 +265,7 @@ function createContextConsentStore({ db, projectId, clock = Date.now, accountFen
       return Object.freeze({ grants });
     });
   }
-  return Object.freeze({ execute, check, list });
+  return Object.freeze({ execute, check, checkInTransaction, list });
 }
 
 module.exports = {

@@ -443,6 +443,45 @@ async function integratedMemoryReply(){
  }
  assert.equal(keys,4);assert.equal(calls,3);
  console.log("C1_S3_INFLIGHT_CONTEXT_REVOCATION_PASS");
+ // Exercise the remaining commit boundary directly with actual recovery
+ // and transaction reads, independent of provider timing. The real
+ // listener's allowed path above also uses the newly wired guard.
+ const {createAiTurnRecovery}=require("../../server/ai/aiTurnRecovery.cjs");
+ const recovery=createAiTurnRecovery(common);
+ for(const mode of ["revoked","edited","active"]){
+  const identity=await createIdentity(),requestId=randomUUID(),grantId="grant-"+randomUUID();
+  const sourceTurnId="user-"+requestId,sourceId="commit-boundary";
+  const session=db.doc("artifacts/reflect-8fdc8/users/"+identity.uid+"/sessions/"+sourceId);
+  const principal={uid:identity.uid,projectId:PROJECT_ID,appCheckVerified:true};
+  const target={principal,grantId,sourceId,requestId,message};
+  const initial={ownerUid:identity.uid,chatHistory:[{id:"prior",role:"user",content:prior}]};
+  await session.set(initial);
+  await store.execute({action:"grant",grantId,sourceId,scope:SCOPE,consentVersion:CONSENT_VERSION},principal);
+  const preview=await memory.preview(target);
+  const approved={...target,approvedDigest:preview.approvalDigest};
+  const committed={...initial,chatHistory:[...initial.chatHistory,{id:sourceTurnId,role:"user",content:message}]};
+  await session.set(committed);
+  const attempt=await recovery.claim({uid:identity.uid,sessionId:sourceId,sourceTurnId,requestId,message,retryConfirmed:false});
+  await recovery.providerStarted(attempt);
+  await memory.authorize(approved);
+  if(mode==="revoked")await store.execute({action:"revoke",grantId},principal);
+  if(mode==="edited")await session.update({chatHistory:[{...initial.chatHistory[0],content:"SYNTHETIC_CHANGED"},committed.chatHistory[1]]});
+  const receipt=db.doc(root+"attemptOwners/"+identity.uid+"/sessions/"+sourceId+"/turns/"+sourceTurnId);
+  const before=(await session.get()).data(),beforeReceipt=(await receipt.get()).data();
+  const persist=()=>recovery.persistReply(attempt,{text:responseText},(tx,stored)=>memory.authorizeCommit(tx,approved,stored));
+  if(mode==="active"){
+   assert.equal(await persist(),"assistant-"+requestId);
+   assert.equal((await session.get()).data().chatHistory.length,3);
+   assert.equal((await receipt.get()).data().status,"persisted_reply");
+  }else{
+   await assert.rejects(persist,{code:"permission-denied"});
+   assert.deepEqual((await session.get()).data(),before);
+   assert.deepEqual((await receipt.get()).data(),beforeReceipt);
+   await recovery.finishFailed(attempt,{beforeProvider:false});
+   assert.equal((await receipt.get()).data().status,"failed_after_provider");
+  }
+ }
+ console.log("C1_S3_REPLY_COMMIT_CONSENT_FENCE_PASS");
  assert.equal((await makeSession(foreign).get()).data().chatHistory[0].content,foreignText);
  console.log("C1_S3_SIGNED_LISTENER_MEMORY_LIFECYCLE_PASS");
  // All fixtures belong exclusively to the disposable emulator process.

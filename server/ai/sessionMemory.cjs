@@ -200,7 +200,27 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
       authorizedAt: "pre-egress", store: false
     });
   }
-  return Object.freeze({ preview, authorize });
+  // The stored snapshot is the exact session snapshot already read by
+  // recovery.persistReply in the transaction that will append the answer.
+  async function authorizeCommit(tx,args,stored) {
+    const target=safeSourcePrincipal(args?.principal,args?.grantId,args?.sourceId,args?.requestId,args?.message);
+    if(typeof consentStore.checkInTransaction!=="function"||
+       typeof tx?.get!=="function"||stored?.exists!==true||
+       typeof args.approvedDigest!=="string"||!SHA256_HEX.test(args.approvedDigest))
+      fail("permission-denied");
+    const session=stored.data();
+    if(!plain(session)||(session.ownerUid!=null&&session.ownerUid!==target.uid)||
+       (session.uid!=null&&session.uid!==target.uid))fail("permission-denied");
+    const selected=boundedPreviousTurns(session.chatHistory,{
+      requestId:args.requestId,message:args.message,requireCommitted:true,contextLevel:args.contextLevel
+    });
+    const digest=digestFor({uid:target.uid,sourceId:target.sourceId,requestId:args.requestId,
+      message:args.message,turns:selected.turns,contextLevel:args.contextLevel});
+    if(!selected.turns.length||!sameDigest(args.approvedDigest,digest)||
+       await consentStore.checkInTransaction(tx,target)!==true)fail("permission-denied");
+    return true;
+  }
+  return Object.freeze({ preview, authorize, authorizeCommit });
 }
 
 module.exports = {

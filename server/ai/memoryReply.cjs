@@ -164,7 +164,8 @@ function createMemoryReplyExecutor({
       reauthorizeContext);
       lifecycle?.markCompleted();
       // Reply and attempt receipt commit together BEFORE a public HTTP 200.
-      await recovery.persistReply(attempt, reply);
+      await recovery.persistReply(attempt, reply,
+        typeof memory.authorizeCommit==="function"?(tx,stored)=>memory.authorizeCommit(tx,target,stored):null);
       // The previously reserved budget remains held if closeout fails.
       try {
         await budget.finish({
@@ -225,6 +226,9 @@ function createMemoryReplyHandler({
     const {createContextConsentStore}=require("../privacy/contextConsent.cjs");
     consentStore=createContextConsentStore({db,projectId,clock,accountFenceEnabled:true});
   }
+  // The actual handler must have the transactional consent dependency.
+  // Injected executor-only fixtures remain separate from runtime wiring.
+  if(typeof consentStore.checkInTransaction!=="function")fail("unsafe-environment");
   const requireOwnerActive=createProviderOwnerCheck({db,projectId,accountFenceEnabled});
   return createMemoryReplyExecutor({
     budget: createHostedBudget(db, projectId, {accountFenceEnabled}),

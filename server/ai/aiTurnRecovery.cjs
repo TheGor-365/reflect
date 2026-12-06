@@ -281,7 +281,8 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
     });
   }
 
-  async function persistReply(attempt, reply) {
+  async function persistReply(attempt, reply, authorizeCommit = null) {
+    if(authorizeCommit!==null&&typeof authorizeCommit!=="function")fail("unsafe-environment");
     const target = validateTurnTarget(attempt);
     if (!reply || typeof reply.text !== "string" || !reply.text.trim() ||
         reply.text.length > 2400) fail("invalid-provider-response");
@@ -298,6 +299,10 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       if (!data || data.requestId !== attempt.requestId ||
           data.status !== "provider_pending") fail("already-exists");
       if (hasReply || history.some(x => x?.id === answerId)) fail("already-exists");
+      // Trusted memory route adds the grant and exact approved source to
+      // this transaction's read set. A concurrent revoke conflicts with
+      // commit or serializes after it; no separate preflight assertion.
+      if(authorizeCommit!==null&&await authorizeCommit(tx,stored)!==true)fail("permission-denied");
       const assistantTurn = {
         id: answerId, role: "assistant", sourceTurnId: target.sourceTurnId,
         content: reply.text.trim(), timestamp: new Date(nowMs),

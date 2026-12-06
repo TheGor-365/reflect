@@ -262,3 +262,22 @@ test("C1 S3 real adapter rechecks exact consent after asynchronous key resolutio
  }
  console.log("C1_S3_LATE_CONTEXT_REAUTHORIZATION_PASS");
 });
+
+test("C1 S3 memory executor binds commit authorization to exact approved request",async()=>{
+ const events=[],tx={},stored={};
+ const h=harness({overrides:{
+  memory:{authorize:async()=>authorizeResult(),authorizeCommit:async(actualTx,target,snapshot)=>{
+   assert.equal(actualTx,tx);assert.equal(snapshot,stored);
+   assert.equal(target.principal.uid,"eric-synthetic");
+   assert.equal(target.sourceId,sourceId);assert.equal(target.requestId,requestId);
+   assert.equal(target.grantId,data.grantId);assert.equal(target.approvedDigest,digest);
+   assert.equal(target.message,message);events.push("guard");throw new PolicyError("permission-denied");
+  }},
+  recovery:{claim:async x=>x,providerStarted:async()=>{},
+   persistReply:async(_attempt,_reply,guard)=>{assert.equal(typeof guard,"function");await guard(tx,stored);assert.fail("must not persist");},
+   finishFailed:async(_attempt,x)=>{assert.equal(x.beforeProvider,false);events.push("failed");}}
+ }});
+ await assert.rejects(h.handler(req()),{code:"permission-denied"});
+ assert.deepEqual(events,["guard","failed"]);
+ assert.ok(h.events.includes("finish:failed"));
+});
