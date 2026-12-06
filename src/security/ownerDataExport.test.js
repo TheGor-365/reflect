@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Timestamp, GeoPoint, Bytes } from 'firebase/firestore';
 import {
-  buildOwnerExport, serializeOwnerField, OWNER_EXPORT_COLLECTIONS
+  buildOwnerExport, serializeOwnerField, OWNER_EXPORT_COLLECTIONS, LEGACY_OWNER_EXPORT_COLLECTIONS,
+  PRIMARY_COPY_FORMAT, PRIMARY_COPY_SCHEMA_VERSION
 } from './ownerDataExport';
 
 const testState = vi.hoisted(() => ({
@@ -261,5 +262,85 @@ describe('C1 S3 owner export derived-memory egress fence', () => {
       root+'erasure',root+'sourceCleanup']);
     expect(result.json).not.toContain('memoryControl');
     expect(setDoc).not.toHaveBeenCalled();
+  });
+});
+
+describe('C1 S3 explicit primary-copy candidate', () => {
+  const sourceFence = {schemaVersion: 1, ownerId: 'ownerA', state: 'source-cleanup-unverified'};
+  const primary = () => buildOwnerExport({scope: 'primary-copy', now: date});
+  beforeEach(() => {
+    markerRead = ref => ref.path.endsWith('/sourceCleanup')
+      ? {...markerSnapshot(true), data: () => sourceFence} : markerSnapshot();
+    getDocFromServer.mockImplementation(async ref => markerPath(ref)
+      ? markerRead(ref)
+      : {id: 'userProfile', exists: () => true, data: () => profile, metadata: freshMetadata});
+  });
+
+  it('explicitly copies only primary collections under an exact fresh source fence, not a full or restorable archive', async () => {
+    const result = await primary();
+    const output = JSON.parse(result.json);
+    expect(output.format).toBe(PRIMARY_COPY_FORMAT);
+    expect(output.schemaVersion).toBe(PRIMARY_COPY_SCHEMA_VERSION);
+    expect(Object.keys(output.collections)).toEqual(LEGACY_OWNER_EXPORT_COLLECTIONS);
+    expect(output.collections.diaryNotes).toHaveLength(1);
+    expect(output.source.uid).toBe('ownerA');
+    expect(result.count).toBe(3);
+    expect(getDocsFromServer.mock.calls.map(([ref]) => ref.path.split('/').at(-1)))
+      .toEqual(LEGACY_OWNER_EXPORT_COLLECTIONS);
+    expect(result.json).not.toContain('source-cleanup-unverified');
+    expect(result.json).not.toContain('PRIVATE_TOKEN');
+    expect(setDoc).not.toHaveBeenCalled();
+    await expect(buildOwnerExport()).rejects.toThrow('очистка не подтверждена');
+  });
+
+  it.each(['absent', 'malformed', 'foreign', 'cached', 'pending', 'erasure'])(
+    'refuses invalid or unconfirmed isolation scope: %s', async variant => {
+      markerRead = ref => {
+        if (ref.path.endsWith('/erasure')) return markerSnapshot(variant === 'erasure');
+        const value = variant === 'foreign' ? {...sourceFence, ownerId: 'ownerB'}
+          : variant === 'malformed' ? {} : sourceFence;
+        return {...markerSnapshot(variant !== 'absent', {
+          fromCache: variant === 'cached', hasPendingWrites: variant === 'pending'
+        }), data: () => value};
+      };
+      await expect(primary()).rejects.toThrow();
+      expect(getDocsFromServer).not.toHaveBeenCalled();
+    });
+
+  it.each(['profile', 'collection'])('rejects unconfirmed primary %s snapshots', async kind => {
+    if (kind === 'profile') getDocFromServer.mockImplementation(async ref => markerPath(ref)
+      ? markerRead(ref) : {id: 'userProfile', exists: () => false, metadata: {fromCache:true,hasPendingWrites:false}});
+    else getDocsFromServer.mockResolvedValue({docs: [], metadata: {fromCache:false,hasPendingWrites:true}});
+    await expect(primary()).rejects.toThrow('memory-unconfirmed-server-snapshot');
+  });
+
+  it('rejects whole-owner erasure appearing during the copy', async () => {
+    getDocsFromServer.mockImplementation(async ref => {
+      if (ref.path.endsWith('/diaryNotes')) markerRead = () => markerSnapshot(true);
+      return {docs: [], metadata: freshMetadata};
+    });
+    await expect(primary()).rejects.toThrow('memory-erasure-fenced');
+  });
+
+  it('rejects owner or admission changes before delivery', async () => {
+    getDocsFromServer.mockImplementationOnce(async () => {
+      testState.auth.currentUser = {uid:'ownerB'};
+      return {docs:[], metadata:freshMetadata};
+    });
+    await expect(primary()).rejects.toThrow('Аккаунт изменился');
+    testState.auth.currentUser = {uid:'ownerA'};
+    let open = true;
+    getDocsFromServer.mockImplementationOnce(async () => {
+      open = false;
+      return {docs:[], metadata:freshMetadata};
+    });
+    await expect(buildOwnerExport({scope:'primary-copy', assertCurrent: () => {
+      if (!open) throw Error('account-admission-blocked');
+    }})).rejects.toThrow('account-admission-blocked');
+  });
+
+  it('rejects unsupported export mode rather than treating it as full or primary', async () => {
+    await expect(buildOwnerExport({scope:'unknown'})).rejects.toThrow('Недопустимый режим');
+    expect(getDocFromServer).not.toHaveBeenCalled();
   });
 });

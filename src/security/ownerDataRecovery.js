@@ -4,7 +4,8 @@ import {
 import { auth, appId, db } from '../firebase/config';
 import {
   OWNER_EXPORT_COLLECTIONS, LEGACY_OWNER_EXPORT_COLLECTIONS,
-  OWNER_EXPORT_MAX_BYTES, OWNER_EXPORT_SCHEMA_VERSION, serializeOwnerField
+  OWNER_EXPORT_MAX_BYTES, OWNER_EXPORT_SCHEMA_VERSION, serializeOwnerField,
+  PRIMARY_COPY_FORMAT, PRIMARY_COPY_SCHEMA_VERSION
 } from './ownerDataExport';
 
 /**
@@ -151,9 +152,10 @@ export function inspectOwnerArchive(raw, { uid, namespace = appId } = {}) {
   }
   keysExactly(data, ['format', 'schemaVersion', 'exportedAt', 'source', 'profile',
     'collections'], 'архива');
-  const isLegacy = data.schemaVersion === 1;
-  if (data.format !== FORMAT ||
-      !(isLegacy || data.schemaVersion === OWNER_EXPORT_SCHEMA_VERSION) ||
+  const isLegacy = data.format === FORMAT && data.schemaVersion === 1;
+  const isFull = data.format === FORMAT && data.schemaVersion === OWNER_EXPORT_SCHEMA_VERSION;
+  const isPrimaryCopy = data.format === PRIMARY_COPY_FORMAT && data.schemaVersion === PRIMARY_COPY_SCHEMA_VERSION;
+  if (!(isLegacy || isFull || isPrimaryCopy) ||
       !validDate(data.exportedAt)) {
     throw new Error('Файл не является поддерживаемой версией экспорта Reflect.');
   }
@@ -162,7 +164,7 @@ export function inspectOwnerArchive(raw, { uid, namespace = appId } = {}) {
       typeof data.source.isAnonymous !== 'boolean') {
     throw new Error('Файл принадлежит другому UID или пространству Reflect. Импорт запрещён.');
   }
-  const expectedNames = isLegacy
+  const expectedNames = isLegacy || isPrimaryCopy
     ? LEGACY_OWNER_EXPORT_COLLECTIONS : OWNER_EXPORT_COLLECTIONS;
   const allowedCollections = new Set(expectedNames);
   const names = Object.keys(data.collections || {});
@@ -233,6 +235,9 @@ export async function restoreMissingOwnerDocsInDemo(inspection, { uid, assertCur
   if (auth.currentUser?.uid !== uid || !USER_ID.test(uid || '') ||
       inspection?.uid !== uid || inspection?.namespace !== appId) {
     throw new Error('Текущий UID не соответствует проверенному файлу.');
+  }
+  if (inspection.schemaVersion === PRIMARY_COPY_SCHEMA_VERSION) {
+    throw new Error('Ограниченная копия доступна только для просмотра. Восстановление запрещено.');
   }
   if (inspection.schemaVersion !== 1) {
     throw new Error('R10 архив только для просмотра: восстановление памяти требует серверной проверки.');

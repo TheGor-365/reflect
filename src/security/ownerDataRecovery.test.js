@@ -283,3 +283,30 @@ describe('C1 demo restore admission', () => {
     expect(second.set).not.toHaveBeenCalled();
   });
 });
+
+describe('explicit primary copy is inspection-only and not a legacy restore', () => {
+  function primaryArchive() {
+    return {...archive(), format:'reflect-owner-primary-copy', schemaVersion:3};
+  }
+  it('inspects exact primary scope without enabling restore', () => {
+    const result = inspect(primaryArchive());
+    expect(result.schemaVersion).toBe(3);
+    expect(result.canRestore).toBe(false);
+    expect(result.total).toBe(3);
+    expect(result.counts).not.toHaveProperty('memoryEvents');
+  });
+  it('refuses mislabelled formats and unexpected memory collections', () => {
+    expect(() => inspect({...primaryArchive(), schemaVersion:1})).toThrow('поддерживаемой');
+    expect(() => inspect({...primaryArchive(), format:'reflect-owner-data-export'})).toThrow('поддерживаемой');
+    const bad = primaryArchive();
+    bad.collections.memoryEvents = [];
+    expect(() => inspect(bad)).toThrow('коллекции');
+    expect(() => inspect(primaryArchive(), {uid:'ownerB'})).toThrow('другому UID');
+  });
+  it('never restores primary copy even with a forged canRestore value', async () => {
+    const inspected = inspect(primaryArchive());
+    await expect(restoreMissingOwnerDocsInDemo({...inspected, canRestore:true}, {uid:owner}))
+      .rejects.toThrow('Восстановление запрещено');
+    expect(runTransaction).not.toHaveBeenCalled();
+  });
+});

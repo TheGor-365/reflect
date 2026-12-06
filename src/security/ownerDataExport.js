@@ -4,7 +4,7 @@ import {
 import { auth, db, appId } from '../firebase/config';
 import {
   memoryErasureRef, memorySourceCleanupRef, requireMemoryErasureClear,
-  readMemoryQuery
+  assertMemoryErasureClear, assertMemoryServerSnapshot, readMemoryQuery
 } from '../features/Memory/memoryErasureReadFence';
 
 // User-initiated local copy: NOT an encrypted backup or a validated restore.
@@ -19,6 +19,9 @@ export const OWNER_EXPORT_COLLECTIONS = Object.freeze([
 ]);
 export const OWNER_EXPORT_MAX_BYTES = 25 * 1024 * 1024;
 export const OWNER_EXPORT_SCHEMA_VERSION = 2;
+// Distinct inspection-only format. Never masquerade as a full v2 or legacy v1 restore.
+export const PRIMARY_COPY_FORMAT = 'reflect-owner-primary-copy';
+export const PRIMARY_COPY_SCHEMA_VERSION = 3;
 
 const isPlainObject = value => {
   if (value === null || typeof value !== 'object') return false;
@@ -92,7 +95,12 @@ function ensureOwner(uid) {
  * Fail closed if even one list fails; never label four old collections as
  * covering the new R10 memory documents. No provider calls or writes.
  */
-export async function buildOwnerExport({ now = new Date() } = {}) {
+export async function buildOwnerExport({ now = new Date(), scope = 'full', assertCurrent = () => {} } = {}) {
+  if (!['full', 'primary-copy'].includes(scope) || typeof assertCurrent !== 'function') {
+    throw new Error('Недопустимый режим экспорта.');
+  }
+  const primaryOnly = scope === 'primary-copy';
+  assertCurrent();
   const current = ownerNow();
   const uid = current.uid;
   if (!Number.isFinite(now.getTime())) throw new Error('Неверная дата экспорта.');
@@ -114,17 +122,39 @@ export async function buildOwnerExport({ now = new Date() } = {}) {
     }
     ensureOwner(uid);
   };
-  await requireExportMemoryClear();
+  // Explicit candidate only; no automatic downgrade of a rejected full export.
+  // Primary collections may contain historical source links or copied text:
+  // exclusion of derived COLLECTIONS is not proof of content sanitization.
+  const requirePrimaryCopyScope = async () => {
+    assertCurrent();
+    assertMemoryErasureClear(await getDocFromServer(erasureRef));
+    const marker = assertMemoryServerSnapshot(await getDocFromServer(sourceCleanupRef));
+    const state = marker.exists() === true ? marker.data() : null;
+    if (!state || state.schemaVersion !== 1 || state.ownerId !== uid ||
+        state.state !== 'source-cleanup-unverified') {
+      throw new Error('Ограниченная копия недоступна: состояние очистки не подтверждено.');
+    }
+    ensureOwner(uid);
+    assertCurrent();
+  };
+  const requireScope = primaryOnly ? requirePrimaryCopyScope : requireExportMemoryClear;
+  await requireScope();
+  assertCurrent();
   const profileSnapshot = await getDocFromServer(doc(db, root, 'profiles', 'userProfile'));
+  if (primaryOnly) assertMemoryServerSnapshot(profileSnapshot);
   ensureOwner(uid);
+  assertCurrent();
 
   const collections = Object.create(null);
-  for (const name of OWNER_EXPORT_COLLECTIONS) {
+  for (const name of primaryOnly ? LEGACY_OWNER_EXPORT_COLLECTIONS : OWNER_EXPORT_COLLECTIONS) {
+    assertCurrent();
     const ref = collection(db, root, name);
     const snapshot = LEGACY_OWNER_EXPORT_COLLECTIONS.includes(name)
       ? await getDocsFromServer(ref)
       : await readMemoryQuery(ref);
+    if (primaryOnly) assertMemoryServerSnapshot(snapshot);
     ensureOwner(uid);
+    assertCurrent();
     const ids = new Set();
     collections[name] = snapshot.docs.map(document => {
       if (typeof document.id !== 'string' ||
@@ -139,8 +169,8 @@ export async function buildOwnerExport({ now = new Date() } = {}) {
   }
 
   const envelope = {
-    format: 'reflect-owner-data-export',
-    schemaVersion: OWNER_EXPORT_SCHEMA_VERSION,
+    format: primaryOnly ? PRIMARY_COPY_FORMAT : 'reflect-owner-data-export',
+    schemaVersion: primaryOnly ? PRIMARY_COPY_SCHEMA_VERSION : OWNER_EXPORT_SCHEMA_VERSION,
     exportedAt: now.toISOString(),
     source: {
       appId,
@@ -155,7 +185,8 @@ export async function buildOwnerExport({ now = new Date() } = {}) {
   // A marker may have appeared after a successful earlier query. Never
   // deliver those accumulated derived rows after observing that fence.
   // This is a final server readback, not an atomic download/remote lock.
-  await requireExportMemoryClear();
+  await requireScope();
+  assertCurrent();
   const json = JSON.stringify(envelope, null, 2);
   const sizeBytes = new TextEncoder().encode(json).byteLength;
   if (sizeBytes > OWNER_EXPORT_MAX_BYTES) {
