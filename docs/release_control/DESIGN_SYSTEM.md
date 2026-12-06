@@ -1,5 +1,5 @@
 # Reflect design system — Midnight Aurora
-Source-grounded standard at b14b60a4, 2026-12-04. Existing direction approved in docs/roadmap/STAGE_02_PRODUCT_UX_MASTER.md (historical functionality/old provider details not current status). Current source src/index.css, src/App.jsx, src/components. Owner direction: minimalist, refined, calm, dynamic, fewer words, intuitive symbols, less borders/more whitespace, smooth interactions everywhere. This standard is mandatory before any UI work, not permission to redo all UI. Actual visual/browser audit still pending.
+Source-grounded standard at b14b60a4, 2026-12-04. Existing direction approved in docs/roadmap/STAGE_02_PRODUCT_UX_MASTER.md (historical functionality/old provider details not current status). Current source src/index.css, src/App.jsx, src/components. Owner direction: minimalist, refined, calm, dynamic, fewer words, intuitive symbols, less borders/more whitespace, smooth interactions everywhere. This standard is mandatory before any UI work, not permission to redo all UI. S5 synthetic Chromium visual/interaction audit accepted for recorded scope at 8425a16a; live release and full accessibility compliance are not established.
 | CSS token | dark | light |
 |---|---|---|
 | --reflect-bg | #0a1020 | #f4f7fc |
@@ -34,3 +34,6 @@ Shared dialog focus (2026-12-06): extract ReflectDialog focus logic into useDial
 
 
 Shared focus scoped acceptance at b5a6284f: component tests 5/5, account/profile 4+4 and deletion idle/accepted keyboard states PASS in actual Chromium; profile screenshots reviewed in both themes and widths. Remaining existing generic routes: reflection, goal feedback, chronology full-text. Reuse shared ReflectDialog; no new visual direction.
+
+
+S5 visual/interaction scoped exit (2026-12-06, 8425a16a): generic dialog routes 12/12 Chromium PASS, all 12 new screenshots reviewed, archive 15981381515 with 124 PNGs and verified SHA-256. Prior accepted shell/screen/profile/deletion UI evidence retained; no duplicate visual work unless changed scope or new defect. Final candidate regression, actual backend deletion and release approval remain separate. See CURRENT and RELEASE_MATRIX for exact evidence and remaining C1 gates.
