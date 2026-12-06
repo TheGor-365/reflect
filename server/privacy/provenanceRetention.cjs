@@ -13,7 +13,7 @@ const DELETION_FLAG = "_reflectAiPrivate/reflect-8fdc8/runtimeFlags/sessionDelet
 const JOB_ROOT = "_reflectAiPrivate/reflect-8fdc8/retentionJobs";
 const jobId = (uid, sid) => createHash("sha256").update(JSON.stringify([uid,sid])).digest("hex");
 
-function createProvenanceRetention({ db, projectId, deleteField, workerAttempt = null, clock = Date.now, sweepClaim = null, requireDeletionFlag = false, accountFenceEnabled = false }) {
+function createProvenanceRetention({ db, projectId, deleteField, workerAttempt = null, clock = Date.now, sweepClaim = null, requireDeletionFlag = false, accountFenceEnabled = false, demoMemoryCleanup = false }) {
   if (projectId !== "reflect-ai-staging" || !db ||
       typeof db.doc !== "function" || typeof db.collection !== "function" ||
       typeof db.runTransaction !== "function" || typeof deleteField !== "function") {
@@ -26,6 +26,8 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
     throw Error("invalid-retention-attempt");
   }
   if(typeof requireDeletionFlag!=="boolean") throw Error("invalid-deletion-flag");
+  if(typeof demoMemoryCleanup!=="boolean") throw Error("invalid-demo-memory-cleanup");
+  if(demoMemoryCleanup) require("./memoryErasureWorker.cjs").createMemoryErasureWorker({db,locallyEnabled:true});
   const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
   const sweep=sweepClaim===null?null:validateSweepClaim(sweepClaim);
   if(sweep&&workerAttempt===null) throw Error("invalid-sweep-claim");
@@ -143,12 +145,14 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
       if (live.exists && live.data()?.archivedAt != null) throw Error("archived-session-deletion-blocked");
       if (queued.exists) {
         const prior = queued.data();
+        if (demoMemoryCleanup && prior.memoryCleanupRequired!==true) throw Error("invalid-retention-memory-scope");
         if (!revoked || prior.uid !== uid || prior.sessionId !== sessionId ||
             prior.schemaVersion !== 1 || !["pending","complete","attention"].includes(prior.status)) {
           throw Error("invalid-retention-job");
         }
       } else {
-        tx.set(job, {schemaVersion:1, uid, sessionId, status:"pending"});
+        tx.set(job, {schemaVersion:1, uid, sessionId, status:"pending",
+          ...(demoMemoryCleanup?{memoryCleanupRequired:true}:{})});
       }
       if (!revoked) tx.set(guard, {provenanceRevoked:true}, {merge:true});
       if (live.exists) tx.delete(session);

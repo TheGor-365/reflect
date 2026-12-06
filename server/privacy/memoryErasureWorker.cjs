@@ -17,8 +17,8 @@ const plain = v => v !== null && typeof v === "object" &&
 const exact = (v,keys) => plain(v) && Object.keys(v).length === keys.length &&
   keys.every(k => Object.hasOwn(v,k));
 
-function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.env } = {}) {
-  if (typeof locallyEnabled !== "boolean") throw Error("unsafe-memory-erasure");
+function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.env, requireLease = null } = {}) {
+  if (typeof locallyEnabled !== "boolean" || (requireLease!==null && typeof requireLease!=="function")) throw Error("unsafe-memory-erasure");
   if (!locallyEnabled) return null;
   function requireDemo() {
     if (db?.projectId !== PROJECT || typeof db.doc !== "function" ||
@@ -121,6 +121,7 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
     const {auditTopicMemorySnapshot,MAX_AUDIT_SESSIONS} = await import("../../src/features/Memory/topicMemoryAudit.r102c.js");
     return db.runTransaction(async tx => {
       requireDemo();
+      const checkLease=requireLease===null?()=>{}:await requireLease(tx,ownerId,sessionId);
       const [wholeOwner,marker,source,head,cache] = await Promise.all([
         tx.get(db.doc(root+"/memoryControl/erasure")),tx.get(markerRef(sessionId)),
         tx.get(sourceRef(sessionId)),tx.get(db.doc(root+"/memoryTopics/"+topicId)),
@@ -183,6 +184,7 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
       // All reads and source/correction validation have completed. Invalidate
       // the old cache, never copy removed payloads into a new projection.
       requireDemo();
+      checkLease();
       for (const row of removed) tx.delete(row.ref);
       if (cache.exists) tx.delete(cache.ref);
       if (!events.length) tx.delete(head.ref);
@@ -209,6 +211,7 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
     const root=ROOT+"/"+ownerId;
     return db.runTransaction(async tx=>{
       requireDemo();
+      const checkLease=requireLease===null?()=>{}:await requireLease(tx,ownerId,sessionId);
       const [wholeOwner,marker,source]=await Promise.all([
         tx.get(db.doc(root+"/memoryControl/erasure")),
         tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sessionId)),
@@ -247,6 +250,7 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
         throw Error("memory-source-discovery-index-mismatch");
       }
       requireDemo();
+      checkLease();
       return Object.freeze({status:first.size?"direct-event-topics-found":"no-direct-event-references",
         eventCount:first.size,topicIds:Object.freeze([...new Set(first.values())].sort())});
     });
@@ -266,6 +270,7 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
     const {projectTopicMemory}=await import("../../src/features/Memory/topicMemoryProjection.js");
     return db.runTransaction(async tx=>{
       requireDemo();
+      const checkLease=requireLease===null?()=>{}:await requireLease(tx,ownerId,sessionId);
       const [wholeOwner,marker,source]=await Promise.all([
         tx.get(db.doc(root+"/memoryControl/erasure")),
         tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sessionId)),
@@ -311,6 +316,7 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
         if (hits.some(Boolean) || fingerprintHit) targets.push(snap.ref);
       }
       requireDemo();
+      checkLease();
       for(const ref of targets) tx.delete(ref);
       return Object.freeze({status:targets.length?"source-linked-caches-invalidated":"no-known-direct-cache-references",
         scanned:page.size,invalidated:targets.length});

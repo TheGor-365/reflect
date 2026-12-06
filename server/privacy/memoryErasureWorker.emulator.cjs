@@ -413,3 +413,88 @@ test("C1 S3 SDK cache-only source invalidation preserves ledger and unrelated ca
     finally{await db.terminate();await deleteApp(app);}
   }
 });
+
+test("C1 S3 trusted retention queue composes bounded memory cleanup without false completion", {timeout:90000}, async()=>{
+ const {createProvenanceRetention,JOB_ROOT,jobId}=require("./provenanceRetention.cjs");
+ const {createProvenanceRetentionWorker}=require("./provenanceRetentionWorker.cjs");
+ const {FieldValue}=require("firebase-admin/firestore");
+ const {projectTopicMemory}=await import("../../src/features/Memory/topicMemoryProjection.js");
+ const app=initializeApp({projectId:"demo-reflect-r139"},"composed-memory-"+randomUUID());
+ const db=getFirestore(app),uid="composed-"+randomUUID(),sid="deleted",blockedSid="oversized";
+ const root="artifacts/reflect-8fdc8/users/"+uid,own=p=>db.doc(root+"/"+p);
+ const opts={db,projectId:"reflect-ai-staging",deleteField:()=>FieldValue.delete()};
+ const retention=createProvenanceRetention({...opts,demoMemoryCleanup:true});
+ const make=()=>createProvenanceRetentionWorker({...opts,demoMemoryCleanup:true});
+ const jobFor=id=>db.doc(JOB_ROOT+"/"+jobId(uid,id));
+ const guardFor=id=>db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/"+id);
+ const source=own("sessions/"+sid),job=jobFor(sid),guard=guardFor(sid);
+ const blockedSource=own("sessions/"+blockedSid),blockedJob=jobFor(blockedSid),blockedGuard=guardFor(blockedSid);
+ const turn=guard.collection("turns").doc("t1"),acceptance=guard.collection("acceptances").doc("a1");
+ const diary=own("diaryNotes/d1"),goal=own("goals/g1"),unknown=own("memoryEvents/e1/nested/x1");
+ const fixtures=[source,job,guard,blockedSource,blockedJob,blockedGuard,turn,acceptance,diary,goal,unknown];
+ const seed=db.batch();
+ const event=(eventId,topicId,sessionId,sequence=1)=>({schemaVersion:1,eventId,ownerId:uid,topicId,sessionId,sequence,
+  kind:"owner.topic.return",origin:"owner",verification:"owner-observed",text:"synthetic-"+eventId,
+  source:{collection:"sessions",documentId:sessionId,recordId:"v-"+eventId},topicScope:"explicit",payload:{note:"synthetic-"+eventId}});
+ const cache=(topicId,e)=>({checkpointVersion:1,ownerId:uid,topicId,asOfSequence:1,asOfEventId:e.eventId,
+  clientComputed:true,providerUseAllowed:false,projection:projectTopicMemory({ownerId:uid,topicId,events:[e]})});
+ const direct=[];
+ for(const [topicId,eventId] of [["a","e1"],["b","e2"]]){
+   const e=event(eventId,topicId,sid),refs=[own("memoryEvents/"+eventId),own("memoryTopics/"+topicId),own("memoryProjections/"+topicId)];
+   fixtures.push(...refs);direct.push(...refs);
+   seed.set(refs[0],e);seed.set(refs[1],{ownerId:uid,topicId,scopeMode:"explicit",lastSequence:1,lastEventId:eventId});seed.set(refs[2],cache(topicId,e));
+ }
+ const residual=own("memoryProjections/cache-only");fixtures.push(residual);seed.set(residual,cache("cache-only",event("old","cache-only",sid)));
+ const overflow=Array.from({length:251},(_,i)=>own("memoryEvents/oversized-"+String(i).padStart(3,"0")));
+ fixtures.push(...overflow);
+ // Keep fixtures isolated; starting immediately before target is a valid
+ // existing queue cursor, not a client-chosen cleanup target.
+ const before=id=>(BigInt("0x"+jobId(uid,id))-1n).toString(16).padStart(64,"0");
+ try{
+   seed.set(source,{chatHistory:[]});seed.set(blockedSource,{chatHistory:[]});
+   seed.set(turn,{billedPossible:true,provenance:{synthetic:true}});seed.set(acceptance,{synthetic:true});
+   for(const ref of [diary,goal,unknown])seed.set(ref,{synthetic:true});
+   await seed.commit();
+   assert.deepEqual(await retention.revokeAndDeleteSession({sessionId:sid,confirmed:true},{uid}),{revoked:true});
+   assert.equal((await source.get()).exists,false);
+   assert.deepEqual((await job.get()).data(),{schemaVersion:1,uid,sessionId:sid,status:"pending",memoryCleanupRequired:true});
+   await createProvenanceRetentionWorker(opts).runBatch({after:before(sid)});
+   assert.equal((await job.get()).data().status,"pending");
+   assert.equal((await direct[0].get()).exists,true);
+   await make().runBatch({after:before(sid)});
+   const first=(await job.get()).data();
+   assert.equal(first.status,"pending");
+   assert.deepEqual(first.memoryCleanup,{scope:"known-direct-v1",status:"topic-processed"});
+   assert.equal(first.attempt,null);
+   assert.equal((await direct[0].get()).exists,false);
+   assert.equal((await direct[3].get()).exists,true);
+   assert.deepEqual((await turn.get()).data(),{billedPossible:true});
+   assert.equal((await acceptance.get()).exists,false);
+   // Fresh instance resumes without a volatile topic cursor.
+   await make().runBatch({after:before(sid)});
+   assert.equal((await job.get()).data().status,"pending");
+   assert.ok((await db.getAll(...direct)).every(x=>!x.exists));
+   assert.equal((await residual.get()).exists,true);
+   await make().runBatch({after:before(sid)});
+   const final=(await job.get()).data();
+   assert.equal(final.status,"attention");
+   assert.deepEqual(final.memoryCleanup,{scope:"known-direct-v1",status:"known-direct-pass-observed",reason:"residual-scope-unverified"});
+   assert.equal(final.attempt,null);
+   assert.equal((await residual.get()).exists,false);
+   for(const ref of [diary,goal,unknown])assert.deepEqual((await ref.get()).data(),{synthetic:true});
+   await retention.revokeAndDeleteSession({sessionId:sid,confirmed:true},{uid});
+   assert.deepEqual((await job.get()).data(),final);
+   // Overflow is durable attention, never a truncated success.
+   const bulk=db.batch();overflow.forEach((ref,i)=>bulk.set(ref,event(ref.id,"oversized",blockedSid,i+1)));await bulk.commit();
+   await retention.revokeAndDeleteSession({sessionId:blockedSid,confirmed:true},{uid});
+   await make().runBatch({after:before(blockedSid)});
+   const blocked=(await blockedJob.get()).data();
+   assert.equal(blocked.status,"attention");
+   assert.deepEqual(blocked.memoryCleanup,{scope:"known-direct-v1",status:"blocked",reason:"bounded-scope-exceeded"});
+   assert.ok((await db.getAll(...overflow)).every(x=>x.exists));
+   console.log("C1_S3_RETENTION_MEMORY_COMPOSITION_PASS");
+ }finally{
+   try{const cleanup=db.batch();for(const ref of fixtures)cleanup.delete(ref);await cleanup.commit();}
+   finally{await db.terminate();await deleteApp(app);}
+ }
+});

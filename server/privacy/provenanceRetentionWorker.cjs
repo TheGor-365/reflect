@@ -10,7 +10,10 @@ const valid = x => typeof x === "string" && ID.test(x);
 const {validateSweepClaim,requireSweep}=require("./provenanceRetentionSweepFence.cjs");
 const LIMIT = 10;
 const ATTEMPT_MS = 300000;
-function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.now,accountFenceEnabled=false}) {
+function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.now,accountFenceEnabled=false,demoMemoryCleanup=false}) {
+  // Explicitly scoped demo only. Legacy jobs retain their existing contract.
+  if(typeof demoMemoryCleanup!=="boolean")throw Error("invalid-demo-memory-cleanup");
+  if(demoMemoryCleanup)require("./memoryErasureWorker.cjs").createMemoryErasureWorker({db,locallyEnabled:true});
   // Validate dependencies before any queue reads.
   createProvenanceRetention({db,projectId,deleteField,clock,accountFenceEnabled});
   const fence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
@@ -59,21 +62,65 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
           if(!await active(tx,row.uid))return {skip:"stale"};
           const t=now();
           if(row.status!=="pending") return {skip:"stale"};
+          if(Object.hasOwn(row,"memoryCleanupRequired")&&row.memoryCleanupRequired!==true)
+            throw Error("invalid-retention-memory-scope");
+          if(row.memoryCleanupRequired===true&&!demoMemoryCleanup)return {skip:"stale"};
           if(!eligible(row,t)) return {skip:"backoff"};
           const a=attempt(row);
           if(a&&a.untilMs>t) return {skip:"busy"};
           checkSweep();
           tx.set(ref,{attempt:{owner,untilMs:t+ATTEMPT_MS}},{merge:true});
-          return {uid:row.uid,sessionId:row.sessionId};
+          return {uid:row.uid,sessionId:row.sessionId,memoryRequired:row.memoryCleanupRequired===true};
         });
         if(claimed.skip){health[claimed.skip]++;pending++;continue;}
-        const {uid,sessionId}=claimed;
+        const {uid,sessionId,memoryRequired}=claimed;
         const retention = createProvenanceRetention({db,projectId,deleteField,clock,workerAttempt:owner,sweepClaim:sweep,accountFenceEnabled});
-        let ok=false, finished=false;
+        let ok=false, finished=false, memoryObservation=null, memoryAttention=null;
+        // Every derived transaction must still own the same job and sweep.
+        const requireLease=async(tx,ownerId,sid)=>{
+          const checkSweep=await requireSweep(tx,db,sweep,clock);
+          const snap=await tx.get(ref), row=snap.exists?target(snap.data(),snapshot.id):null;
+          if(ownerId!==uid||sid!==sessionId||!row||row.memoryCleanupRequired!==true||
+             row.uid!==uid||row.sessionId!==sessionId||!await active(tx,uid))
+            throw Error("stale-retention-attempt");
+          const check=()=>{
+            checkSweep();
+            const a=attempt(row);
+            if(row.status!=="pending"||!a||a.owner!==owner||a.untilMs<=now())
+              throw Error("stale-retention-attempt");
+          };
+          check();return check;
+        };
         try {
           const turns=await retention.scrubDeletedSession({sessionId},{uid});
           const events=await retention.scrubDeletedSessionAcceptances({sessionId},{uid});
           finished=turns.done&&events.done;
+          if(memoryRequired&&finished){
+            const memory=require("./memoryErasureWorker.cjs").createMemoryErasureWorker({db,locallyEnabled:true,requireLease});
+            const scope={ownerId:uid,sessionId,scope:"deleted-session-derived-memory",confirmed:true};
+            try{
+              const discovery=await memory.discoverDeletedSessionTopicsPaged(scope);
+              if(discovery.topicIds.length){
+                await memory.eraseDeletedSessionTopic({...scope,topicId:discovery.topicIds[0]});
+                memoryObservation="topic-processed";
+              }else{
+                await memory.invalidateDeletedSessionCaches(scope);
+                // Separate snapshots cannot attest all derived or nested data.
+                memoryObservation="known-direct-pass-observed";
+                memoryAttention="residual-scope-unverified";
+              }
+              finished=false;
+            }catch(e){
+              const code=e?.message;
+              if(["memory-source-discovery-limit","memory-source-erasure-topic-limit",
+                "memory-source-erasure-source-limit","memory-cache-erasure-limit"].includes(code)){
+                memoryAttention="bounded-scope-exceeded";
+              }else if(typeof code==="string"&&/^(invalid-memory-|memory-(source|audit|projection)-|deleted-source-fence-required$|owner-memory-erasure-fenced$)/.test(code)){
+                memoryAttention="memory-integrity-or-fence";
+              }else throw e;
+              finished=false;
+            }
+          }
           ok=true;
         } catch { /* Never persist raw errors. */ }
         const outcome=await db.runTransaction(async tx=>{
@@ -84,18 +131,23 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
           if(row.status!=="pending"||row.uid!==uid||row.sessionId!==sessionId||
              !a||a.owner!==owner||a.untilMs<=t) return "stale";
           if(!await active(tx,uid))return "stale";
-          if(ok&&finished){
+          if((row.memoryCleanupRequired===true)!==memoryRequired)return "stale";
+          if(ok&&(finished||memoryAttention||memoryObservation)){
             const marker=await tx.get(db.doc(`_reflectAiPrivate/reflect-8fdc8/attemptOwners/${uid}/sessions/${sessionId}`));
             const state=marker.exists?marker.data():null;
             if(state?.provenanceRevoked!==true||state.turnCleanup?.done!==true||
                state.turnCleanup?.cursor!==null||state.acceptanceCleanup?.done!==true)
               throw Error("invalid-retention-progress");
           }
-          const patch=ok?{status:finished?"complete":"pending",retry:afterSuccess()}:
+          const patch=ok?{status:memoryAttention?"attention":finished?"complete":"pending",retry:afterSuccess()}:
             afterFailure(row,t);
+          if(memoryRequired&&ok&&(memoryObservation||memoryAttention)){
+            patch.memoryCleanup={scope:"known-direct-v1",status:memoryObservation||"blocked",
+              ...(memoryAttention?{reason:memoryAttention}:{})};
+          }
           checkSweep();
           tx.set(ref,{...patch,attempt:null},{merge:true});
-          return ok?(finished?"completed":"pending"):(patch.status==="attention"?"attention":"failed");
+          return ok?(memoryAttention?"attention":finished?"completed":"pending"):(patch.status==="attention"?"attention":"failed");
         });
         if(outcome==="completed") completed++;
         else if(outcome==="failed") failed++;
