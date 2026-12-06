@@ -4,14 +4,14 @@
  * background refresh, writes or calls to an external AI provider.
  * Client Firebase SDK reads are NOT independent server attestation.
  */
-import { doc, getDoc } from 'firebase/firestore';
+import { doc } from 'firebase/firestore';
 import { topicMemoryCheckpointEnabled } from './topicMemoryCheckpoint.js';
 import {
   planTopicSourceRead, resolveTopicSourceDocument,
   packageTopicSourceReadback
 } from './topicSourceResolver.r103b.js';
 
-import { memoryErasureRef, requireMemoryErasureClear } from './memoryErasureReadFence.js';
+import { memoryErasureRef, memorySourceCleanupRef, requireMemoryErasureClear, readMemoryDocument } from './memoryErasureReadFence.js';
 
 const ensure = (condition, code) => { if (!condition) throw new Error(code); };
 
@@ -41,9 +41,10 @@ export async function readTopicSourceCandidates({
   }
   const references = [...unique.values()];
   const erasureRef = memoryErasureRef(database, appId, ownerId);
-  await requireMemoryErasureClear(erasureRef);
+  const sourceCleanupRef = memorySourceCleanupRef(database, appId, ownerId);
+  await requireMemoryErasureClear(erasureRef, sourceCleanupRef);
   ensure(auth?.currentUser?.uid === ownerId, 'memory-source-owner-changed');
-  const snapshots = await Promise.all(references.map(ref => getDoc(ref)));
+  const snapshots = await Promise.all(references.map(ref => readMemoryDocument(ref)));
   ensure(auth?.currentUser?.uid === ownerId, 'memory-source-owner-changed');
   const current = new Map();
   let i = 0;
@@ -61,7 +62,7 @@ export async function readTopicSourceCandidates({
     ownerId, topicId, record,
     document: current.get(`${record.source.collection}/${record.source.documentId}`)
   }));
-  const latest = await Promise.all(references.map(ref => getDoc(ref)));
+  const latest = await Promise.all(references.map(ref => readMemoryDocument(ref)));
   ensure(auth?.currentUser?.uid === ownerId, 'memory-source-owner-changed');
   const reread = new Map();
   i = 0;
@@ -83,7 +84,7 @@ export async function readTopicSourceCandidates({
       old.archived === fresh.archived,
     'memory-source-concurrent-change');
   }
-  await requireMemoryErasureClear(erasureRef);
+  await requireMemoryErasureClear(erasureRef, sourceCleanupRef);
   ensure(auth?.currentUser?.uid === ownerId, 'memory-source-owner-changed');
   const report = packageTopicSourceReadback({ plan, resolved: original,
     maxTextChars, maxTotalBytes });

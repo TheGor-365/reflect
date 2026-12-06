@@ -5,7 +5,7 @@
  * conflicting concurrent writes cause a refusal instead of a false PASS.
  * Client-supplied Firebase environment alone is NOT independent attestation.
  */
-import { collection, doc, getDoc, getDocs, limit, orderBy, query, where }
+import { collection, doc, limit, orderBy, query, where }
   from 'firebase/firestore';
 import { topicMemoryCheckpointEnabled }
   from './topicMemoryCheckpoint.js';
@@ -13,7 +13,7 @@ import { MAX_AUDIT_EVENTS, MAX_AUDIT_SESSIONS,
   auditTopicMemorySnapshot, canonicalMemoryValue }
   from './topicMemoryAudit.r102c.js';
 
-import { memoryErasureRef, requireMemoryErasureClear } from './memoryErasureReadFence.js';
+import { memoryErasureRef, memorySourceCleanupRef, requireMemoryErasureClear, readMemoryDocument, readMemoryQuery } from './memoryErasureReadFence.js';
 
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const validId = value => typeof value === 'string' && ID.test(value);
@@ -41,18 +41,19 @@ export async function inspectTopicMemoryCheckpoint({
   const topicRef = doc(database, root, 'memoryTopics', topicId);
   const checkpointRef = doc(database, root, 'memoryProjections', topicId);
   const erasureRef = memoryErasureRef(database, appId, ownerId);
-  await requireMemoryErasureClear(erasureRef);
-  const headBeforeSnap = await getDoc(topicRef);
+  const sourceCleanupRef = memorySourceCleanupRef(database, appId, ownerId);
+  await requireMemoryErasureClear(erasureRef, sourceCleanupRef);
+  const headBeforeSnap = await readMemoryDocument(topicRef);
   ensure(headBeforeSnap.exists(), 'memory-audit-topic-missing');
   const head = read(headBeforeSnap);
   ensure(Number.isSafeInteger(head.lastSequence) && head.lastSequence >= 1 &&
     head.lastSequence <= MAX_AUDIT_EVENTS,
   'memory-audit-topic-too-large');
-  const cacheBefore = read(await getDoc(checkpointRef));
+  const cacheBefore = read(await readMemoryDocument(checkpointRef));
   const eventQuery = query(collection(database, root, 'memoryEvents'),
     where('topicId', '==', topicId), orderBy('sequence', 'asc'),
     limit(head.lastSequence + 1));
-  const queried = await getDocs(eventQuery);
+  const queried = await readMemoryQuery(eventQuery);
   ensure(queried.docs.length === head.lastSequence,
     'memory-audit-incomplete-ledger');
   const events = queried.docs.map(snapshot => {
@@ -66,15 +67,15 @@ export async function inspectTopicMemoryCheckpoint({
     sourceIds.every(validId), 'memory-audit-session-limit');
   const sessionsById = Object.create(null);
   for (const sessionId of sourceIds) {
-    sessionsById[sessionId] = read(await getDoc(
+    sessionsById[sessionId] = read(await readMemoryDocument(
       doc(database, root, 'sessions', sessionId)));
   }
-  const afterHead = read(await getDoc(topicRef));
-  const afterCache = read(await getDoc(checkpointRef));
+  const afterHead = read(await readMemoryDocument(topicRef));
+  const afterCache = read(await readMemoryDocument(checkpointRef));
   ensure(headFingerprint(afterHead) === headFingerprint(head) &&
     cacheFingerprint(afterCache) === cacheFingerprint(cacheBefore),
   'memory-audit-concurrent-write');
-  await requireMemoryErasureClear(erasureRef);
+  await requireMemoryErasureClear(erasureRef, sourceCleanupRef);
   return auditTopicMemorySnapshot({ ownerId, topicId, topic: head,
     events, checkpoint: cacheBefore, sessionsById });
 }

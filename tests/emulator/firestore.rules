@@ -11,7 +11,8 @@ service cloud.firestore {
     }
 
     function memoryNotFenced(userId) {
-      return !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(userId)/memoryControl/erasure);
+      return !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(userId)/memoryControl/erasure)
+        && !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(userId)/memoryControl/sourceCleanup);
     }
 
     // Only the known v1 Reflect app namespace is present in this client.
@@ -47,6 +48,9 @@ service cloud.firestore {
 
       // Owner-readable exact Admin-only marker, never client-writable.
       match /memoryControl/erasure {
+        allow get: if ownsReflectSpace(userId);
+      }
+      match /memoryControl/sourceCleanup {
         allow get: if ownsReflectSpace(userId);
       }
       // Synthetic QA only: owner may read client-visible memory.

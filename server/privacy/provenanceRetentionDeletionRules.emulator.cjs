@@ -355,7 +355,16 @@ test("C1 S3 deletion candidate excludes memory writers and protects erasure mark
    const retention=createProvenanceRetention({db,projectId:"reflect-ai-staging",deleteField:()=>FieldValue.delete(),demoMemoryCleanup:true});
    await assert.rejects(retention.revokeAndDeleteSession({sessionId:"missing",confirmed:true},{uid:owner.uid}),/session-not-found/);
    assert.equal((await db.doc(pending).get()).exists,false);
-   await retention.revokeAndDeleteSession({sessionId:"deleted-source",confirmed:true},{uid:owner.uid});
+   // The disconnected SDK can retain old data and cached marker absence.
+   // Server-only reads must fail rather than returning that cached state.
+   await fs.disableNetwork(owner.store);
+   try{
+     await retention.revokeAndDeleteSession({sessionId:"deleted-source",confirmed:true},{uid:owner.uid});
+     const cached=await fs.getDocFromCache(ref(root+"/memoryEvents/existing"));
+     assert.equal(cached.exists(),true);assert.equal(cached.metadata.fromCache,true);
+     await assert.rejects(fs.getDocFromServer(ref(pending)),e=>e.code==="unavailable");
+     await assert.rejects(fs.getDocFromServer(ref(root+"/memoryEvents/existing")),e=>e.code==="unavailable");
+   }finally{await fs.enableNetwork(owner.store);}
    assert.equal((await db.doc(deleted).get()).exists,false);
    assert.equal((await db.doc(marker).get()).exists,false);
    assert.deepEqual((await fs.getDocFromServer(ref(pending))).data(),{schemaVersion:1,ownerId:owner.uid,state:"source-cleanup-unverified"});
@@ -374,6 +383,7 @@ test("C1 S3 deletion candidate excludes memory writers and protects erasure mark
    await retention.revokeAndDeleteSession({sessionId:"deleted-source",confirmed:true},{uid:owner.uid});
    assert.equal((await db.doc(pending).get()).data().state,"source-cleanup-unverified");
    console.log("C1_S3_SOURCE_CLEANUP_RULES_FENCE_PASS");
+   console.log("C1_S3_SOURCE_CLEANUP_OFFLINE_SDK_PASS");
    // Synthetic fixture reset ONLY, so the pre-existing whole-owner erasure
    // scenario still independently exercises its own marker.
    await db.doc(pending).delete();
