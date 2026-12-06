@@ -248,3 +248,38 @@ describe('R10 v2 archives are inspectable but cannot restore append-only memory'
     expect(check.canRestore).toBe(true);
   });
 });
+
+
+describe('C1 demo restore admission', () => {
+  it('closed admission prevents any transaction or document allocation', async () => {
+    await expect(restoreMissingOwnerDocsInDemo(inspect(),{uid:owner,assertCurrent:()=>{
+      throw Error('account-admission-blocked');
+    }})).rejects.toThrow('account-admission-blocked');
+    expect(doc).not.toHaveBeenCalled();
+    expect(runTransaction).not.toHaveBeenCalled();
+  });
+  it('closure during a document read aborts the entire restore before staging writes', async () => {
+    let open=true;
+    const tx={get:vi.fn(async()=>{open=false;return {exists:()=>false};}),set:vi.fn()};
+    runTransaction.mockImplementationOnce((_db,work)=>work(tx));
+    await expect(restoreMissingOwnerDocsInDemo(inspect(),{uid:owner,assertCurrent:()=>{
+      if(!open)throw Error('account-admission-blocked');
+    }})).rejects.toThrow('account-admission-blocked');
+    expect(tx.get).toHaveBeenCalledOnce();
+    expect(tx.set).not.toHaveBeenCalled();
+  });
+  it('SDK retry cannot restore after admission closes', async () => {
+    let open=true;
+    const first={get:vi.fn(async()=>({exists:()=>false})),set:vi.fn()};
+    const second={get:vi.fn(),set:vi.fn()};
+    runTransaction.mockImplementationOnce(async (_db,work)=>{
+      await work(first);open=false;return work(second);
+    });
+    await expect(restoreMissingOwnerDocsInDemo(inspect(),{uid:owner,assertCurrent:()=>{
+      if(!open)throw Error('account-admission-blocked');
+    }})).rejects.toThrow('account-admission-blocked');
+    expect(first.set).toHaveBeenCalledTimes(3);
+    expect(second.get).not.toHaveBeenCalled();
+    expect(second.set).not.toHaveBeenCalled();
+  });
+});

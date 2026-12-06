@@ -1,4 +1,5 @@
 "use strict";
+const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.cjs");
 
 /**
  * Stage05B: server-side paid-AI entitlement for isolated Firebase staging.
@@ -13,12 +14,14 @@ const MODEL = "grok-4.3";
 const MAX_VALIDITY_MS = 31 * 24 * 60 * 60 * 1000;
 const UID_PATTERN = /^[A-Za-z0-9_-]{6,128}$/;
 
-function createStagingEntitlementVerifier({ db, projectId, getUser, clock = Date.now }) {
+function createStagingEntitlementVerifier({ db, projectId, getUser, clock = Date.now, accountFenceEnabled = false }) {
   if (projectId !== STAGE_PROJECT || !db || db.projectId !== STAGE_PROJECT ||
       typeof db.collection !== "function" || typeof getUser !== "function" ||
       typeof clock !== "function") {
     throw new Error("Stage05B requires isolated staging Auth and Firestore");
   }
+  const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
+  if(accountFence && typeof db.runTransaction!=="function") throw Error("unsafe-account-fence");
   const collection = db.collection(PRIVATE_ROOT).doc(PRIVATE_NAMESPACE)
     .collection("entitlements");
   return async function authorizeAccount(auth) {
@@ -33,7 +36,10 @@ function createStagingEntitlementVerifier({ db, projectId, getUser, clock = Date
           auth?.firebase?.sign_in_provider === "anonymous") {
         return false;
       }
-      const snapshot = await collection.doc(uid).get();
+      const snapshot = accountFence ? await db.runTransaction(async tx=>{
+        await accountFence.requireActive(tx,uid);
+        return tx.get(collection.doc(uid));
+      }) : await collection.doc(uid).get();
       const entitlement = snapshot.exists ? snapshot.data() : null;
       const expiresAt = entitlement?.expiresAt?.toMillis?.();
       const now = clock();

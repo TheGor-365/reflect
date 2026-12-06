@@ -1,4 +1,5 @@
 "use strict";
+const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.cjs");
 
 /**
  * M3 server-only, unconnected and OFF by default.
@@ -123,11 +124,13 @@ function sameDigest(expected, actual) {
   return timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(actual, "hex"));
 }
 
-function createSessionMemoryAdapter({ db, consentStore, projectId }) {
+function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceEnabled = false }) {
   if (projectId !== PROJECT_ID || !db || typeof db.doc !== "function" ||
       !consentStore || typeof consentStore.check !== "function") {
     fail("unsafe-environment");
   }
+  const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
+  if(accountFence && typeof db.runTransaction!=="function") fail("unsafe-environment");
   async function load(args, { requireCommitted, approvedDigest } = {}) {
     const target = safeSourcePrincipal(
       args?.principal, args?.grantId, args?.sourceId,
@@ -138,7 +141,11 @@ function createSessionMemoryAdapter({ db, consentStore, projectId }) {
       fail("permission-denied");
     }
     const path = `artifacts/${NAMESPACE}/users/${target.uid}/sessions/${target.sourceId}`;
-    const snapshot = await db.doc(path).get().catch(() => fail("unavailable"));
+    const ref=db.doc(path);
+    const snapshot = accountFence ? await db.runTransaction(async tx=>{
+      await accountFence.requireActive(tx,target.uid);
+      return tx.get(ref);
+    }).catch(()=>fail("permission-denied")) : await ref.get().catch(()=>fail("unavailable"));
     if (!snapshot?.exists) fail("not-found");
     const session = snapshot.data();
     if (!plain(session) ||
@@ -162,6 +169,7 @@ function createSessionMemoryAdapter({ db, consentStore, projectId }) {
     if (await consentStore.check(target).catch(() => false) !== true) {
       fail("permission-denied");
     }
+    if(accountFence) await db.runTransaction(tx=>accountFence.requireActive(tx,target.uid)).catch(()=>fail("permission-denied"));
     return { target, selected, digest };
   }
 
@@ -192,7 +200,48 @@ function createSessionMemoryAdapter({ db, consentStore, projectId }) {
       authorizedAt: "pre-egress", store: false
     });
   }
-  return Object.freeze({ preview, authorize });
+  // The stored snapshot is the exact session snapshot already read by
+  // recovery.persistReply in the transaction that will append the answer.
+  async function authorizeSnapshot(tx,args,stored,replyText=null) {
+    const target=safeSourcePrincipal(args?.principal,args?.grantId,args?.sourceId,args?.requestId,args?.message);
+    if(typeof consentStore.checkInTransaction!=="function"||
+       typeof tx?.get!=="function"||stored?.exists!==true||
+       typeof args.approvedDigest!=="string"||!SHA256_HEX.test(args.approvedDigest))
+      fail("permission-denied");
+    const session=stored.data();
+    if(!plain(session)||(session.ownerUid!=null&&session.ownerUid!==target.uid)||
+       (session.uid!=null&&session.uid!==target.uid))fail("permission-denied");
+    let history=session.chatHistory;
+    if(replyText!==null){
+      const answerId="assistant-"+args.requestId;
+      if(typeof replyText!=="string"||!replyText.trim()||!Array.isArray(history)||
+         history.filter(t=>t?.id===answerId).length!==1)fail("permission-denied");
+      const answer=history.at(-1);
+      if(answer?.id!==answerId||answer.role!=="assistant"||
+         answer.sourceTurnId!=="user-"+args.requestId||answer.content!==replyText.trim())
+        fail("permission-denied");
+      history=history.slice(0,-1);
+    }
+    const selected=boundedPreviousTurns(history,{
+      requestId:args.requestId,message:args.message,requireCommitted:true,contextLevel:args.contextLevel
+    });
+    const digest=digestFor({uid:target.uid,sourceId:target.sourceId,requestId:args.requestId,
+      message:args.message,turns:selected.turns,contextLevel:args.contextLevel});
+    if(!selected.turns.length||!sameDigest(args.approvedDigest,digest)||
+       await consentStore.checkInTransaction(tx,target)!==true)fail("permission-denied");
+    return true;
+  }
+  const authorizeCommit=(tx,args,stored)=>authorizeSnapshot(tx,args,stored);
+  async function authorizeDelivery(args,replyText){
+    const target=safeSourcePrincipal(args?.principal,args?.grantId,args?.sourceId,args?.requestId,args?.message);
+    if(typeof replyText!=="string"||!replyText.trim()||typeof db.runTransaction!=="function")fail("permission-denied");
+    const ref=db.doc(`artifacts/${NAMESPACE}/users/${target.uid}/sessions/${target.sourceId}`);
+    return db.runTransaction(async tx=>{
+      if(await consentStore.checkInTransaction(tx,target)!==true)fail("permission-denied");
+      return authorizeSnapshot(tx,args,await tx.get(ref),replyText);
+    });
+  }
+  return Object.freeze({ preview, authorize, authorizeCommit, authorizeDelivery });
 }
 
 module.exports = {

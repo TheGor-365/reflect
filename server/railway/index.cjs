@@ -84,18 +84,30 @@ function mapAuthError(error) {
 function createRequestListener({
   ready, allowProvider, authorizeAccount, verifyAuth, verifyAppCheck,
   checkRuntime, checkProvider, handleReply,
-  attemptRecoveryEnabled = false, handleAttemptStatus,
-  contextReplyEnabled = false, handleContextReply = null
+  attemptRecoveryEnabled = false, handleAttemptStatus, handleRecoveryReply = null,
+  contextReplyEnabled = false, handleContextReply = null,
+  requireDeliveryActive = null
 }) {
   if (typeof ready !== "function" || typeof allowProvider !== "function" ||
       typeof authorizeAccount !== "function" || typeof checkRuntime !== "function" ||
       typeof checkProvider !== "function" ||
       typeof verifyAuth !== "function" ||
-      typeof verifyAppCheck !== "function" || typeof handleReply !== "function") {
+      typeof verifyAppCheck !== "function" || typeof handleReply !== "function" ||
+      (requireDeliveryActive !== null && typeof requireDeliveryActive !== "function") ||
+      (handleRecoveryReply !== null && typeof handleRecoveryReply !== "function")) {
     throw Error("Stage04H requires explicit injected server dependencies");
   }
   if (contextReplyEnabled && typeof handleContextReply !== "function") {
     throw Error("M3d reply needs an explicit trusted server handler");
+  }
+  async function deliver(res,output,origin,uid){
+    if(requireDeliveryActive){
+      try{if(await requireDeliveryActive(uid)!==true)throw new PolicyError("permission-denied");}
+      catch(error){throw new PolicyError(error instanceof PolicyError && error.code==="permission-denied"?"permission-denied":"unavailable");}
+    }
+    // No asynchronous gap between the last observed authorization and write.
+    // This is not atomic with a remote revocation commit or socket delivery.
+    return respond(res,200,output,origin);
   }
   return async (req, res) => {
     const origin = req.headers.origin;
@@ -112,16 +124,18 @@ function createRequestListener({
     const providerDiagnostics = req.url === "/v1/ai/provider-diagnostics";
     const attemptStatus = attemptRecoveryEnabled &&
       req.url === "/v1/ai/attempt-status";
+    const recoveryReply = attemptRecoveryEnabled &&
+      req.url === "/v1/ai/reply-recovery";
     const contextReply = contextReplyEnabled &&
       req.url === "/v1/ai/session-memory-reply";
     if (req.method === "OPTIONS" &&
         (req.url === "/v1/ai/reply" || diagnostics || providerDiagnostics ||
-         attemptStatus || contextReply)) {
+         attemptStatus || recoveryReply || contextReply)) {
       return respond(res, 204, {}, origin);
     }
     if (req.method !== "POST" ||
         (req.url !== "/v1/ai/reply" && !diagnostics && !providerDiagnostics &&
-         !attemptStatus && !contextReply)) {
+         !attemptStatus && !recoveryReply && !contextReply)) {
       return respond(res, 404, { error: "not-found" }, origin);
     }
     if (!ready()) {
@@ -188,7 +202,7 @@ function createRequestListener({
           throw new PolicyError("unavailable");
         }
         const result = await handleAttemptStatus(data, auth.uid);
-        return respond(res, 200, result, origin);
+        return await deliver(res,result,origin,auth.uid);
       }
       // A second independent, default-OFF egress gate protects real
       // credentials even if a private Firestore runtime flag were mis-set.
@@ -196,13 +210,17 @@ function createRequestListener({
       if (!allowProvider()) {
         return respond(res, 503, { error: "provider-disabled" }, origin);
       }
-      const selectedHandler = contextReply ? handleContextReply : handleReply;
+      // Never fall back from the server-persisted recovery path to a
+      // legacy paid request. Preserve the same final delivery guard.
+      const selectedHandler = contextReply ? handleContextReply :
+        recoveryReply ? handleRecoveryReply : handleReply;
+      if (typeof selectedHandler !== "function") throw new PolicyError("unavailable");
       const output = await selectedHandler({
         auth: { uid: auth.uid },
         app: { appId: app.appId, alreadyConsumed: app.alreadyConsumed },
         data
       });
-      return respond(res, 200, output, origin);
+      return await deliver(res,output,origin,auth.uid);
     } catch (error) {
       // The provider adapter attaches only a numeric upstream HTTP status
       // as non-enumerable internal metadata. The exact user-facing category
@@ -234,8 +252,40 @@ function createRequestListener({
   };
 }
 
+// Isolated wiring candidate: only explicit trusted dependencies can exercise
+// the privacy route in tests. Environment activation remains hard-blocked.
+function createPrivacyDeletionRoute({ db, auth, appCheck, deleteField,
+  projectId, locallyEnabled = false, accountFenceEnabled = false } = {}) {
+  const { createTrustedSessionDeletion } = require("../privacy/provenanceRetentionDeletionAuth.cjs");
+  return createTrustedSessionDeletion({
+    db, auth, appCheck, deleteField, projectId, locallyEnabled, accountFenceEnabled
+  });
+}
+
+// Single construction path for ordinary R7/R8 runtime and isolated SDK QA.
+ // Both handlers reserve against the same db/project ledger; legacy never
+ // claims a recovery receipt or enables structured evidence v2.
+function createRailwayReplyHandlers({attemptRecoveryEnabled=false,evidenceV2Enabled=false,...options}){
+  if(evidenceV2Enabled&&!attemptRecoveryEnabled)throw Error("Evidence v2 requires recovery");
+  return {
+    handleReply:createHostedHandler({...options,attemptRecoveryEnabled:false,evidenceV2Enabled:false}),
+    handleRecoveryReply:attemptRecoveryEnabled?createHostedHandler({...options,attemptRecoveryEnabled:true,evidenceV2Enabled}):null
+  };
+}
+
 function createRuntime() {
+  if (process.env.REFLECT_ACCOUNT_FENCE_ENABLED === "yes") {
+    throw Error("AD3 account fence activation blocked pending coordinated review");
+  }
   const enabled = process.env.REFLECT_AI_ENABLED === "yes";
+  // R139 privacy lifecycle has not passed activation review. Refuse even an
+  // accidentally configured flag; no secret loading or live route yet.
+  if (process.env.REFLECT_GOAL_ACCEPTANCE_ENABLED === "yes") {
+    throw Error("R139 goal acceptance activation blocked pending privacy review");
+  }
+  if (process.env.REFLECT_SESSION_DELETION_ENABLED === "yes") {
+    throw Error("R139 session deletion activation blocked pending privacy review");
+  }
   const outboundEnabled = process.env.REFLECT_XAI_OUTBOUND_ENABLED === "yes";
   // This is distinct from the paid Grok toggle and OFF unless explicitly approved.
   const consentEnabled = process.env.REFLECT_CONTEXT_CONSENT_API_ENABLED === "yes";
@@ -291,6 +341,7 @@ function createRuntime() {
   let checkRuntime = async () => false;
   let checkProvider = async () => "provider-unavailable";
   let handleReply = async () => { throw new Error("AI disabled"); };
+  let handleRecoveryReply = null;
   let handleContextReply = null;
   let handleAttemptStatus = async () => { throw new Error("AI disabled"); };
   let consentRoute = null;
@@ -314,13 +365,15 @@ function createRuntime() {
       credential: cert(credentialJson), projectId: STAGE_PROJECT
     });
     const db = getFirestore(app);
-    const handler = createHostedHandler({
+    const handlerOptions = {
       db, projectId: STAGE_PROJECT, appId: STAGE_APP_ID,
       readSecret: () => providerKey, transport: fetch,
-      // Separate default-OFF staging flag; existing Grok stays operational.
-      interactionEnabled: process.env.REFLECT_AI_INTERACTION_V1_ENABLED === "yes",
-      attemptRecoveryEnabled, evidenceV2Enabled
+      interactionEnabled: process.env.REFLECT_AI_INTERACTION_V1_ENABLED === "yes"
+    };
+    const handlers = createRailwayReplyHandlers({
+      ...handlerOptions, attemptRecoveryEnabled, evidenceV2Enabled
     });
+    handleRecoveryReply = handlers.handleRecoveryReply;
     authorizeAccount = createStagingEntitlementVerifier({
       db, projectId: STAGE_PROJECT, getUser: uid => getAuth(app).getUser(uid)
     });
@@ -344,7 +397,7 @@ function createRuntime() {
       // Preserve the SDK response shape; every route checks this marker.
       return firstUse ? result : { ...result, alreadyConsumed: true };
     };
-    handleReply = handler;
+    handleReply = handlers.handleReply;
     if (attemptRecoveryEnabled) {
       const { createAiTurnRecovery, validateStatusBody } =
         require("../ai/aiTurnRecovery.cjs");
@@ -410,10 +463,28 @@ function createRuntime() {
     ready: () => ready, allowProvider: () => outboundEnabled,
     authorizeAccount, checkRuntime, checkProvider,
     verifyAuth, verifyAppCheck, handleReply,
-    attemptRecoveryEnabled, handleAttemptStatus,
+    attemptRecoveryEnabled, handleAttemptStatus, handleRecoveryReply,
     contextReplyEnabled, handleContextReply
   });
+  return createRuntimeDispatcher({ aiRoute, consentRoute, previewRoute, memoryPreviewRoute });
+}
+
+// No environment or credential access in the dispatcher. Privacy route
+// composition can be verified without enabling AI or loading provider secrets.
+function createRuntimeDispatcher({ aiRoute, consentRoute = null, previewRoute = null,
+  memoryPreviewRoute = null, deletionRoute = null, goalRoute = null }) {
+  if (typeof aiRoute !== "function" ||
+      ![consentRoute, previewRoute, memoryPreviewRoute, deletionRoute, goalRoute].every(
+        route => route === null || typeof route === "function")) {
+    throw Error("invalid runtime routes");
+  }
   return (req, res) => {
+    if (deletionRoute && req.url === "/v1/privacy/session-deletion") {
+      return deletionRoute(req, res);
+    }
+    if (goalRoute && req.url === "/v1/ai/goal-acceptance") {
+      return goalRoute(req, res);
+    }
     // Exact route match; no wildcard routes, query strings, or fallthrough.
     if (consentRoute && req.url === "/v1/privacy/context-consent") {
       return consentRoute(req, res);
@@ -440,4 +511,4 @@ if (require.main === module) {
     process.stdout.write("Reflect Stage04H staging API listening; no request bodies logged.\n");
   });
 }
-module.exports = { createRequestListener, createRuntime, STAGE_ORIGIN };
+module.exports = { createRequestListener, createRuntime, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN };

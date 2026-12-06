@@ -1,7 +1,11 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import Mindspace from './Mindspace';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
+import { createDemoOwnerAdmission } from '../../security/accountDeletionAdmission';
+import { createAccountDeletionRecovery } from '../../security/accountDeletionRecovery.mjs';
 import { saveMindLink, removeMindLink, renameMindTopic, saveMindZone } from './mindspaceOperations';
 
 vi.mock('./mindspaceOperations',()=>({
@@ -224,5 +228,80 @@ test('UX R4 owner can override proposed topic position without modifying source 
   await waitFor(()=>expect(saveMindZone).toHaveBeenCalledExactlyOnceWith({
     userId:'synthetic-owner',sourceSessionId:'s-1',zoneId:'analysis'
   }));
+  expect(saveMindLink).not.toHaveBeenCalled();
+});
+
+function admittedMindspace(waiting=Promise.resolve(),records=sessions){
+  const uid='synthetic-owner',scope=createOwnerDeletionScope(uid),rows=new Map();
+  const storage={getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v)};
+  const recovery=createAccountDeletionRecovery({storage});
+  let held=false;
+  const locks={request:vi.fn(async(name,{mode,signal},cb)=>{
+    expect(mode).toBe('shared');await waiting;
+    if(signal.aborted)throw Error('queued-aborted');
+    held=true;try{return await cb({name,mode});}finally{held=false;}
+  })};
+  const admission=createDemoOwnerAdmission({enabled:true,origin:'http://127.0.0.1:18081',
+    ownerUid:uid,auth:{currentUser:{uid}},storage,locks,scope,
+    transport:{start:vi.fn(),retry:vi.fn(),checkStatus:vi.fn()},waitMs:3000});
+  render(<OwnerDeletionBoundary scope={admission.workspaceScope} ownerUid={uid}>
+    <Mindspace sessions={records} goals={goals} userId={uid}/>
+  </OwnerDeletionBoundary>);
+  return {locks,held:()=>held,intent:()=>recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true})};
+}
+const selectWork=()=>fireEvent.click(screen.getByRole('button',{name:/Тема: Работа и развитие/}));
+const linkWork=()=>{
+  selectWork();
+  fireEvent.click(screen.getByRole('button',{name:/Связать с темой или целью/}));
+  fireEvent.click(screen.getByRole('button',{name:/Тема: Отдых и ресурс/}));
+  fireEvent.click(screen.getByRole('button',{name:'Подтвердить связь'}));
+};
+const renameWork=()=>{
+  selectWork();
+  fireEvent.click(screen.getByRole('button',{name:/Изменить подпись на карте/}));
+  fireEvent.change(screen.getByRole('textbox',{name:/Подпись темы на карте/}),{target:{value:'Synthetic alias'}});
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить подпись'}));
+};
+const zoneWork=()=>{
+  selectWork();
+  fireEvent.click(screen.getByRole('combobox',{name:'Зона темы на карте'}));
+  fireEvent.click(screen.getByRole('option',{name:'Анализ и решения'}));
+  fireEvent.click(screen.getByRole('button',{name:'Закрепить зону'}));
+};
+const linkedSessions=[{...sessions[0],mindLinks:[{
+  id:'ml-session-s-2',targetKind:'session',targetId:'s-2',relation:'related',
+  note:'Synthetic',author:'user',status:'confirmed'
+}]},sessions[1]];
+const removeWork=()=>{
+  selectWork();
+  fireEvent.click(screen.getByRole('button',{name:/Перекликаются/}));
+  fireEvent.click(screen.getByRole('button',{name:'Удалить связь'}));
+  fireEvent.click(screen.getByRole('button',{name:'Да, удалить связь'}));
+};
+test.each([
+  ['link',saveMindLink,linkWork,sessions],
+  ['alias',renameMindTopic,renameWork,sessions],
+  ['zone',saveMindZone,zoneWork,sessions],
+  ['remove',removeMindLink,removeWork,linkedSessions]
+])('C1 %s holds shared admission until actual returned promise settles',async(_name,op,action,records)=>{
+  const tab=admittedMindspace(Promise.resolve(),records);
+  let finish;
+  op.mockImplementationOnce(args=>{
+    expect(tab.held()).toBe(true);args.assertCurrent();
+    return new Promise(r=>{finish=r;});
+  });
+  action();
+  await waitFor(()=>expect(op).toHaveBeenCalledOnce());
+  expect(tab.held()).toBe(true);
+  await act(async()=>finish(true));
+  expect(tab.held()).toBe(false);
+  expect(tab.locks.request).toHaveBeenCalledOnce();
+});
+test('C1 queued semantic link never dispatches after recovery intent',async()=>{
+  let release;const tab=admittedMindspace(new Promise(r=>{release=r;}));
+  linkWork();
+  await waitFor(()=>expect(tab.locks.request).toHaveBeenCalledOnce());
+  tab.intent();await act(async()=>release());
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
   expect(saveMindLink).not.toHaveBeenCalled();
 });

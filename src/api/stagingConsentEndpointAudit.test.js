@@ -27,7 +27,7 @@ beforeEach(() => {
     uid: 'owner-synthetic',
     getIdToken: vi.fn(async () => 'synthetic-firebase-id-token')
   };
-  getLimitedUseToken
+  getLimitedUseToken.mockReset()
     .mockResolvedValueOnce({ token: 'limited-token-A' })
     .mockResolvedValueOnce({ token: 'limited-token-B' });
   vi.stubGlobal('fetch', vi.fn()
@@ -146,4 +146,26 @@ test('unknown private server error is masked from user', async () => {
     .mockResolvedValueOnce(response(500, { error: 'DO_NOT_LEAK_SECRET' }));
   await expect(auditStagingConsentEndpoint())
     .rejects.toThrow('consent-audit-unavailable');
+});
+
+
+test('C1 owner replacement during unsigned probe stops before tokens', async () => {
+  fetch.mockReset().mockImplementationOnce(async()=>{
+    auth.currentUser={uid:'other-owner',getIdToken:vi.fn()};
+    return denied();
+  });
+  await expect(auditStagingConsentEndpoint({expectedOwner:'owner-synthetic'})).rejects.toThrow();
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(getLimitedUseToken).not.toHaveBeenCalled();
+});
+
+test('C1 admission closes during fresh attestation before no-op revoke', async () => {
+  let open=true;
+  getLimitedUseToken.mockReset().mockResolvedValueOnce({token:'first'})
+    .mockImplementationOnce(async()=>{open=false;return {token:'second'};});
+  await expect(auditStagingConsentEndpoint({expectedOwner:'owner-synthetic',assertCurrent:()=>{
+    if(!open)throw Error('account-admission-blocked');
+  }})).rejects.toThrow('account-admission-blocked');
+  expect(fetch).toHaveBeenCalledTimes(3);
+  expect(fetch.mock.calls.every(([,options])=>JSON.parse(options.body).action==='list')).toBe(true);
 });

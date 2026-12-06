@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { LockKeyhole, ShieldCheck } from 'lucide-react';
 import { requestContextConsent, CONTEXT_SCOPE } from '../../api/contextConsentService';
 import {
@@ -6,6 +6,9 @@ import {
 } from '../../api/sessionMemoryPreviewService';
 import { sessionMemoryReplyUiEnabled } from '../../api/sessionMemoryReplyService';
 import { contextLevelPolicy } from '../../api/contextLevels';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
+import { useConsentInvalidation } from '../../security/consentInvalidation';
 
 /**
  * M3d.2a: owner-driven, preview-only inspector. Never sends any transcript
@@ -24,13 +27,27 @@ export default function SessionMemoryReview({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const generation = useRef(0);
+  const ownerScope = useOwnerDeletionScope();
+  const {epoch,online}=useConsentInvalidation();
+  const binding = useMemo(() => ({userId, sessionId, draftMessage, contextLevel, ownerScope, epoch, online}),
+    [userId, sessionId, draftMessage, contextLevel, ownerScope, epoch, online]);
+  const activeBinding = useRef(binding);
+  activeBinding.current = binding;
+  const pendingLookup = useRef(null);
+  const current = () => activeBinding.current === binding && online && navigator.onLine !== false && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
 
   useEffect(() => {
     generation.current++;
+    activeBinding.current = binding;
+    pendingLookup.current = null;
     setGrant(null); setPreview(null); setAcknowledged(false);
     setExternalApproved(false); setSubmitted(false);
     setBusy(false); setNotice('');
-  }, [userId, sessionId, draftMessage, contextLevel]);
+    return () => { if (activeBinding.current === binding) activeBinding.current = null; };
+  }, [binding]);
 
   if (!sessionMemoryPreviewUiEnabled || !userId || !sessionId) return null;
 
@@ -41,19 +58,23 @@ export default function SessionMemoryReview({
   const draftReady = bytes > 0 && bytes <= 2000;
   const safeGrant = grant && grant.sourceId === sessionId &&
     grant.scope === CONTEXT_SCOPE && grant.expiresAtMs > Date.now();
-  const canInteract = !disabled && !busy && !submitted;
+  const canInteract = current() && !disabled && !busy && !submitted;
   const failMessage = 'Просмотр не подтверждён. Разрешение могло истечь или быть отозвано. ' +
     'Проверьте его заново; история не отправлялась в Grok.';
 
   const refreshGrant = async () => {
-    if (!canInteract) return;
+    if (!canInteract || !current() || pendingLookup.current === binding) return;
+    pendingLookup.current = binding;
     const marker = generation.current;
     setGrant(null); setPreview(null); setAcknowledged(false);
     setExternalApproved(false);
     setBusy(true); setNotice('');
     try {
-      const result = await requestContextConsent({ action: 'list' });
-      if (marker !== generation.current) return;
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertCurrent();
+        return requestContextConsent({ action: 'list' }, {expectedOwner:userId, assertCurrent});
+      });
+      if (!current() || marker !== generation.current) return;
       const valid = (result.grants || []).filter(item =>
         item.sourceId === sessionId && item.scope === CONTEXT_SCOPE &&
         Number.isSafeInteger(item.expiresAtMs) && item.expiresAtMs > Date.now()
@@ -65,31 +86,46 @@ export default function SessionMemoryReview({
         setGrant(valid[0]);
         setNotice('Разрешение найдено. Просмотр выбранных фрагментов требует отдельного нажатия.');
       }
-    } catch { if (marker === generation.current) setNotice(failMessage); }
-    finally { if (marker === generation.current) setBusy(false); }
+    } catch { if (current() && marker === generation.current) setNotice(failMessage); }
+    finally {
+      if (pendingLookup.current === binding) pendingLookup.current = null;
+      if (current() && marker === generation.current) setBusy(false);
+    }
   };
 
   const inspect = async () => {
-    if (!canInteract || !draftReady || !safeGrant) return;
+    if (!current() || !canInteract || pendingLookup.current === binding || !draftReady || !safeGrant) return;
     const marker = generation.current;
     const requestId = globalThis.crypto?.randomUUID?.();
     if (!requestId) { setNotice('Предпросмотр на этом устройстве недоступен.'); return; }
+    pendingLookup.current = binding;
+    const assertPreviewCurrent = () => {
+      assertCurrent();
+      if (marker !== generation.current || grant.expiresAtMs <= Date.now()) throw Error('permission-denied');
+    };
     setBusy(true); setPreview(null); setAcknowledged(false);
     setExternalApproved(false); setNotice('');
     try {
-      const result = await requestSessionMemoryPreview({
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertPreviewCurrent();
+        return requestSessionMemoryPreview({
         grantId: grant.grantId, sourceId: sessionId, requestId,
         message: draftMessage.trim(),
-        ...(contextLevel === undefined ? {} : { contextLevel })
+          ...(contextLevel === undefined ? {} : { contextLevel })
+        }, {expectedOwner:userId, assertCurrent:assertPreviewCurrent});
       });
-      if (marker !== generation.current) return;
+      if (!current() || marker !== generation.current) return;
+      if (grant.expiresAtMs <= Date.now()) throw Error('permission-denied');
       if (contextLevel !== undefined && result.contextLevel !== contextLevel) {
         throw new Error('preview-tier-mismatch');
       }
       setPreview(result);
       setNotice('Выдержки получены только с сервера Reflect. В Grok они не отправлялись.');
-    } catch { if (marker === generation.current) setNotice(failMessage); }
-    finally { if (marker === generation.current) setBusy(false); }
+    } catch { if (current() && marker === generation.current) setNotice(failMessage); }
+    finally {
+      if (pendingLookup.current === binding) pendingLookup.current = null;
+      if (current() && marker === generation.current) setBusy(false);
+    }
   };
 
   const sendWithHistory = async () => {
@@ -146,8 +182,9 @@ export default function SessionMemoryReview({
         </div>
         {!draftReady && <p>Чтобы проверить контекст, сначала напишите
           сообщение в поле ввода (не больше 2000 байт).</p>}
+        {!online && <p role="status">Нет сети. После восстановления проверьте разрешение заново.</p>}
         {notice && <p role="status">{notice}</p>}
-        {preview && safeGrant && (
+        {online && preview && safeGrant && (
           <section aria-label="Просмотр разрешённой истории">
             <p>Источники: {preview.turns.length} ·
               объём {preview.totalBytes} байт.

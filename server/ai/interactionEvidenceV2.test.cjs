@@ -72,6 +72,12 @@ test("M7c: v2 inherits explicit ty/vy natural-person rules, not implicit diary m
     assert.equal(req.body.input.length,2);
     assert.equal(req.body.store,false);
     assert.equal(req.body.text.format.name,"reflect_interaction_v2");
+    assert.match(system,/Не обрывай слово/);
+    assert.match(system,/желательно не более 180 символов/);
+    assert.deepEqual(req.body.input.map(x=>x.role),["system","user"]);
+    assert.equal(req.body.max_output_tokens,1024);
+    assert.equal(req.body.text.format.schema.properties.insights.items.maxLength,240);
+    assert.equal(req.body.text.format.schema.properties.answer.maxLength,1150);
   }
 });
 

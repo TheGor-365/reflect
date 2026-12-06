@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { inspectTopicMemoryCheckpoint } from './topicMemoryAuditService.r102c.js';
 import { topicMemoryCheckpointEnabled } from './topicMemoryCheckpoint.js';
-import { getDoc, getDocs } from 'firebase/firestore';
+import { getDocsFromServer, getDocFromServer, getDoc } from 'firebase/firestore';
 
 vi.mock('./topicMemoryCheckpoint.js', () => ({
   topicMemoryCheckpointEnabled: vi.fn(() => true)
@@ -13,7 +13,7 @@ vi.mock('firebase/firestore', () => ({
   where: vi.fn((field, op, value) => ({ field, op, value })),
   orderBy: vi.fn((field, direction) => ({ field, direction })),
   limit: vi.fn(n => ({ take: n })),
-  getDoc: vi.fn(), getDocs: vi.fn()
+  getDoc: vi.fn(), getDocsFromServer: vi.fn(), getDocFromServer: vi.fn()
 }));
 const uid = 'owner-Q', sid = 'session-Q';
 const base = `artifacts/reflect-8fdc8/users/${uid}`;
@@ -32,38 +32,40 @@ const saved = { chatHistory: [], returnCheckIns: [{ id: 'visit-1',
   author: 'user', type: 'return-check-in', memoryEventId: 'ev-1',
   text: 'Проверил результат' }] };
 let store, topicReads, corruptAfterRead;
-const snap = value => ({ exists: () => value !== undefined,
+const snap = value => ({ metadata:{fromCache:false,hasPendingWrites:false}, exists: () => value !== undefined,
   data: () => value });
 const start = () => inspectTopicMemoryCheckpoint({
   database: { app: { options: { projectId: 'demo-reflect-auth-qa' } } }, appId: 'reflect-8fdc8', ownerId: uid, topicId: sid
 });
+const readData = vi.fn();
 beforeEach(() => {
   vi.clearAllMocks();
   topicMemoryCheckpointEnabled.mockReturnValue(true);
   store = new Map([[ref('memoryTopics'), structuredClone(head)],
     [ref('sessions'), structuredClone(saved)]]);
   topicReads = 0; corruptAfterRead = null;
-  getDoc.mockImplementation(async target => {
+  readData.mockImplementation(async target => {
     if (target.path === ref('memoryTopics') && ++topicReads === 2 &&
         corruptAfterRead) corruptAfterRead(store);
     return snap(store.get(target.path));
   });
-  getDocs.mockResolvedValue({ docs: [{ id: event.eventId,
+  getDocFromServer.mockImplementation(async target => target.path.includes('/memoryControl/') ? snap(store.get(target.path)) : readData(target));
+  getDocsFromServer.mockResolvedValue({ metadata:{fromCache:false,hasPendingWrites:false}, docs: [{ id: event.eventId,
     data: () => structuredClone(event) }] });
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { expect(getDoc).not.toHaveBeenCalled(); vi.unstubAllEnvs(); });
 describe('R10.2-C explicit demo-only read-only Firestore inspection', () => {
   it('reports checkpoint-missing with exact session evidence', async () => {
     const report = await start();
     expect(report).toMatchObject({ status: 'checkpoint-missing',
       sourceReferencesChecked: 1, independentServerAttestation: false,
       authorizedForProvider: false, writePerformed: false });
-    expect(getDocs).toHaveBeenCalledOnce();
+    expect(getDocsFromServer).toHaveBeenCalledOnce();
   });
   it('refuses any non-demo or incorrectly scoped invocation', async () => {
     topicMemoryCheckpointEnabled.mockReturnValue(false);
     await expect(start()).rejects.toThrow('memory-audit-disabled');
-    expect(getDoc).not.toHaveBeenCalled();
+    expect(readData).not.toHaveBeenCalled();
     topicMemoryCheckpointEnabled.mockReturnValue(true);
     await expect(inspectTopicMemoryCheckpoint({ database: { app: { options: { projectId: 'demo-reflect-auth-qa' } } },
       appId: 'another', ownerId: uid, topicId: sid }))
@@ -74,12 +76,12 @@ describe('R10.2-C explicit demo-only read-only Firestore inspection', () => {
     await expect(start()).rejects.toThrow('memory-audit-topic-missing');
     store.set(ref('memoryTopics'), { ...head, lastSequence: 251 });
     await expect(start()).rejects.toThrow('memory-audit-topic-too-large');
-    expect(getDocs).not.toHaveBeenCalled();
+    expect(getDocsFromServer).not.toHaveBeenCalled();
   });
   it('rejects incomplete query and inconsistent document IDs', async () => {
-    getDocs.mockResolvedValueOnce({ docs: [] });
+    getDocsFromServer.mockResolvedValueOnce({ metadata:{fromCache:false,hasPendingWrites:false}, docs: [] });
     await expect(start()).rejects.toThrow('memory-audit-incomplete-ledger');
-    getDocs.mockResolvedValueOnce({ docs: [{ id: 'wrong',
+    getDocsFromServer.mockResolvedValueOnce({ metadata:{fromCache:false,hasPendingWrites:false}, docs: [{ id: 'wrong',
       data: () => event }] });
     await expect(start()).rejects.toThrow('memory-audit-event-id-conflict');
   });
@@ -98,5 +100,38 @@ describe('R10.2-C explicit demo-only read-only Firestore inspection', () => {
   });
   it('accepts Firestore timestamp-like metadata without mistaking it for JSON proof', async () => {
     expect((await start()).ledgerHeadSequence).toBe(1);
+  });
+});
+
+describe('C1 S3 audit erasure fence', () => {
+  const marker = base + '/memoryControl/erasure';
+  it('denies fenced data before reads', async () => {
+    store.set(marker, {});
+    await expect(start()).rejects.toThrow('memory-erasure-fenced');
+    expect(readData).not.toHaveBeenCalled(); expect(getDocsFromServer).not.toHaveBeenCalled();
+  });
+  it('refuses result if erasure begins during readback', async () => {
+    corruptAfterRead = map => map.set(marker, {state:'erasure-fenced'});
+    await expect(start()).rejects.toThrow('memory-erasure-fenced');
+    expect(getDocFromServer.mock.calls.filter(([ref]) => ref.path.endsWith('/memoryControl/erasure'))).toHaveLength(2);
+  });
+  it('refuses offline marker read', async () => {
+    getDocFromServer.mockRejectedValueOnce(new Error('offline'));
+    await expect(start()).rejects.toThrow('offline'); expect(readData).not.toHaveBeenCalled();
+  });
+});
+
+describe('C1 S3 source cleanup audit boundary', () => {
+  const marker = base + '/memoryControl/sourceCleanup';
+  it('denies before reads and before returning a stale report', async () => {
+    store.set(marker, {});
+    await expect(start()).rejects.toThrow('memory-erasure-fenced');
+    expect(readData).not.toHaveBeenCalled();
+    store.delete(marker); corruptAfterRead = map => map.set(marker,{});
+    await expect(start()).rejects.toThrow('memory-erasure-fenced');
+  });
+  it('denies cached ledger snapshots', async () => {
+    getDocsFromServer.mockResolvedValueOnce({docs:[],metadata:{fromCache:true,hasPendingWrites:false}});
+    await expect(start()).rejects.toThrow('memory-unconfirmed-server-snapshot');
   });
 });

@@ -21,8 +21,8 @@ const { PolicyError, validateRequest } = require("./policy.cjs");
 const { createHostedBudget, MAX_MESSAGE_BYTES } = require("./hostedBudget.cjs");
 const { createAiTurnRecovery } = require("./aiTurnRecovery.cjs");
 const { createSessionMemoryAdapter } = require("./sessionMemory.cjs");
-const { createXaiProviderAdapter } = require("./xaiProviderAdapter.cjs");
-const { readOwnerSettings, settingsForCommittedTurn } =
+const { createXaiProviderAdapter, hasTransportBoundary } = require("./xaiProviderAdapter.cjs");
+const { readOwnerSettings, settingsForCommittedTurn, createProviderOwnerCheck, createAdmittedExecution } =
   require("./hostedHandler.cjs");
 const { VERSION } = require("./interactionContract.cjs");
 const { PROJECT_ID } = require("../privacy/contextConsent.cjs");
@@ -72,7 +72,7 @@ function validateMemoryReplyPayload(data) {
 /** Shared core is dependency-injected for isolated, non-billable fixtures. */
 function createMemoryReplyExecutor({
   budget, recovery, memory, adapter, readSettings, clock = Date.now,
-  appId = APP_ID, evidenceV2Enabled = false
+  appId = APP_ID, evidenceV2Enabled = false, requireOwnerActive = null, admitted = null
 }) {
   if (!budget || typeof budget.reserve !== "function" ||
       typeof budget.finish !== "function" ||
@@ -84,11 +84,13 @@ function createMemoryReplyExecutor({
       !adapter || typeof adapter.invoke !== "function" ||
       typeof readSettings !== "function" ||
       typeof clock !== "function" || appId !== APP_ID ||
-      typeof evidenceV2Enabled !== "boolean") {
+      typeof evidenceV2Enabled !== "boolean" ||
+      (requireOwnerActive !== null && typeof requireOwnerActive !== "function") ||
+      (admitted !== null && typeof admitted !== "function")) {
     fail("unsafe-environment");
   }
 
-  return async function handleMemoryReply(request) {
+  async function execute(request,lifecycle) {
     const uid = request?.auth?.uid;
     if (typeof uid !== "string" || !RESOURCE.test(uid) ||
         request?.app?.appId !== APP_ID ||
@@ -122,7 +124,8 @@ function createMemoryReplyExecutor({
       throw error;
     }
 
-    let reserved = false, providerAttempted = false;
+    let reserved = false, providerAttempted = false, budgetClosed = false;
+    let observedCharge = null;
     try {
       await budget.reserve({
         uid, requestId: input.requestId, message: input.message,
@@ -139,21 +142,44 @@ function createMemoryReplyExecutor({
       // content, current turn, source owner and grant must still match.
       checked = await memory.authorize(target);
       providerAttempted = true;
+      const preciseDispatch=Boolean(lifecycle)&&hasTransportBoundary(adapter)&&requireOwnerActive!==null;
+      // Unknown/injected adapters cannot certify that transport was never invoked.
+      if(!preciseDispatch)lifecycle?.markDispatched();
+      const reauthorizeContext=hasTransportBoundary(adapter)?async()=>{
+        const latest=await memory.authorize(target);
+        // Never send a newly generated excerpt bundle in place of the exact
+        // approved one. The existing digest covers the selected bytes.
+        if(latest.approvalDigest!==checked.approvalDigest||
+           latest.sourceId!==checked.sourceId||latest.requestId!==checked.requestId||
+           latest.totalBytes!==checked.totalBytes||
+           JSON.stringify(latest.turns)!==JSON.stringify(checked.turns))fail("permission-denied");
+        return true;
+      }:null;
       const reply = await adapter.invoke(input.message, settings, {
         sourceId: envelope.sessionId, requestId: input.requestId,
         authorizedContext: checked
       }, evidenceV2Enabled ? {
         sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
-      } : null);
+      } : null, requireOwnerActive ? uid : undefined,
+      preciseDispatch ? ()=>lifecycle.markDispatched() : null,
+      reauthorizeContext);
+      // A validated provider receipt is independent of local persistence or delivery.
+      observedCharge=reply.actualUsdTicks ?? null;
+      lifecycle?.markCompleted();
       // Reply and attempt receipt commit together BEFORE a public HTTP 200.
-      await recovery.persistReply(attempt, reply);
+      await recovery.persistReply(attempt, reply,
+        typeof memory.authorizeCommit==="function"?(tx,stored)=>memory.authorizeCommit(tx,target,stored):null);
       // The previously reserved budget remains held if closeout fails.
       try {
         await budget.finish({
           uid, requestId: input.requestId, status: "completed",
-          nowMs: clock(), actualUsdTicks: reply.actualUsdTicks
+          nowMs: clock(), actualUsdTicks: observedCharge
         });
+        budgetClosed=true;
       } catch { /* Never grant another attempt on ambiguous closeout. */ }
+      if(requireOwnerActive) await requireOwnerActive(uid);
+      if(typeof memory.authorizeDelivery==="function"&&
+         await memory.authorizeDelivery(target,reply.text)!==true)fail("permission-denied");
       return Object.freeze({
         text: reply.text,
         ...(reply.interaction ? {
@@ -174,37 +200,53 @@ function createMemoryReplyExecutor({
           beforeProvider: !providerAttempted, error
         });
       } catch { /* Keep unknown receipt locked. */ }
-      if (reserved) {
+      if (reserved && !budgetClosed) {
         try {
           await budget.finish({
-            uid, requestId: input.requestId, status: "failed", nowMs: clock()
+            uid, requestId: input.requestId, status: "failed", nowMs: clock(),
+            actualUsdTicks: observedCharge
           });
         } catch { /* Full reservation is retained. */ }
       }
       if (error instanceof PolicyError) throw error;
       fail("unavailable");
     }
+  }
+  return async function handleMemoryReply(request){
+    if(!admitted)return execute(request);
+    if(!request?.auth?.uid||request.app?.appId!==APP_ID||request.app?.alreadyConsumed!==false)fail("unauthenticated");
+    return admitted(request.auth.uid,lifecycle=>execute(request,lifecycle));
   };
 }
 
 function createMemoryReplyHandler({
   db, projectId, appId, readSecret, transport, consentStore,
-  clock = Date.now, evidenceV2Enabled = false
+  clock = Date.now, evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null
 }) {
   if (projectId !== PROJECT_ID || appId !== APP_ID ||
       typeof evidenceV2Enabled !== "boolean" ||
       !db || !consentStore || typeof consentStore.check !== "function" ||
       typeof readSecret !== "function" ||
       typeof transport !== "function") fail("unsafe-environment");
+  if(typeof accountFenceEnabled!=="boolean") fail("unsafe-environment");
+  if(accountFenceEnabled){
+    const {createContextConsentStore}=require("../privacy/contextConsent.cjs");
+    consentStore=createContextConsentStore({db,projectId,clock,accountFenceEnabled:true});
+  }
+  // The actual handler must have the transactional consent dependency.
+  // Injected executor-only fixtures remain separate from runtime wiring.
+  if(typeof consentStore.checkInTransaction!=="function")fail("unsafe-environment");
+  const requireOwnerActive=createProviderOwnerCheck({db,projectId,accountFenceEnabled});
   return createMemoryReplyExecutor({
-    budget: createHostedBudget(db, projectId),
-    recovery: createAiTurnRecovery({ db, projectId, clock }),
-    memory: createSessionMemoryAdapter({ db, consentStore, projectId }),
+    budget: createHostedBudget(db, projectId, {accountFenceEnabled}),
+    recovery: createAiTurnRecovery({ db, projectId, clock, accountFenceEnabled, provenance }),
+    memory: createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceEnabled }),
     adapter: createXaiProviderAdapter({
-      readSecret, transport, timeoutMs: 20000, evidenceV2Enabled
+      readSecret, transport, timeoutMs: 20000, evidenceV2Enabled, requireOwnerActive
     }),
-    readSettings: uid => readOwnerSettings(db, uid),
-    clock, appId, evidenceV2Enabled
+    readSettings: uid => readOwnerSettings(db, uid, {projectId,accountFenceEnabled}),
+    clock, appId, evidenceV2Enabled, requireOwnerActive,
+    admitted:createAdmittedExecution({db,projectId,accountFenceEnabled,clock})
   });
 }
 

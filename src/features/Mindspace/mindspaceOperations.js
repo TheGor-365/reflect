@@ -16,7 +16,7 @@ const linkId=(kind,id)=>`ml-${kind}-${id}`;
  * Firestore collection. Owner rules for sessions/goals remain applicable.
  */
 export async function saveMindLink({
-  userId,sourceSessionId,targetKind,targetId,relation,note=''
+  userId,sourceSessionId,targetKind,targetId,relation,note='',assertCurrent=()=>{}
 }){
   if(!db||!idOk(userId)||!idOk(sourceSessionId)||
     !['session','goal'].includes(targetKind)||!idOk(targetId)||
@@ -24,12 +24,17 @@ export async function saveMindLink({
     (targetKind==='session'&&targetId===sourceSessionId)){
     throw new Error('Некорректные данные связи. Изменения не сохранены.');
   }
+  assertCurrent();
   const sourceRef=doc(db,root(userId),'sessions',sourceSessionId);
   const targetRef=doc(db,root(userId),targetKind==='session'?'sessions':'goals',targetId);
   const id=linkId(targetKind,targetId);
   return runTransaction(db,async tx=>{
+    assertCurrent();
     const source=await tx.get(sourceRef);
+    assertCurrent();
+    assertCurrent();
     const target=await tx.get(targetRef);
+    assertCurrent();
     if(!source.exists()||!target.exists()){
       throw new Error('Исходная тема или цель не найдена в вашем аккаунте.');
     }
@@ -63,18 +68,23 @@ export async function saveMindLink({
 
 /** No AI-side deletion, no cascading deletes of linked sessions or goals. */
 export async function removeMindLink({
-  userId,sourceSessionId,targetKind,targetId
+  userId,sourceSessionId,targetKind,targetId,assertCurrent=()=>{}
 }){
   if(!db||!idOk(userId)||!idOk(sourceSessionId)||
     !['session','goal'].includes(targetKind)||!idOk(targetId)){
     throw new Error('Некорректный источник связи.');
   }
+  assertCurrent();
   const sourceRef=doc(db,root(userId),'sessions',sourceSessionId);
   const targetRef=doc(db,root(userId),targetKind==='session'?'sessions':'goals',targetId);
   const id=linkId(targetKind,targetId);
   return runTransaction(db,async tx=>{
+    assertCurrent();
     const snapshot=await tx.get(sourceRef);
+    assertCurrent();
+    assertCurrent();
     const target=await tx.get(targetRef);
+    assertCurrent();
     if(!snapshot.exists()){
       throw new Error('Исходная тема больше не существует.');
     }
@@ -97,17 +107,20 @@ export async function removeMindLink({
  * Display-only alias for this theme on the semantic map. The original
  * title and full transcript are immutable by this operation.
  */
-export async function renameMindTopic({ userId, sourceSessionId, title }) {
+export async function renameMindTopic({ userId, sourceSessionId, title, assertCurrent=()=>{} }) {
   if (!db || !idOk(userId) || !idOk(sourceSessionId) ||
       typeof title !== 'string' || !title.trim() ||
       title.trim().length > 90 ||
       /[\u0000-\u001f\u007f]/.test(title)) {
     throw new Error('Название должно содержать от 1 до 90 символов.');
   }
+  assertCurrent();
   const ref=doc(db,root(userId),'sessions',sourceSessionId);
   const next=title.trim();
   return runTransaction(db,async tx=>{
+    assertCurrent();
     const snapshot=await tx.get(ref);
+    assertCurrent();
     if (!snapshot.exists()) throw new Error('Тема больше не существует.');
     if (isArchivedRecord(snapshot.data())) {
       throw new Error('Архивная тема доступна только для просмотра.');
@@ -126,14 +139,17 @@ export async function renameMindTopic({ userId, sourceSessionId, title }) {
  * cross-account access or relationship creation occurs. This only changes
  * the visual arrangement of the saved topic card.
  */
-export async function saveMindZone({ userId, sourceSessionId, zoneId }) {
+export async function saveMindZone({ userId, sourceSessionId, zoneId, assertCurrent=()=>{} }) {
   if (!db || !idOk(userId) || !idOk(sourceSessionId) ||
       !isZone(zoneId)) {
     throw new Error('Зона карты недоступна.');
   }
+  assertCurrent();
   const ref=doc(db,root(userId),'sessions',sourceSessionId);
   return runTransaction(db, async tx => {
+    assertCurrent();
     const snapshot=await tx.get(ref);
+    assertCurrent();
     if(!snapshot.exists()) throw new Error('Тема больше не существует.');
     if(isArchivedRecord(snapshot.data())) {
       throw new Error('Архивная тема доступна только для просмотра.');

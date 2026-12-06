@@ -179,6 +179,14 @@ test("M7c: direct human ty/vy address is a mandatory server-owned rule in every 
       assert.deepEqual(request.body.input.map(x => x.role), ["system", "user"]);
       assert.equal(request.body.store, false);
       assert.equal(request.body.input[1].content, t2);
+      // Preserve historic R1 cross-product, not just default-mode caps.
+      assert.match(system, /Не обрывай слово/);
+      assert.match(system, /убирай второстепенную мысль ЦЕЛИКОМ/);
+      assert.match(system, /желательно не более 180 символов/);
+      assert.match(system, /желательно не более 850 символов/);
+      assert.equal(request.body.max_output_tokens, 1024);
+      assert.equal(request.body.text.format.schema.properties.insights.items.maxLength, 240);
+      assert.equal(request.body.text.format.schema.properties.answer.maxLength, 1150);
     }
   }
 });

@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import ReplyRecoveryPanel from './ReplyRecoveryPanel';
 
 const mocks = vi.hoisted(() => ({ status: vi.fn() }));
@@ -9,7 +11,7 @@ vi.mock('../../api/reflectRailwayService', () => ({
 const turn = { id: 'user-original-1234567890', role: 'user',
   content: 'Нужен конкретный план запуска приложения.' };
 const renderPanel = onRetry => render(
-  <ReplyRecoveryPanel sessionId="owner-session-1" turn={turn}
+  <ReplyRecoveryPanel userId="synthetic-owner" sessionId="owner-session-1" turn={turn}
     onRetry={onRetry} />
 );
 
@@ -56,7 +58,7 @@ test('status is free, NO implicit provider call; retry needs two explicit action
   expect(retry).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole('button', { name: 'Проверить статус бесплатно' }));
   await waitFor(() => expect(mocks.status).toHaveBeenCalledExactlyOnceWith(
-    'owner-session-1', turn.id
+    'owner-session-1', turn.id, {expectedOwner:'synthetic-owner',assertCurrent:expect.any(Function)}
   ));
   expect(screen.getByText(/Запрос мог быть оплачен/)).toBeInTheDocument();
   expect(retry).not.toHaveBeenCalled();
@@ -126,7 +128,7 @@ test.each([
 
 test('history-assisted owner turn has free status but no legacy contextless retry', async () => {
   const retry = vi.fn();
-  render(<ReplyRecoveryPanel sessionId="owner-session-1"
+  render(<ReplyRecoveryPanel userId="synthetic-owner" sessionId="owner-session-1"
     turn={{ ...turn, contextMode: 'consented-session' }}
     onRetry={retry} allowRetry={false}/>);
   fireEvent.click(screen.getByRole('button', { name: 'Проверить статус бесплатно' }));
@@ -180,4 +182,38 @@ test('confirmed failure shows failure headline, pending and unverified do not', 
   renderPanel(vi.fn());
   fireEvent.click(screen.getByRole('button', {name:'Проверить статус бесплатно'}));
   await waitFor(() => expect(screen.getByText('Ответ Reflect не получен')).toBeInTheDocument());
+});
+
+
+test('C1 free status holds owner fence and cannot authorize paid retry after seal',async()=>{
+  const owner='synthetic-owner',scope=createOwnerDeletionScope(owner),retry=vi.fn();
+  let finish,check,drain,drained=false;
+  mocks.status.mockImplementationOnce((_session,_turn,options)=>{
+    check=options.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}>
+    <ReplyRecoveryPanel userId={owner} sessionId="owner-session-1" turn={turn} onRetry={retry}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('button',{name:'Проверить статус бесплатно'}));
+  await waitFor(()=>expect(mocks.status).toHaveBeenCalledOnce());
+  await act(async()=>{drain=scope.sealAndDrain(owner).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({status:'failed_after_provider',billedPossible:true,canRetry:true});await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByRole('button',{name:'Сгенерировать ответ повторно'})).not.toBeInTheDocument();
+  expect(retry).not.toHaveBeenCalled();
+});
+test('C1 receipt from prior turn cannot authorize retry in a changed binding',async()=>{
+  let finish;
+  mocks.status.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  const retry=vi.fn();
+  const view=render(<ReplyRecoveryPanel userId="synthetic-owner" sessionId="owner-session-1" turn={turn} onRetry={retry}/>);
+  fireEvent.click(screen.getByRole('button',{name:'Проверить статус бесплатно'}));
+  await waitFor(()=>expect(mocks.status).toHaveBeenCalledOnce());
+  view.rerender(<ReplyRecoveryPanel userId="synthetic-owner" sessionId="owner-session-2" turn={turn} onRetry={retry}/>);
+  await act(async()=>{finish({status:'failed_after_provider',billedPossible:true,canRetry:true});});
+  expect(screen.queryByRole('button',{name:'Сгенерировать ответ повторно'})).not.toBeInTheDocument();
+  expect(retry).not.toHaveBeenCalled();
 });

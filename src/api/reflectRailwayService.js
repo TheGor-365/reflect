@@ -25,14 +25,23 @@ if ((recoveryRequested && !railwayAiRecoveryEnabled) ||
   throw new Error("Railway AI requires the isolated signed staging configuration.");
 }
 
-export async function getRailwayAnalysis(payload) {
+export async function getRailwayAnalysis(payload, {expectedOwner, assertCurrent = () => {}} = {}) {
   if (!railwayAiEnabled || !appCheckClient || !auth.currentUser) {
     throw new Error("ai-disabled");
   }
+  const principal = auth.currentUser;
+  const uid = expectedOwner === undefined ? principal.uid : expectedOwner;
+  const check = () => {
+    assertCurrent();
+    if (!uid || principal.uid !== uid || auth.currentUser !== principal ||
+        auth.currentUser?.uid !== uid) throw Error("unauthenticated");
+  };
+  check();
   const [idToken, appCheck] = await Promise.all([
-    auth.currentUser.getIdToken(),
+    principal.getIdToken(),
     getLimitedUseToken(appCheckClient)
   ]);
+  check();
   if (!idToken || !appCheck?.token) throw new Error("attestation-unavailable");
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 44000);
@@ -40,6 +49,7 @@ export async function getRailwayAnalysis(payload) {
     // R8 uses a server-atomic route. Legacy R7 /reply remains unchanged.
     const path = railwayAiRecoveryEnabled
       ? "/v1/ai/reply-recovery" : "/v1/ai/reply";
+    check();
     const response = await fetch(origin + path, {
       method: "POST",
       mode: "cors",
@@ -58,6 +68,7 @@ export async function getRailwayAnalysis(payload) {
       // Auth failures happen BEFORE the provider is invoked. Only accept
       // whitelisted server error codes; no raw upstream bodies or tokens.
       const error = await response.json().catch(() => null);
+      check();
       const safeCodes = [
         "reauthentication-required", "unauthenticated",
         "auth-permission-missing", "auth-verification-unavailable",
@@ -72,6 +83,7 @@ export async function getRailwayAnalysis(payload) {
         ? error.error : "ai-request-not-completed");
     }
     const data = await response.json();
+    check();
     if (!data || typeof data.text !== "string" ||
         !data.text.trim() || data.text.length > 2400 ||
         data.model !== "grok-4.3") {
@@ -236,7 +248,7 @@ export async function checkRailwayProviderAccess() {
  * signed limited-use App Check token is consumed each time; zero transcript
  * or profile is transmitted. No automatic retry and no sensitive logs.
  */
-export async function readRailwayTurnStatus(sessionId, sourceTurnId) {
+export async function readRailwayTurnStatus(sessionId, sourceTurnId, {expectedOwner, assertCurrent = () => {}} = {}) {
   if (!railwayAiRecoveryEnabled || !appCheckClient || !auth.currentUser ||
       typeof sessionId !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId) ||
@@ -244,13 +256,23 @@ export async function readRailwayTurnStatus(sessionId, sourceTurnId) {
       !/^user-[A-Za-z0-9_-]{12,80}$/.test(sourceTurnId)) {
     throw new Error("invalid-argument");
   }
+  const principal = auth.currentUser;
+  const uid = expectedOwner === undefined ? principal.uid : expectedOwner;
+  const check = () => {
+    assertCurrent();
+    if (!uid || principal.uid !== uid || auth.currentUser !== principal ||
+        auth.currentUser?.uid !== uid) throw Error("unauthenticated");
+  };
+  check();
   const [idToken, appCheck] = await Promise.all([
-    auth.currentUser.getIdToken(), getLimitedUseToken(appCheckClient)
+    principal.getIdToken(), getLimitedUseToken(appCheckClient)
   ]);
+  check();
   if (!idToken || !appCheck?.token) throw new Error("attestation-unavailable");
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 15000);
   try {
+    check();
     const response = await fetch(origin + "/v1/ai/attempt-status", {
       method: "POST", mode: "cors", cache: "no-store",
       credentials: "omit",
@@ -263,6 +285,7 @@ export async function readRailwayTurnStatus(sessionId, sourceTurnId) {
       signal: abort.signal
     });
     const data = await response.json().catch(() => null);
+    check();
     if (response.status !== 200) {
       const allow = [
         "unauthenticated", "reauthentication-required", "permission-denied",

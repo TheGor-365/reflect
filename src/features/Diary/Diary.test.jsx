@@ -1,7 +1,11 @@
 import React from 'react';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { collection, doc, setDoc } from 'firebase/firestore';
+import { collection, doc, setDoc, runTransaction } from 'firebase/firestore';
 import Diary from './Diary';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
+import { createDemoOwnerAdmission } from '../../security/accountDeletionAdmission';
+import { createAccountDeletionRecovery } from '../../security/accountDeletionRecovery.mjs';
 
 vi.mock('../../firebase/config', () => ({ db: {}, appId: 'reflect-8fdc8' }));
 vi.mock('firebase/firestore', () => {
@@ -10,12 +14,18 @@ vi.mock('firebase/firestore', () => {
     collection: vi.fn((_db, path) => ({ path })),
     doc: vi.fn((coll) => ({ path: coll.path, id: `draft-id-${++sequence}` })),
     setDoc: vi.fn(),
+    runTransaction: vi.fn(),
     serverTimestamp: vi.fn(() => ({ kind: 'serverTime' })),
     Timestamp: { now: vi.fn(() => ({ kind: 'clientTime' })) }
   };
 });
 vi.mock('./DiaryNarrativeCard', () => ({
-  default: ({ entry }) => <div data-testid="diary-timeline-event">{entry.eventKey}</div>
+  default: ({ entry,onEditNote }) => <div data-testid="diary-timeline-event">{entry.eventKey}
+    {entry.type==='note' && onEditNote && <button onClick={()=>onEditNote({
+      noteId:entry.sourceId,entryIndex:entry.entryIndex,title:'New title',text:'Edited',
+      expectedVersion:1,editId:'synthetic-edit-1'
+    }).catch(()=>{})}>Test edit</button>}
+  </div>
 }));
 
 const renderDiary = () => render(
@@ -27,6 +37,7 @@ const noteInput = () => screen.getByPlaceholderText('Что у вас на ум�
 beforeEach(() => {
   vi.clearAllMocks();
   setDoc.mockReset().mockResolvedValue(undefined);
+  runTransaction.mockReset();
 });
 
 test('successful new note uses one Firestore ID and shows confirmed save status', async () => {
@@ -354,4 +365,123 @@ test('Dashboard source deep-link highlights exact diary entry but makes no write
   expect(container.querySelector('[data-event-key="note:source-note:entry:0"]'))
     .not.toHaveClass('reflect-diary-event--source-focus');
   expect(setDoc).not.toHaveBeenCalled();
+});
+
+// Real coordinator, deterministic injected LockManager callback. Native
+// browser/remote SDK drain is not established by this component test.
+function writerFixture(waiting = Promise.resolve()) {
+  const uid = 'synthetic-owner';
+  const scope = createOwnerDeletionScope(uid);
+  const rows = new Map();
+  const storage = {getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v)};
+  const recovery = createAccountDeletionRecovery({storage});
+  let held = false;
+  const locks = {request:vi.fn(async(name,{mode,signal},callback)=>{
+    expect(mode).toBe('shared');
+    await waiting;
+    if (signal.aborted) throw Error('queued-aborted');
+    held = true;
+    try { return await callback({name,mode}); }
+    finally { held = false; }
+  })};
+  const admission = createDemoOwnerAdmission({enabled:true,origin:'http://127.0.0.1:18081',
+    ownerUid:uid,auth:{currentUser:{uid}},storage,locks,scope,
+    transport:{start:vi.fn(),retry:vi.fn(),checkStatus:vi.fn()},waitMs:3000});
+  return {uid,scope,admission,recovery,locks,held:()=>held,
+    intent:()=>recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true})};
+}
+
+function renderAdmittedDiary(tab) {
+  return render(<OwnerDeletionBoundary scope={tab.admission.workspaceScope} ownerUid={tab.uid}>
+    <Diary userId={tab.uid} sessions={[]} goals={[]} moods={[]} diaryNotes={[]}
+      isLoading={false} onAppend={vi.fn()}/>
+  </OwnerDeletionBoundary>);
+}
+test('AD6.5c.3 journal holds shared admission through SDK settlement and retains stable retry ID', async () => {
+  const tab = writerFixture();
+  let reject;
+  setDoc.mockImplementationOnce(()=>{expect(tab.held()).toBe(true);return new Promise((_,r)=>{reject=r;});});
+  renderAdmittedDiary(tab);
+  fireEvent.change(noteInput(),{target:{value:'Synthetic note'}});
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить заметку'}));
+  await waitFor(()=>expect(setDoc).toHaveBeenCalledOnce());
+  expect(tab.held()).toBe(true);
+  const firstRef=setDoc.mock.calls[0][0];
+  await act(async()=>reject({code:'unavailable'}));
+  expect(await screen.findByRole('alert')).toHaveTextContent('Сохранение не подтверждено');
+  expect(noteInput()).toHaveValue('Synthetic note');
+  expect(tab.held()).toBe(false);
+  setDoc.mockImplementationOnce(async()=>{expect(tab.held()).toBe(true);});
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить заметку'}));
+  expect(await screen.findByText('Сохранено')).toBeInTheDocument();
+  expect(setDoc.mock.calls[1][0]).toBe(firstRef);
+  expect(doc).toHaveBeenCalledOnce();
+  expect(noteInput()).toHaveValue('');
+});
+test('AD6.5c.3 queued journal write cannot allocate or write after recovery intent', async () => {
+  let release;
+  const tab=writerFixture(new Promise(r=>{release=r;}));
+  renderAdmittedDiary(tab);
+  fireEvent.change(noteInput(),{target:{value:'Synthetic queued note'}});
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить заметку'}));
+  await waitFor(()=>expect(tab.locks.request).toHaveBeenCalledOnce());
+  expect(setDoc).not.toHaveBeenCalled();
+  tab.intent();
+  await act(async()=>release());
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(doc).not.toHaveBeenCalled();
+  expect(setDoc).not.toHaveBeenCalled();
+});
+test('AD6.5c.3 mood creation is admitted and returns confirmed status', async () => {
+  const tab=writerFixture();
+  setDoc.mockImplementationOnce(async()=>{expect(tab.held()).toBe(true);});
+  renderAdmittedDiary(tab);
+  fireEvent.click(screen.getByRole('button',{name:'Оценить настроение'}));
+  fireEvent.click(screen.getByRole('button',{name:'Настроение: Радость'}));
+  fireEvent.click(screen.getByRole('button',{name:'Интенсивность 4 из 5'}));
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить настроение'}));
+  expect(await screen.findByText('Сохранено')).toBeInTheDocument();
+  expect(tab.locks.request).toHaveBeenCalledOnce();
+  expect(setDoc).toHaveBeenCalledOnce();
+});
+
+const revisionNote={id:'note1',title:'Original',entries:[{text:'Prior',version:1,createdAt:{seconds:1790000000}}]};
+function renderRevisionDiary(tab) {
+  return render(<OwnerDeletionBoundary scope={tab.admission.workspaceScope} ownerUid={tab.uid}>
+    <Diary userId={tab.uid} diaryNotes={[revisionNote]} isLoading={false}/>
+  </OwnerDeletionBoundary>);
+}
+test('C1 note edit preserves prior version and holds lock through transaction settlement',async()=>{
+  const tab=writerFixture();
+  const tx={get:vi.fn(async()=>({exists:()=>true,data:()=>revisionNote})),update:vi.fn()};
+  let release;const pending=new Promise(r=>{release=r;});
+  runTransaction.mockImplementationOnce(async(_db,cb)=>{expect(tab.held()).toBe(true);await cb(tx);await pending;});
+  renderRevisionDiary(tab);
+  fireEvent.click(screen.getByRole('button',{name:'Test edit'}));
+  await waitFor(()=>expect(tx.update).toHaveBeenCalledOnce());
+  expect(tx.update.mock.calls[0][1].entries[0]).toMatchObject({text:'Edited',version:2,versions:[{text:'Prior',version:1}]});
+  expect(tab.held()).toBe(true);
+  await act(async()=>release());
+  expect(tab.held()).toBe(false);
+});
+test('C1 queued note edit cannot start after recovery intent',async()=>{
+  let release; const tab=writerFixture(new Promise(r=>{release=r;}));
+  renderRevisionDiary(tab);
+  fireEvent.click(screen.getByRole('button',{name:'Test edit'}));
+  await waitFor(()=>expect(tab.locks.request).toHaveBeenCalledOnce());
+  tab.intent(); await act(async()=>release());
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(runTransaction).not.toHaveBeenCalled();
+});
+test('C1 note edit rechecks recovery after asynchronous read',async()=>{
+  const tab=writerFixture();
+  let release; const pending=new Promise(r=>{release=r;});
+  const tx={get:vi.fn(()=>pending),update:vi.fn()};
+  runTransaction.mockImplementationOnce(async(_db,cb)=>cb(tx));
+  renderRevisionDiary(tab);
+  fireEvent.click(screen.getByRole('button',{name:'Test edit'}));
+  await waitFor(()=>expect(tx.get).toHaveBeenCalledOnce());
+  tab.intent();await act(async()=>release({exists:()=>true,data:()=>revisionNote}));
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(tx.update).not.toHaveBeenCalled();
 });

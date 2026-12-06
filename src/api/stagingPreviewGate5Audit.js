@@ -28,11 +28,11 @@ const stop = code => { throw new Error(code); };
 function currentOwner(principal, ownerUid) {
   if (!principal || typeof ownerUid !== 'string' ||
       !ownerUid || principal.uid !== ownerUid ||
-      auth.currentUser?.uid !== ownerUid) stop('qa-stale-owner');
+      auth.currentUser?.uid !== ownerUid || auth.currentUser !== principal) stop('qa-stale-owner');
 }
 
-async function headersFor(principal, ownerUid) {
-  currentOwner(principal, ownerUid);
+async function headersFor(principal, check) {
+  check();
   let idToken, attestation;
   try {
     [idToken, attestation] = await Promise.all([
@@ -40,7 +40,7 @@ async function headersFor(principal, ownerUid) {
       getLimitedUseToken(appCheckClient)
     ]);
   } catch { stop('qa-unauthenticated'); }
-  currentOwner(principal, ownerUid);
+  check();
   if (!idToken || !attestation?.token) stop('qa-unauthenticated');
   // Deliberately a short-lived local value, never setState/console/localStorage.
   return {
@@ -50,8 +50,8 @@ async function headersFor(principal, ownerUid) {
   };
 }
 
-async function post(path, payload, headers, principal, ownerUid, signal, checkGrantId) {
-  currentOwner(principal, ownerUid);
+async function post(path, payload, headers, check, signal, checkGrantId) {
+  check();
   if (signal?.aborted) stop('qa-transport-error');
   const controller = new AbortController();
   const onAbort = () => controller.abort();
@@ -64,17 +64,17 @@ async function post(path, payload, headers, principal, ownerUid, signal, checkGr
       body: JSON.stringify(payload),
       signal: controller.signal
     });
-    currentOwner(principal, ownerUid);
+    check();
     // Never read a Preview response body; it contains synthetic turns.
     if (payload.action === 'revoke' && response.status === 200) {
       const receipt = await response.json().catch(() => null);
-      currentOwner(principal, ownerUid);
+      check();
       return { status: response.status, revoked: receipt?.status === 'revoked' };
     }
     if (payload.action !== 'list') return { status: response.status };
     if (response.status !== 200) return { status: response.status, listValid: false };
     const value = await response.json().catch(() => null);
-    currentOwner(principal, ownerUid);
+    check();
     const listValid = Array.isArray(value?.grants) &&
       value.grants.length <= 100 && value.grants.every(item =>
         item && typeof item.grantId === 'string' &&
@@ -114,7 +114,7 @@ function statusOnly(kind, expected, observed, extra = true) {
  * for one existing synthetic-only grant. It never issues a new grant.
  */
 export async function runGate5PreviewAudit({
-  kind, grantId, sourceId, ownerUid, signal
+  kind, grantId, sourceId, ownerUid, signal, assertCurrent = () => {}
 }) {
   if (!gate5PreviewQaUiEnabled || !appCheckClient) stop('qa-disabled');
   if (!['replay', 'cross-route', 'revoke-deny'].includes(kind) ||
@@ -122,52 +122,57 @@ export async function runGate5PreviewAudit({
     stop('qa-invalid-target');
   }
   const principal = auth.currentUser;
-  currentOwner(principal, ownerUid);
+  const check = () => {
+    assertCurrent();
+    currentOwner(principal, ownerUid);
+    if (signal?.aborted) stop('qa-transport-error');
+  };
+  check();
   const body = Object.freeze({ grantId, sourceId, scope: CONTEXT_SCOPE });
   const observed = [];
 
   if (kind === 'replay') {
     // EXACT same credentials + JSON, sequential; first 200, replay 401.
-    const signed = await headersFor(principal, ownerUid);
-    observed.push((await post(PREVIEW, body, signed, principal, ownerUid, signal)).status);
+    const signed = await headersFor(principal, check);
+    observed.push((await post(PREVIEW, body, signed, check, signal)).status);
     if (observed[0] !== 200) return statusOnly(kind, [200, 401], observed);
-    observed.push((await post(PREVIEW, body, signed, principal, ownerUid, signal)).status);
+    observed.push((await post(PREVIEW, body, signed, check, signal)).status);
     return statusOnly(kind, [200, 401], observed);
   }
 
   if (kind === 'cross-route') {
     // Preview -> Consent with one App Check token; then the inverse with a new token.
-    const first = await headersFor(principal, ownerUid);
-    observed.push((await post(PREVIEW, body, first, principal, ownerUid, signal)).status);
+    const first = await headersFor(principal, check);
+    observed.push((await post(PREVIEW, body, first, check, signal)).status);
     if (observed[0] !== 200) return statusOnly(kind, [200, 401, 200, 401], observed);
     observed.push((await post(CONSENT, { action: 'list' }, first,
-      principal, ownerUid, signal)).status);
+      check, signal)).status);
     if (observed[1] !== 401) return statusOnly(kind, [200, 401, 200, 401], observed);
-    const second = await headersFor(principal, ownerUid);
+    const second = await headersFor(principal, check);
     observed.push((await post(CONSENT, { action: 'list' }, second,
-      principal, ownerUid, signal)).status);
+      check, signal)).status);
     if (observed[2] !== 200) return statusOnly(kind, [200, 401, 200, 401], observed);
-    observed.push((await post(PREVIEW, body, second, principal, ownerUid, signal)).status);
+    observed.push((await post(PREVIEW, body, second, check, signal)).status);
     return statusOnly(kind, [200, 401, 200, 401], observed);
   }
 
   // Confirm this exact synthetic grant exists BEFORE a deliberately selected revoke.
   const before = await post(CONSENT, { action: 'list' },
-    await headersFor(principal, ownerUid), principal, ownerUid, signal, grantId);
+    await headersFor(principal, check), check, signal, grantId);
   observed.push(before.status);
   if (before.status !== 200 || !before.listValid || !before.targetPresent) {
     return statusOnly(kind, [200, 200, 200, 403], observed, false);
   }
 
   const revoke = await post(CONSENT, { action: 'revoke', grantId },
-    await headersFor(principal, ownerUid), principal, ownerUid, signal);
+    await headersFor(principal, check), check, signal);
   observed.push(revoke.status);
   if (revoke.status !== 200 || !revoke.revoked) {
     return statusOnly(kind, [200, 200, 200, 403], observed, false);
   }
 
   const after = await post(CONSENT, { action: 'list' },
-    await headersFor(principal, ownerUid), principal, ownerUid, signal, grantId);
+    await headersFor(principal, check), check, signal, grantId);
   observed.push(after.status);
   if (after.status !== 200 || !after.listValid || after.targetPresent) {
     return statusOnly(kind, [200, 200, 200, 403], observed, false);
@@ -175,7 +180,7 @@ export async function runGate5PreviewAudit({
 
   // New limited-use App Check for direct Preview: a 401 would NOT prove revoke.
   observed.push((await post(PREVIEW, body,
-    await headersFor(principal, ownerUid), principal, ownerUid, signal)).status);
+    await headersFor(principal, check), check, signal)).status);
   return statusOnly(kind, [200, 200, 200, 403], observed);
 }
 

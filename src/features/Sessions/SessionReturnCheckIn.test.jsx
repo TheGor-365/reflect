@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import SessionReturnCheckIn from './SessionReturnCheckIn';
 import { saveSessionReturn } from './sessionReturn';
 
@@ -196,4 +198,27 @@ test('M7b: forged, deleted or foreign goal navigation cannot preselect or write'
   });
   expect(chooser).toHaveTextContent('Без привязки к цели');
   expect(saveSessionReturn).not.toHaveBeenCalled();
+});
+
+test('C1 return holds the owner fence and suppresses stale completion after seal', async () => {
+  const scope=createOwnerDeletionScope(props.userId);
+  let finish,check,drain,drained=false;
+  saveSessionReturn.mockImplementationOnce(args=>{
+    check=args.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={props.userId}>
+    <SessionReturnCheckIn {...props} expanded/>
+  </OwnerDeletionBoundary>);
+  fireEvent.change(screen.getByRole('textbox',{name:'Что изменилось с прошлого раза?'}),
+    {target:{value:'Наблюдение владельца'}});
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить наблюдение'}));
+  await waitFor(()=>expect(saveSessionReturn).toHaveBeenCalledOnce());
+  expect(check).toEqual(expect.any(Function));
+  await act(async()=>{drain=scope.sealAndDrain(props.userId).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({id:'v1'});await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByText(/не отправлялось Grok/)).not.toBeInTheDocument();
 });

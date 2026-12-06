@@ -1,6 +1,10 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import Goals from './Goals';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
+import { createDemoOwnerAdmission } from '../../security/accountDeletionAdmission';
+import { createAccountDeletionRecovery } from '../../security/accountDeletionRecovery.mjs';
 import {
   createGoal, newGoalId, newSubtaskId, removeGoal, updateGoal
 } from './goalOperations';
@@ -305,4 +309,82 @@ test('Journey opens a specific confirmed goal, including paused goals, without w
   expect(screen.getByRole('article',{name:'Цель со ссылкой'}))
     .toHaveClass('reflect-goal-card--source-focus');
   expect(updateGoal).not.toHaveBeenCalled();
+});
+
+function admittedGoals(waiting = Promise.resolve()) {
+  const uid='synthetic-uid', scope=createOwnerDeletionScope(uid), rows=new Map();
+  const storage={getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v)};
+  const recovery=createAccountDeletionRecovery({storage});
+  let held=false;
+  const locks={request:vi.fn(async(name,{mode,signal},cb)=>{
+    expect(mode).toBe('shared'); await waiting;
+    if(signal.aborted) throw Error('queued-aborted');
+    held=true;try{return await cb({name,mode});}finally{held=false;}
+  })};
+  const admission=createDemoOwnerAdmission({enabled:true,origin:'http://127.0.0.1:18081',
+    ownerUid:uid,auth:{currentUser:{uid}},storage,locks,scope,
+    transport:{start:vi.fn(),retry:vi.fn(),checkStatus:vi.fn()},waitMs:3000});
+  return {uid,admission,locks,held:()=>held,intent:()=>recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true})};
+}
+function renderAdmittedGoals(tab, items=[]) {
+  return render(<OwnerDeletionBoundary scope={tab.admission.workspaceScope} ownerUid={tab.uid}>
+    <Goals userId={tab.uid} goals={items}/>
+  </OwnerDeletionBoundary>);
+}
+test('C1 goal create retains one ID after uncertain acknowledgement and holds admission',async()=>{
+  const tab=admittedGoals();
+  let reject;
+  createGoal.mockImplementationOnce((_uid,_id,_draft,check)=>{
+    expect(tab.held()).toBe(true);check();return new Promise((_,r)=>{reject=r;});
+  });
+  renderAdmittedGoals(tab);
+  fireEvent.change(screen.getByLabelText('Название цели'),{target:{value:'Synthetic goal'}});
+  fireEvent.click(screen.getByRole('button',{name:'Создать цель'}));
+  await waitFor(()=>expect(createGoal).toHaveBeenCalledOnce());
+  expect(tab.held()).toBe(true);
+  await act(async()=>reject(Error('unavailable')));
+  expect(await screen.findByRole('alert')).toHaveTextContent('unavailable');
+  expect(screen.getByLabelText('Название цели')).toHaveValue('Synthetic goal');
+  createGoal.mockImplementationOnce(async(_uid,_id,_draft,check)=>{expect(tab.held()).toBe(true);check();});
+  fireEvent.click(screen.getByRole('button',{name:'Создать цель'}));
+  expect(await screen.findByText('Цель сохранена')).toBeInTheDocument();
+  expect(newGoalId).toHaveBeenCalledOnce();
+  expect(createGoal.mock.calls[0][1]).toBe(createGoal.mock.calls[1][1]);
+});
+test('C1 queued goal create cannot allocate or dispatch after recovery intent',async()=>{
+  let release;const tab=admittedGoals(new Promise(r=>{release=r;}));
+  renderAdmittedGoals(tab);
+  fireEvent.change(screen.getByLabelText('Название цели'),{target:{value:'Synthetic goal'}});
+  fireEvent.click(screen.getByRole('button',{name:'Создать цель'}));
+  await waitFor(()=>expect(tab.locks.request).toHaveBeenCalledOnce());
+  tab.intent();await act(async()=>release());
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(newGoalId).not.toHaveBeenCalled();expect(createGoal).not.toHaveBeenCalled();
+});
+test('C1 goal status/subtask mutation holds admission through settlement',async()=>{
+  const tab=admittedGoals();let finish;
+  updateGoal.mockImplementationOnce((_uid,_id,action,check)=>{
+    expect(tab.held()).toBe(true);check();
+    expect(action.kind).toBe('toggleSubtask');
+    return new Promise(r=>{finish=r;});
+  });
+  renderAdmittedGoals(tab,[goal]);
+  fireEvent.click(screen.getByRole('checkbox',{name:'Второй шаг'}));
+  await waitFor(()=>expect(updateGoal).toHaveBeenCalledOnce());
+  expect(tab.held()).toBe(true);
+  await act(async()=>finish());
+  expect(await screen.findByText('Сохранено')).toBeInTheDocument();
+  expect(tab.held()).toBe(false);
+});
+test('C1 confirmed goal deletion is admitted and blocked if intent arrives in queue',async()=>{
+  let release;const tab=admittedGoals(new Promise(r=>{release=r;}));
+  const confirm=vi.spyOn(window,'confirm').mockReturnValue(true);
+  try {
+    renderAdmittedGoals(tab,[goal]);
+    fireEvent.click(screen.getByRole('button',{name:'Удалить цель'}));
+    await waitFor(()=>expect(tab.locks.request).toHaveBeenCalledOnce());
+    tab.intent();await act(async()=>release());
+    expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+    expect(removeGoal).not.toHaveBeenCalled();
+  } finally {confirm.mockRestore();}
 });

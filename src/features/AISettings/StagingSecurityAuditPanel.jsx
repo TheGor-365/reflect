@@ -1,4 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import { ShieldCheck } from 'lucide-react';
 import { railwayAiEnabled } from '../../api/reflectRailwayService';
 import { auditStagingAuthAppCheck } from '../../api/stagingSecurityAudit';
@@ -11,32 +13,45 @@ export default function StagingSecurityAuditPanel({ userId }) {
   const [state, setState] = useState('idle');
   const [code, setCode] = useState(null);
   const [readiness, setReadiness] = useState(null);
-  const generation = useRef(0);
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, ownerScope}), [userId, ownerScope]);
+  const activeBinding = useRef(binding);
+  activeBinding.current = binding;
+  const pending = useRef(null);
+  const current = () => activeBinding.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => { if (!current()) throw Error('account-admission-blocked'); };
 
   useEffect(() => {
-    generation.current += 1;
+    activeBinding.current = binding;
+    pending.current = null;
     setState('idle');
     setCode(null);
     setReadiness(null);
-  }, [userId]);
+    return () => { if (activeBinding.current === binding) activeBinding.current = null; };
+  }, [binding]);
 
   if (!railwayAiEnabled) return null;
 
   async function check() {
-    if (!userId || state === 'checking') return;
-    const requestGeneration = generation.current;
+    if (!current() || pending.current === binding || state === 'checking') return;
+    pending.current = binding;
     setState('checking');
     setCode(null);
     setReadiness(null);
     try {
-      const result = await auditStagingAuthAppCheck();
-      if (requestGeneration !== generation.current) return;
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertCurrent();
+        return auditStagingAuthAppCheck({expectedOwner:userId, assertCurrent});
+      });
+      if (!current()) return;
       setReadiness(result.readiness);
       setState('passed');
     } catch (error) {
-      if (requestGeneration !== generation.current) return;
+      if (!current()) return;
       setCode(CODES.includes(error?.message) ? error.message : 'security-audit-unavailable');
       setState('failed');
+    } finally {
+      if (pending.current === binding) pending.current = null;
     }
   }
 

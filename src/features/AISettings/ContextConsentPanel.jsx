@@ -1,10 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { LockKeyhole, ShieldCheck } from 'lucide-react';
 import {
   CONTEXT_CONSENT_VERSION, CONTEXT_SCOPE,
   contextConsentUiEnabled, requestContextConsent
 } from '../../api/contextConsentService';
 import ContextPreviewPanel from './ContextPreviewPanel';
+import { useConsentInvalidation, notifyConsentInvalidation } from '../../security/consentInvalidation';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import StagingPreviewGate5AuditPanel from './StagingPreviewGate5AuditPanel';
 
 /**
@@ -23,10 +26,20 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
   const [auditRevokeInFlight, setAuditRevokeInFlight] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const generation = useRef(0);
+  const ownerScope = useOwnerDeletionScope();
+  const {epoch,online}=useConsentInvalidation();
+  const binding = useMemo(() => ({userId, ownerScope, epoch, online}), [userId, ownerScope, epoch, online]);
+  const activeBinding = useRef(binding);
+  activeBinding.current = binding;
+  const pending = useRef(null);
+  const current = () => activeBinding.current === binding && online && navigator.onLine !== false && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
 
   useEffect(() => {
-    generation.current += 1;
+    activeBinding.current = binding;
+    pending.current = null;
     setSelected('');
     setConfirmed(false);
     setGrants([]);
@@ -35,31 +48,42 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
     setAuditRevokeInFlight(false);
     setBusy(false);
     setMessage('');
-  }, [userId]);
+    return () => { if (activeBinding.current === binding) activeBinding.current = null; };
+  }, [binding]);
 
   const choices = sessions.filter(s => typeof s?.id === 'string' &&
     /^[A-Za-z0-9_-]{1,128}$/.test(s.id)).slice(0, 100);
 
   const call = async (payload, action) => {
-    if (!contextConsentUiEnabled || !userId || busy || auditRevokeInFlight ||
+    if (!contextConsentUiEnabled || !current() || pending.current === binding || busy || auditRevokeInFlight ||
         (auditRevokePending && action !== 'list')) return;
-    const ownerGeneration = generation.current;
+    pending.current = binding;
+    const options = { expectedOwner: userId, assertCurrent };
     setBusy(true); setMessage('');
     try {
-      const result = await requestContextConsent(payload);
-      if (generation.current !== ownerGeneration) return;
+      // The grant/revoke and its signed readback share one admission.
+      const result = await runOwnerMutation(ownerScope, userId, async () => {
+        assertCurrent();
+        if (action === 'revoke') notifyConsentInvalidation();
+        let response;
+        try { response = await requestContextConsent(payload, options); }
+        finally { if (action === 'revoke') notifyConsentInvalidation(); }
+        assertCurrent();
+        if (action === 'list') return response;
+        const readback = await requestContextConsent({ action: 'list' }, options);
+        assertCurrent();
+        return readback;
+      });
+      if (!current()) return;
       if (action === 'list') {
         setGrants(result.grants);
         setLoaded(true);
         setAuditRevokePending(false);
         setMessage('Список действующих разрешений обновлён.');
       } else {
-        // Refresh from server rather than assuming a grant was committed.
-        const current = await requestContextConsent({ action: 'list' });
-        if (generation.current !== ownerGeneration) return;
         // A successful write/revoke response alone is not enough to show
         // success. Re-check exactly this grant on the authenticated server.
-        const serverGrants = current.grants;
+        const serverGrants = result.grants;
         if (!Array.isArray(serverGrants)) {
           throw new Error('consent-unavailable');
         }
@@ -83,7 +107,7 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
           : 'Отзыв доступа подтверждён сервером. История в Grok не передавалась.');
       }
     } catch (error) {
-      if (generation.current !== ownerGeneration) return;
+      if (!current()) return;
       setMessage('Не удалось подтвердить операцию (код: ' +
         (['unauthenticated', 'reauthentication-required', 'permission-denied',
           'not-found', 'already-exists', 'resource-exhausted', 'invalid-argument',
@@ -95,12 +119,13 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
       setLoaded(false);
       setGrants([]);
     } finally {
-      if (generation.current === ownerGeneration) setBusy(false);
+      if (pending.current === binding) pending.current = null;
+      if (current()) setBusy(false);
     }
   };
 
   const grant = () => {
-    if (auditRevokePending || !selected || !confirmed ||
+    if (!current() || pending.current === binding || auditRevokePending || !selected || !confirmed ||
         !choices.some(s => s.id === selected) ||
         !globalThis.crypto?.randomUUID) return;
     call({
@@ -133,7 +158,7 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
         <div className="reflect-context-consent-controls">
           <label htmlFor="reflect-consent-source">Выберите сохранённый сеанс</label>
           <select id="reflect-consent-source" value={selected}
-            disabled={busy || auditRevokePending}
+            disabled={!online || busy || auditRevokePending}
             onChange={event => { setSelected(event.target.value); setConfirmed(false); }}>
             <option value="">Не выбран</option>
             {choices.map(s => <option key={s.id} value={s.id}>
@@ -141,16 +166,17 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
             </option>)}
           </select>
           <label className="reflect-context-consent-confirm">
-            <input type="checkbox" checked={confirmed} disabled={busy || auditRevokePending || !selected}
+            <input type="checkbox" checked={confirmed} disabled={!online || busy || auditRevokePending || !selected}
               onChange={event => setConfirmed(event.target.checked)}/>
             Я разрешаю доступ только к выбранному сеансу на 15 минут.
           </label>
           <div className="reflect-context-consent-actions">
-            <button type="button" disabled={busy || auditRevokePending || !selected || !confirmed}
+            <button type="button" disabled={!online || busy || auditRevokePending || !selected || !confirmed}
               onClick={grant}>Разрешить на 15 минут</button>
-            <button type="button" disabled={busy || auditRevokeInFlight}
+            <button type="button" disabled={!online || busy || auditRevokeInFlight}
               onClick={() => call({ action: 'list' }, 'list')}>Проверить разрешения</button>
           </div>
+          {!online && <p role="status">Нет сети. После восстановления проверьте разрешения заново.</p>}
           {message && <p role="status" className="reflect-context-consent-message">{message}</p>}
           {auditRevokePending && loaded && <p role="alert">
             После запуска QA-отзыва список разрешений может быть устаревшим.
@@ -164,7 +190,7 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
                   'Сохранённый сеанс';
                 return <li key={g.grantId}>
                   <span>{String(title).slice(0, 90)} · до {new Date(g.expiresAtMs).toLocaleTimeString('ru-RU')}</span>
-                  <button type="button" disabled={busy}
+                  <button type="button" disabled={!online || busy}
                     onClick={() => call({ action: 'revoke', grantId: g.grantId }, 'revoke')}>
                     Отозвать
                   </button>
@@ -172,15 +198,17 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
               })}
             </ul>
           ) : <p role="status">Действующих разрешений нет.</p>)}
-          <ContextPreviewPanel userId={userId} grants={grants}
-            loaded={loaded} disabled={busy || auditRevokePending} choices={choices}/>
+          <ContextPreviewPanel key={epoch} userId={userId} grants={grants}
+            loaded={loaded} disabled={!online || busy || auditRevokePending} choices={choices}/>
           <StagingPreviewGate5AuditPanel userId={userId} grants={grants}
-            loaded={loaded} disabled={busy || auditRevokePending} choices={choices}
+            loaded={loaded} disabled={!online || busy || auditRevokePending} choices={choices}
             onRevokeAttempt={() => {
+              if (!current()) return;
+              notifyConsentInvalidation();
               setAuditRevokePending(true);
               setAuditRevokeInFlight(true);
             }}
-            onRevokeFinished={() => setAuditRevokeInFlight(false)}/>
+            onRevokeFinished={() => { notifyConsentInvalidation(); if (current()) setAuditRevokeInFlight(false); }}/>
         </div>
       )}
     </section>

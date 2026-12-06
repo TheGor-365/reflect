@@ -74,6 +74,7 @@
   letter-spacing: .16em; color: var(--reflect-muted); margin: 0 0 3px;
 }
 .reflect-topbar-title {
+  color: var(--reflect-ink);
   font-size: clamp(17px, 1.4vw, 21px); line-height: 1.25;
   font-weight: 750; letter-spacing: -.025em; margin: 0; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis;
@@ -131,7 +132,7 @@
 .reflect-sidebar-close { margin-left: auto; border-color: #35435d; color: #eff6ff; background: #1c2a43; }
 .reflect-sidebar-scroll {
   min-height: 0; flex: 1; display: flex; flex-direction: column;
-  overflow: hidden; padding: 0 4px;
+  overflow-x: hidden; overflow-y: auto; padding: 0 4px;
 }
 .reflect-sidebar-scroll > .reflect-sidebar-section-title,
 .reflect-sidebar-scroll > .reflect-side-nav,
@@ -164,7 +165,16 @@
   scrollbar-color: #405473 transparent;
   overscroll-behavior: contain;
 }
-/* Fixed navigation stays in place; only the saved thread list can scroll. */
+/* Keep an empty history readable; when vertical space is constrained, the rail
+   can scroll without covering the fixed account footer. Populated lists retain
+   their own scrolling when there is room. */
+.reflect-session-history:has(> .reflect-sidebar-empty) {
+  flex: none;
+}
+@media (max-height: 960px) {
+  .reflect-nav-item { padding-top: 12px; padding-bottom: 12px; }
+  .reflect-new-session { margin: 12px 0; }
+}
 @media (max-height: 700px) {
   .reflect-brand { padding-bottom: 12px; }
   .reflect-nav-item { padding-top: 9px; padding-bottom: 9px; }
@@ -249,8 +259,8 @@
   .reflect-workspace .p-6 { padding: 17px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .reflect-app *, .reflect-app *::before, .reflect-app *::after {
-    animation-duration: .01ms !important; transition-duration: .01ms !important;
+  .reflect-app, .reflect-app *, .reflect-app *::before, .reflect-app *::after {
+    animation-duration: .01ms !important; transition: none !important;
     scroll-behavior: auto !important;
   }
 }

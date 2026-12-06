@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { advanceTopicMemoryCheckpoint,
   topicMemoryCheckpointEnabled } from './topicMemoryCheckpoint';
-import { runTransaction, getDoc, getDocs } from 'firebase/firestore';
+import { runTransaction, getDocsFromServer, getDocFromServer, getDoc } from 'firebase/firestore';
 
 vi.mock('firebase/firestore', () => ({
   doc: vi.fn((_db, ...parts) => ({ path: parts.join('/') })),
@@ -11,7 +11,7 @@ vi.mock('firebase/firestore', () => ({
   limit: vi.fn(n => ({ take: n })),
   query: vi.fn((ref, ...clauses) => ({ ref, clauses })),
   serverTimestamp: vi.fn(() => ({ server: true })),
-  getDoc: vi.fn(), getDocs: vi.fn(), runTransaction: vi.fn()
+  getDoc: vi.fn(), getDocsFromServer: vi.fn(), getDocFromServer: vi.fn(), runTransaction: vi.fn()
 }));
 
 const ownerId = 'owner-A', topicId = 'session-A';
@@ -29,7 +29,7 @@ const event = (sequence, note = `Возврат ${sequence}`) => ({
 });
 let store, allEvents, writes, failWrite, beforeCommit;
 const clone = value => structuredClone(value);
-const snap = value => ({ exists: () => value !== undefined,
+const snap = value => ({ metadata:{fromCache:false,hasPendingWrites:false}, exists: () => value !== undefined,
   data: () => value === undefined ? undefined : clone(value) });
 const args = () => ({ database: {}, appId: 'reflect-8fdc8', ownerId,
   topicId });
@@ -39,6 +39,7 @@ function putEvents(n) {
   allEvents = Array.from({ length: n }, (_, i) => event(i + 1));
   for (const e of allEvents) store.set(evPath(e.eventId), e);
 }
+const readData = vi.fn();
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv('VITE_USE_FIREBASE_EMULATORS', 'true');
@@ -46,12 +47,13 @@ beforeEach(() => {
   vi.stubEnv('VITE_ENABLE_REFLECT_MEMORY_CHECKPOINT', 'true');
   store = new Map(); allEvents = []; writes = [];
   failWrite = false; beforeCommit = null;
-  getDoc.mockImplementation(async ref => snap(store.get(ref.path)));
-  getDocs.mockImplementation(async q => {
+  readData.mockImplementation(async ref => snap(store.get(ref.path)));
+  getDocFromServer.mockImplementation(async ref => ref.path.includes('/memoryControl/') ? snap(store.get(ref.path)) : readData(ref));
+  getDocsFromServer.mockImplementation(async q => {
     const threshold = q.clauses.find(x => x.field === 'sequence').value;
     const targetTopic = q.clauses.find(x => x.field === 'topicId').value;
     const count = q.clauses.find(x => x.take).take;
-    return { docs: allEvents.filter(e => e.topicId === targetTopic &&
+    return { metadata:{fromCache:false,hasPendingWrites:false}, docs: allEvents.filter(e => e.topicId === targetTopic &&
       e.sequence > threshold).slice(0, count).map(e => ({ id: e.eventId })) };
   });
   runTransaction.mockImplementation(async (_database, callback) => {
@@ -74,7 +76,7 @@ beforeEach(() => {
     return result;
   });
 });
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => { expect(getDoc).not.toHaveBeenCalled(); vi.unstubAllEnvs(); });
 
 describe('R10.2-B read-only rebuildable Firestore memory checkpoint', () => {
   it('is disabled outside explicit demo emulator opt-in', async () => {
@@ -83,7 +85,7 @@ describe('R10.2-B read-only rebuildable Firestore memory checkpoint', () => {
     expect(topicMemoryCheckpointEnabled()).toBe(false);
     await expect(advanceTopicMemoryCheckpoint(args()))
       .rejects.toThrow('memory-checkpoint-disabled');
-    expect(getDoc).not.toHaveBeenCalled();
+    expect(readData).not.toHaveBeenCalled();
   });
   it('refuses wrong app, owner, topic, or unbounded batch', async () => {
     await expect(advanceTopicMemoryCheckpoint({ ...args(),
@@ -117,7 +119,7 @@ describe('R10.2-B read-only rebuildable Firestore memory checkpoint', () => {
     expect(await advanceTopicMemoryCheckpoint({ ...args(), batchSize: 2 }))
       .toMatchObject({ asOfSequence: 4, remaining: 0, hasMore: false });
     expect(store.get(cpPath).projection.counts.explicitReturns).toBe(4);
-    expect(getDocs.mock.calls[1][0].clauses.find(x => x.field === 'sequence')
+    expect(getDocsFromServer.mock.calls[1][0].clauses.find(x => x.field === 'sequence')
       .value).toBe(2);
     expect(writes.map(w => w.action)).toEqual(['set','update']);
   });
@@ -175,5 +177,52 @@ describe('R10.2-B read-only rebuildable Firestore memory checkpoint', () => {
     putEvents(1); allEvents = [];
     await expect(advanceTopicMemoryCheckpoint(args()))
       .rejects.toThrow('memory-checkpoint-incomplete-query');
+  });
+});
+
+describe('C1 S3 checkpoint erasure fence', () => {
+  const marker = root + '/memoryControl/erasure';
+  it('denies even malformed present marker before derived reads', async () => {
+    putEvents(1); store.set(marker, {});
+    await expect(advanceTopicMemoryCheckpoint(args())).rejects.toThrow('memory-erasure-fenced');
+    expect(readData).not.toHaveBeenCalled(); expect(getDocsFromServer).not.toHaveBeenCalled();
+    expect(writes).toHaveLength(0);
+  });
+  it('denies offline marker read instead of trusting cached absence', async () => {
+    putEvents(1); getDocFromServer.mockRejectedValueOnce(new Error('offline'));
+    await expect(advanceTopicMemoryCheckpoint(args())).rejects.toThrow('offline');
+    expect(readData).not.toHaveBeenCalled(); expect(writes).toHaveLength(0);
+  });
+  it('checks marker inside transaction after initial read', async () => {
+    putEvents(1); beforeCommit = () => store.set(marker, {state:'erasure-fenced'});
+    await expect(advanceTopicMemoryCheckpoint(args())).rejects.toThrow('memory-erasure-fenced');
+    expect(store.has(cpPath)).toBe(false); expect(writes).toHaveLength(0);
+  });
+  it('rejects pending local marker writes and cached absence', async () => {
+    putEvents(1);
+    for (const metadata of [{hasPendingWrites:true},{fromCache:true}]) {
+      getDocFromServer.mockResolvedValueOnce({...snap(undefined),metadata});
+      await expect(advanceTopicMemoryCheckpoint(args())).rejects.toThrow('memory-erasure-fenced');
+    }
+    expect(readData).not.toHaveBeenCalled(); expect(writes).toHaveLength(0);
+  });
+});
+
+describe('C1 S3 source cleanup checkpoint boundary', () => {
+  const marker = root + '/memoryControl/sourceCleanup';
+  it('denies source cleanup before cached data and inside the transaction', async () => {
+    putEvents(1); store.set(marker, {});
+    await expect(advanceTopicMemoryCheckpoint(args())).rejects.toThrow('memory-erasure-fenced');
+    expect(readData).not.toHaveBeenCalled();
+    store.delete(marker); beforeCommit = () => store.set(marker, {});
+    await expect(advanceTopicMemoryCheckpoint(args())).rejects.toThrow('memory-erasure-fenced');
+    expect(writes).toHaveLength(0);
+  });
+  it('rejects unconfirmed server checkpoint and query snapshots', async () => {
+    putEvents(1); readData.mockResolvedValueOnce({...snap(undefined),metadata:{fromCache:true,hasPendingWrites:false}});
+    await expect(advanceTopicMemoryCheckpoint(args())).rejects.toThrow('memory-unconfirmed-server-snapshot');
+    getDocsFromServer.mockResolvedValueOnce({docs:[],metadata:{fromCache:false,hasPendingWrites:true}});
+    await expect(advanceTopicMemoryCheckpoint(args())).rejects.toThrow('memory-unconfirmed-server-snapshot');
+    expect(writes).toHaveLength(0);
   });
 });

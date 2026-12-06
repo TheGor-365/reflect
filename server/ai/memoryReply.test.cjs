@@ -33,7 +33,7 @@ const authorizeResult = () => ({
 
 function harness({
   denyOnAuthorize = 0, failProvider = false, failReserve = false,
-  failClaim = false
+  failClaim = false, overrides = {}
 } = {}) {
   const events = [], context = authorizeResult();
   let authCount = 0;
@@ -101,7 +101,8 @@ function harness({
           interaction: { version: "reflect.interaction.v1" }
         };
       }
-    }
+    },
+    ...overrides
   });
   return { handler, events };
 }
@@ -212,4 +213,96 @@ test("M3 tiers: typed contextLevel accepted and unknown elevated scopes rejected
   assert.throws(() => validateMemoryReplyPayload({
     ...data, contextLevel: "deep", includeDiary: true
   }), error => error.code === "invalid-argument");
+});
+
+test("AD5.22a memory executor exact real adapter boundary, unknown adapter remains conservative",async()=>{
+ const {createXaiProviderAdapter}=require("./xaiProviderAdapter.cjs");
+ for(const mode of ["real-before","real-transport","injected"]){
+  let marks=0,completed=0,transportCalls=0;
+  const adapter=mode==="injected"?{invoke:async()=>{throw new PolicyError("unavailable");}}:
+   createXaiProviderAdapter({requireOwnerActive:async()=>true,
+    readSecret:()=>mode==="real-before"?"invalid-fixture":"xai-"+"A".repeat(40),
+    transport:()=>{transportCalls++;throw Error("synthetic unknown");}});
+  const h=harness({overrides:{adapter,requireOwnerActive:async()=>true,admitted:async(_uid,work)=>work({
+   markDispatched(){marks++;},markCompleted(){completed++;}
+  })}});
+  await assert.rejects(h.handler(req()),{code:"unavailable"});
+  assert.equal(marks,mode==="real-before"?0:1);
+  assert.equal(transportCalls,mode==="real-transport"?1:0);
+  assert.equal(completed,0);
+ }
+});
+
+test("C1 S3 real adapter rechecks exact consent after asynchronous key resolution",async()=>{
+ const {createXaiProviderAdapter}=require("./xaiProviderAdapter.cjs");
+ for(const mode of ["revoked","changed","allowed"]){
+  let active=true,calls=0,authorizations=0,marks=0;
+  const original=authorizeResult();
+  const adapter=createXaiProviderAdapter({
+   readSecret:async()=>{await Promise.resolve();active=false;return "xai-"+"A".repeat(40);},
+   requireOwnerActive:async()=>true,
+   transport:()=>{calls++;throw new PolicyError("unavailable");}
+  });
+  const h=harness({overrides:{
+   adapter,requireOwnerActive:async()=>true,
+   admitted:async(_uid,work)=>work({markDispatched(){marks++;},markCompleted(){throw Error("unexpected completion");}}),
+   memory:{authorize:async()=>{
+    authorizations++;
+    if(!active&&mode==="revoked")throw new PolicyError("permission-denied");
+    if(!active&&mode==="changed")return {...original,approvalDigest:"b".repeat(64)};
+    return original;
+   }}
+  }});
+  await assert.rejects(h.handler(req()),{code:mode==="allowed"?"unavailable":"permission-denied"});
+  assert.equal(authorizations,3);
+  assert.equal(calls,mode==="allowed"?1:0);
+  assert.equal(marks,calls);
+  assert.ok(h.events.includes("finish:failed"));
+  assert.ok(!h.events.includes("persistReply"));
+ }
+ console.log("C1_S3_LATE_CONTEXT_REAUTHORIZATION_PASS");
+});
+
+test("C1 S3 memory executor binds commit authorization to exact approved request",async()=>{
+ const events=[],tx={},stored={};
+ const h=harness({overrides:{
+  memory:{authorize:async()=>authorizeResult(),authorizeCommit:async(actualTx,target,snapshot)=>{
+   assert.equal(actualTx,tx);assert.equal(snapshot,stored);
+   assert.equal(target.principal.uid,"eric-synthetic");
+   assert.equal(target.sourceId,sourceId);assert.equal(target.requestId,requestId);
+   assert.equal(target.grantId,data.grantId);assert.equal(target.approvedDigest,digest);
+   assert.equal(target.message,message);events.push("guard");throw new PolicyError("permission-denied");
+  }},
+  recovery:{claim:async x=>x,providerStarted:async()=>{},
+   persistReply:async(_attempt,_reply,guard)=>{assert.equal(typeof guard,"function");await guard(tx,stored);assert.fail("must not persist");},
+   finishFailed:async(_attempt,x)=>{assert.equal(x.beforeProvider,false);events.push("failed");}}
+ }});
+ await assert.rejects(h.handler(req()),{code:"permission-denied"});
+ assert.deepEqual(events,["guard","failed"]);
+ assert.ok(h.events.includes("finish:failed"));
+});
+
+test("C1 S3/S4 known charge survives denied persistence and post-commit delivery",async()=>{
+ for(const mode of ["commit","delivery","unknown"]){
+  const closeouts=[];let persisted=false,deliveredCheck=false;
+  const h=harness({overrides:{
+   memory:{authorize:async()=>authorizeResult(),authorizeDelivery:async(target,text)=>{
+    assert.equal(target.grantId,data.grantId);assert.equal(text,"Синтетический ответ.");
+    deliveredCheck=true;throw new PolicyError("permission-denied");
+   }},
+   recovery:{claim:async x=>x,providerStarted:async()=>{},
+    persistReply:async()=>{if(mode==="commit")throw new PolicyError("permission-denied");persisted=true;},
+    finishFailed:async()=>{}},
+   adapter:{invoke:async()=>{if(mode==="unknown")throw new PolicyError("unavailable");return {
+     text:"Синтетический ответ.",model:"grok-4.3",actualUsdTicks:195000
+   };}},
+   budget:{reserve:async()=>{},finish:async x=>closeouts.push(x)}
+  }});
+  await assert.rejects(h.handler(req()),{code:mode==="unknown"?"unavailable":"permission-denied"});
+  assert.equal(persisted,mode==="delivery");assert.equal(deliveredCheck,mode==="delivery");
+  assert.equal(closeouts.length,1);
+  assert.equal(closeouts[0].status,mode==="delivery"?"completed":"failed");
+  assert.equal(closeouts[0].actualUsdTicks,mode==="unknown"?null:195000);
+ }
+ console.log("C1_S4_KNOWN_CHARGE_ON_DENIED_REPLY_PASS");
 });
