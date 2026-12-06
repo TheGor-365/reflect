@@ -89,3 +89,97 @@ test("C1 S3 real SDK memory-only erasure: scope, rollback, bounded retry and for
     } finally { await db.terminate(); await deleteApp(app); }
   }
 });
+
+test("C1 S3 real SDK source-specific shared-topic erasure preserves other evidence and order", {timeout:90000}, async () => {
+  const {createProvenanceRetention,JOB_ROOT,jobId} = require("./provenanceRetention.cjs");
+  const {FieldValue} = require("firebase-admin/firestore");
+  const {projectTopicMemory} = await import("../../src/features/Memory/topicMemoryProjection.js");
+  const {auditTopicMemorySnapshot} = await import("../../src/features/Memory/topicMemoryAudit.r102c.js");
+  const app = initializeApp({projectId:"demo-reflect-r139"},"source-erasure-"+randomUUID());
+  const db = getFirestore(app), ownerId = "source-"+randomUUID(), foreignId = "source-"+randomUUID();
+  const root = uid=>"artifacts/reflect-8fdc8/users/"+uid;
+  const own = path=>db.doc(root(ownerId)+"/"+path);
+  const sid="remove", keep="keep", topicId="shared";
+  const input={ownerId,sessionId:sid,topicId,scope:"deleted-session-derived-memory",confirmed:true};
+  const make=()=>createMemoryErasureWorker({db,locallyEnabled:true});
+  const retention=createProvenanceRetention({db,projectId:"reflect-ai-staging",deleteField:()=>FieldValue.delete()});
+  function event(id,sessionId,sequence,topic=topicId) {
+    const note="synthetic-"+id;
+    return {schemaVersion:1,eventId:id,ownerId,topicId:topic,sessionId,sequence,
+      kind:"owner.topic.return",origin:"owner",verification:"owner-observed",text:note,
+      source:{collection:"sessions",documentId:sessionId,recordId:"visit-"+id},
+      topicScope:"explicit",payload:{note}};
+  }
+  const events=[event("e1",sid,1),event("e2",keep,2),event("e3",sid,3),event("e4",keep,4)];
+  const sourceFor=(id,items,topic=topicId)=>({topicId:topic,chatHistory:[],
+    returnCheckIns:items.filter(e=>e.sessionId===id).map(e=>({id:e.source.recordId,
+      author:"user",type:"return-check-in",memoryEventId:e.eventId,text:e.payload.note}))});
+  const head={ownerId,topicId,scopeMode:"explicit",lastSequence:4,lastEventId:"e4"};
+  const cache={checkpointVersion:1,ownerId,topicId,asOfSequence:4,asOfEventId:"e4",
+    clientComputed:true,providerUseAllowed:false,projection:projectTopicMemory({ownerId,topicId,events})};
+  const headRef=own("memoryTopics/"+topicId),cacheRef=own("memoryProjections/"+topicId);
+  const eventRefs=events.map(e=>own("memoryEvents/"+e.eventId));
+  const source=own("sessions/"+sid),survivor=own("sessions/"+keep);
+  const marker=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sid);
+  const job=db.doc(JOB_ROOT+"/"+jobId(ownerId,sid));
+  const extra=[own("goals/g1"),own("diaryNotes/d1"),own("memoryEvents/other-topic-event"),
+    own("memoryTopics/other"),db.doc(root(foreignId)+"/memoryEvents/e1")];
+  const fixture={synthetic:true};
+  const capture=async refs=>Promise.all(refs.map(async ref=>{
+    const snap=await ref.get();return {data:snap.data(),exists:snap.exists,updated:snap.updateTime?.toMillis()};
+  }));
+  const all=[headRef,cacheRef,...eventRefs,source,survivor,marker,job,...extra];
+  try {
+    const seed=db.batch();
+    seed.set(headRef,head);seed.set(cacheRef,cache);
+    events.forEach((e,i)=>seed.set(eventRefs[i],e));
+    seed.set(source,sourceFor(sid,events));seed.set(survivor,sourceFor(keep,events));
+    for (const ref of extra) seed.set(ref,fixture);
+    await seed.commit();
+    const before=await capture([headRef,cacheRef,...eventRefs]);
+    const preserved=await capture([survivor,...extra]);
+    await assert.rejects(make().eraseDeletedSessionTopic(input),/deleted-source-fence-required/);
+    assert.deepEqual(await capture([headRef,cacheRef,...eventRefs]),before);
+    await retention.revokeAndDeleteSession({sessionId:sid,confirmed:true},{uid:ownerId});
+    assert.equal((await source.get()).exists,false);
+    assert.equal((await marker.get()).data().provenanceRevoked,true);
+    const fenceBefore=await capture([marker,job]);
+    // A malformed or incomplete topic cannot be partially repaired.
+    await headRef.update({lastSequence:5});
+    await assert.rejects(make().eraseDeletedSessionTopic(input),/memory-source-erasure-incomplete-topic/);
+    await headRef.set(head);
+    await survivor.update({returnCheckIns:[]});
+    await assert.rejects(make().eraseDeletedSessionTopic(input),/memory-audit-source-mismatch/);
+    await survivor.set(sourceFor(keep,events));
+    const stableSurvivor=await capture([survivor,...extra]);
+    assert.deepEqual(stableSurvivor.map(x=>x.data),preserved.map(x=>x.data));
+    const aborting={projectId:db.projectId,doc:db.doc.bind(db),collection:db.collection.bind(db),
+      runTransaction:fn=>db.runTransaction(async tx=>{await fn(tx);throw Error("synthetic-abort");})};
+    const preAbort=await capture([headRef,cacheRef,...eventRefs]);
+    await assert.rejects(createMemoryErasureWorker({db:aborting,locallyEnabled:true}).eraseDeletedSessionTopic(input),/synthetic-abort/);
+    assert.deepEqual(await capture([headRef,cacheRef,...eventRefs]),preAbort);
+    const outcomes=await Promise.all([make().eraseDeletedSessionTopic(input),make().eraseDeletedSessionTopic(input)]);
+    assert.deepEqual(outcomes.map(x=>x.status).sort(),["source-not-in-topic","topic-source-erased"]);
+    assert.equal(outcomes.reduce((n,x)=>n+x.deleted,0),2);
+    const saved=(await db.getAll(...eventRefs));
+    assert.equal(saved[0].exists,false);assert.equal(saved[2].exists,false);
+    const remaining=[{...events[1],sequence:1},{...events[3],sequence:2}];
+    assert.deepEqual([saved[1].data(),saved[3].data()],remaining);
+    assert.equal((await cacheRef.get()).exists,false);
+    assert.deepEqual((await headRef.get()).data(),{...head,lastSequence:2,lastEventId:"e4"});
+    const rebuilt=auditTopicMemorySnapshot({ownerId,topicId,topic:(await headRef.get()).data(),
+      events:remaining,sessionsById:{[keep]:(await survivor.get()).data()}});
+    assert.equal(rebuilt.status,"checkpoint-missing");
+    assert.equal(rebuilt.expectedProjection.counts.explicitReturns,2);
+    assert.deepEqual(rebuilt.expectedProjection.recentReturns.map(x=>x.eventId),["e2","e4"]);
+    assert.equal(JSON.stringify(rebuilt.expectedProjection).includes("synthetic-e1"),false);
+    assert.equal(JSON.stringify(rebuilt.expectedProjection).includes("synthetic-e3"),false);
+    assert.deepEqual(await capture([survivor,...extra]),stableSurvivor);
+    assert.deepEqual(await capture([marker,job]),fenceBefore);
+    assert.deepEqual(await make().eraseDeletedSessionTopic(input),{status:"source-not-in-topic",deleted:0,retained:2});
+    console.log("C1_S3_SHARED_TOPIC_SOURCE_ERASURE_PASS");
+  } finally {
+    try {const batch=db.batch();for(const ref of all)batch.delete(ref);await batch.commit();}
+    finally {await db.terminate();await deleteApp(app);}
+  }
+});

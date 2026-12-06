@@ -77,6 +77,100 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
       });
     });
   }
-  return Object.freeze({runPage});
+  // Bounded one-topic repair in the demo only. The sequence is a derived
+  // index, not new evidence: keep event IDs, payloads and order, compact
+  // indices only after validating the original complete ledger and all
+  // surviving sources. This is not an approved hosted migration policy.
+  async function eraseDeletedSessionTopic(input) {
+    requireDemo();
+    if (!exact(input,["ownerId","sessionId","topicId","scope","confirmed"]) ||
+        ![input.ownerId,input.sessionId,input.topicId].every(v => typeof v === "string" && ID.test(v)) ||
+        input.scope !== "deleted-session-derived-memory" || input.confirmed !== true) {
+      throw Error("invalid-memory-source-erasure-scope");
+    }
+    const {ownerId,sessionId,topicId} = input;
+    const root = ROOT + "/" + ownerId;
+    const markerRef = sid => db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sid);
+    const sourceRef = sid => db.doc(root+"/sessions/"+sid);
+    const {projectTopicMemory} = await import("../../src/features/Memory/topicMemoryProjection.js");
+    const {auditTopicMemorySnapshot,MAX_AUDIT_SESSIONS} = await import("../../src/features/Memory/topicMemoryAudit.r102c.js");
+    return db.runTransaction(async tx => {
+      requireDemo();
+      const [wholeOwner,marker,source,head,cache] = await Promise.all([
+        tx.get(db.doc(root+"/memoryControl/erasure")),tx.get(markerRef(sessionId)),
+        tx.get(sourceRef(sessionId)),tx.get(db.doc(root+"/memoryTopics/"+topicId)),
+        tx.get(db.doc(root+"/memoryProjections/"+topicId))
+      ]);
+      if (wholeOwner.exists !== false) throw Error("owner-memory-erasure-fenced");
+      if (marker.exists !== true || marker.data()?.provenanceRevoked !== true ||
+          source.exists !== false) throw Error("deleted-source-fence-required");
+      const prefix = root+"/memoryEvents";
+      const page = await tx.get(db.collection(prefix).where("topicId","==",topicId).limit(MAX_PAGE+1));
+      if (!Array.isArray(page?.docs) || page.size !== page.docs.length || page.size > MAX_PAGE) {
+        throw Error("memory-source-erasure-topic-limit");
+      }
+      if (!head.exists) {
+        if (page.size || cache.exists) throw Error("memory-source-erasure-incomplete-topic");
+        return {status:"topic-absent",deleted:0,retained:0};
+      }
+      const topic = head.data();
+      if (topic?.ownerId !== ownerId || topic.topicId !== topicId ||
+          !Number.isSafeInteger(topic.lastSequence) || topic.lastSequence < 1 ||
+          topic.lastSequence !== page.size || !ID.test(topic.lastEventId || "")) {
+        throw Error("memory-source-erasure-incomplete-topic");
+      }
+      const rows = page.docs.map(snap => {
+        const event = snap.data();
+        if (snap.exists !== true || !ID.test(snap.id) || snap.ref.path !== prefix+"/"+snap.id ||
+            event?.eventId !== snap.id || event.ownerId !== ownerId || event.topicId !== topicId ||
+            typeof event.sessionId !== "string" || !ID.test(event.sessionId) ||
+            event.source?.collection !== "sessions" || event.source.documentId !== event.sessionId) {
+          throw Error("invalid-memory-source-erasure-event");
+        }
+        return {ref:snap.ref,event};
+      }).sort((a,b) => a.event.sequence-b.event.sequence);
+      const original = projectTopicMemory({ownerId,topicId,events:rows.map(x=>x.event)});
+      if (original.lastProcessedSequence !== topic.lastSequence ||
+          original.lastEventId !== topic.lastEventId || original.topicScope !== topic.scopeMode) {
+        throw Error("memory-source-erasure-head-mismatch");
+      }
+      const removed = rows.filter(x=>x.event.sessionId===sessionId);
+      const retained = rows.filter(x=>x.event.sessionId!==sessionId);
+      const events = retained.map((x,i)=>({...x.event,sequence:i+1}));
+      const survivorIds = [...new Set(events.map(x=>x.sessionId))];
+      if (survivorIds.length > MAX_AUDIT_SESSIONS) throw Error("memory-source-erasure-source-limit");
+      const sessionsById = Object.create(null);
+      for (const sid of survivorIds) {
+        const [saved,fence] = await Promise.all([tx.get(sourceRef(sid)),tx.get(markerRef(sid))]);
+        if (saved.exists !== true || (fence.exists && fence.data()?.provenanceRevoked === true)) {
+          throw Error("memory-source-erasure-survivor-unavailable");
+        }
+        sessionsById[sid] = saved.data();
+      }
+      const newHead = events.length ? {...topic,lastSequence:events.length,lastEventId:events.at(-1).eventId} : null;
+      if (events.length) {
+        const report = auditTopicMemorySnapshot({ownerId,topicId,topic:newHead,events,
+          sessionsById,checkpoint:removed.length || !cache.exists ? null : cache.data()});
+        if (!removed.length && report.status === "checkpoint-diverged") {
+          throw Error("memory-source-erasure-cache-diverged");
+        }
+      }
+      if (!removed.length) return {status:"source-not-in-topic",deleted:0,retained:retained.length};
+      // All reads and source/correction validation have completed. Invalidate
+      // the old cache, never copy removed payloads into a new projection.
+      requireDemo();
+      for (const row of removed) tx.delete(row.ref);
+      if (cache.exists) tx.delete(cache.ref);
+      if (!events.length) tx.delete(head.ref);
+      else {
+        retained.forEach((row,i) => {
+          if (row.event.sequence !== events[i].sequence) tx.update(row.ref,{sequence:events[i].sequence});
+        });
+        tx.update(head.ref,{lastSequence:newHead.lastSequence,lastEventId:newHead.lastEventId});
+      }
+      return {status:"topic-source-erased",deleted:removed.length,retained:retained.length};
+    });
+  }
+  return Object.freeze({runPage,eraseDeletedSessionTopic});
 }
 module.exports = { createMemoryErasureWorker, MAX_PAGE };
