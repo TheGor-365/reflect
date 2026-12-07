@@ -128,6 +128,30 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$EXPECTED_SOURCE_SHA" ]]
           node --test --test-concurrency=1 server/privacy/accountAuthQuarantine.test.cjs server/privacy/accountDeletionJob.test.cjs
 
+      - name: Real Admin SDK prototype bootstrap without network or cloud credentials
+        if: matrix.suite == 'accountRuntimeCandidate'
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXPECTED_SOURCE_SHA" ]]
+          echo "SOURCE_HEAD=$(git rev-parse HEAD)"
+          node_bin="$(command -v node)"
+          parent_ns="$(readlink /proc/self/ns/net)"
+          # Enter a fresh network namespace, drop root before executing PR
+          # code, inherit no runner/cloud credentials or emulator addresses.
+          sudo unshare --net --setuid "$(id -u)" --setgid "$(id -g)" \
+            env -i PATH="$PATH" HOME="$HOME" NODE_PATH="$NODE_PATH" \
+            REFLECT_R139_OFFLINE_SDK=1 PARENT_NET_NS="$parent_ns" \
+            NODE_BIN="$node_bin" bash -c '
+              set -euo pipefail
+              [[ "$(id -u)" != 0 ]]
+              [[ "$(readlink /proc/self/ns/net)" != "$PARENT_NET_NS" ]]
+              "$NODE_BIN" -e '"'"'if(require("firebase-admin/app").SDK_VERSION!=="13.4.0")throw Error("SDK mismatch")'"'"'
+              "$NODE_BIN" --test --test-concurrency=1 server/railway/privacyFirebaseSdk.offline.cjs
+            '
+
       - name: Verify runtime and execute fresh demo SDK suite
         shell: bash
         env:
