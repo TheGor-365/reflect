@@ -745,3 +745,57 @@ test("R2: missing recovery handler fails closed without falling back to legacy",
   });
   assert.equal(calls,0);
 });
+
+test("explicit hosted prototype launch requires owner manifest, approved exact source and provider-free environment",()=>{
+  const {verifyPrototypeLaunch}=require("./index.cjs");
+  const {PROTOTYPE_FLAGS}=require("../../scripts/staging-release-guard.cjs");
+  const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
+  const hash=data=>crypto.createHash("sha256").update(data).digest("hex");
+  const root=path.resolve(__dirname,"../..");
+  const source="a".repeat(40),rules="tests/staging/firestore.prototype-isolation.candidate.rules";
+  const manifest={profile:"prototype-isolated-v1",deployable:false,sourceHead:source,
+    publicConfigKind:"owner-public-config",publicConfigSha256:"b".repeat(64),
+    distSha256:"c".repeat(64),distFiles:5,toolchain:{node:"v22.23.5",npm:"10.9.9"},
+    flags:PROTOTYPE_FLAGS,rulesPath:rules};
+  for(const [field,file] of Object.entries({rulesSha256:rules,hostingConfigSha256:"firebase.staging.json",
+    railwayEntrySha256:"server/railway/index.cjs",railwayCandidateSha256:"server/railway/accountRuntimeCandidate.cjs",
+    lockSha256:"package-lock.json",serverPackageSha256:"server/package.json",serverLockSha256:"server/package-lock.json"}))
+    manifest[field]=hash(fs.readFileSync(path.join(root,file)));
+  const env={RAILWAY_GIT_COMMIT_SHA:source,REFLECT_PROTOTYPE_RELEASE_APPROVED_SHA:source,
+    REFLECT_AI_APPROVED_PROJECT:"reflect-ai-staging",REFLECT_AI_APP_CHECK_APP_ID:"1:599679789981:web:d4d8743dbff0fe40af1d74",
+    REFLECT_AI_ALLOWED_ORIGIN:STAGE_ORIGIN};
+  const withManifest=m=>{const raw=JSON.stringify(m);return {...env,REFLECT_PROTOTYPE_RELEASE_MANIFEST:raw,
+    REFLECT_PROTOTYPE_RELEASE_MANIFEST_SHA256:hash(raw)};};
+  const good=withManifest(manifest);
+  assert.equal(verifyPrototypeLaunch(good,"v22.23.5"),source);
+  for(const bad of [{...good,REFLECT_XAI_KEY:""},{...good,REFLECT_AI_ENABLED:"yes"},
+    {...good,REFLECT_PROTOTYPE_RELEASE_APPROVED_SHA:undefined},{...good,RAILWAY_GIT_COMMIT_SHA:"b".repeat(40)},
+    {...good,REFLECT_PROTOTYPE_RELEASE_MANIFEST_SHA256:"0".repeat(64)},
+    withManifest({...manifest,publicConfigKind:"synthetic-ci"}),withManifest({...manifest,rulesSha256:"0".repeat(64)}),
+    withManifest({...manifest,serverLockSha256:"0".repeat(64)}),
+    withManifest({...manifest,flags:{...PROTOTYPE_FLAGS,VITE_ENABLE_REFLECT_RAILWAY_AI:"true"}})])
+    assert.throws(()=>verifyPrototypeLaunch(bad,"v22.23.5"),/^Error: prototype-launch-refused$/);
+  assert.throws(()=>verifyPrototypeLaunch(good,"v25.2.1"),/prototype-launch-refused/);
+});
+test("hosted isolated route allowlist denies all preview, recovery and provider routes before dispatch",async()=>{
+  const {createPrototypeHostedListener}=require("./index.cjs");
+  const seen=[];
+  const listener=createPrototypeHostedListener((req,res)=>{seen.push(req.url);res.writeHead(204);res.end();});
+  const probe=async(url,method="POST")=>{
+    const res={writeHead(status){this.status=status;},end(){}};
+    await listener({url,method,headers:{origin:STAGE_ORIGIN}},res);
+    return res.status;
+  };
+  for(const url of ["/v1/privacy/context-preview","/v1/ai/session-memory-preview","/v1/ai/attempt-status",
+    "/v1/ai/reply","/v1/ai/reply-recovery","/v1/ai/session-memory-reply","/v1/privacy/context-consent?x=1","/v1/ai/diagnostics"]){
+    assert.equal(await probe(url),404,url);assert.equal(await probe(url,"OPTIONS"),404,url);
+  }
+  assert.deepEqual(seen,[]);
+  assert.equal(await probe("/healthz","GET"),204);
+  for(const url of ["/v1/privacy/context-consent","/v1/privacy/session-deletion","/v1/ai/goal-acceptance"]){
+    assert.equal(await probe(url),204);assert.equal(await probe(url,"OPTIONS"),204);
+    assert.equal(await probe(url,"GET"),404);
+  }
+  assert.equal(seen.length,7);
+  console.log("C1_S3_PROTOTYPE_HOSTED_LAUNCH_CONTRACT_PASS");
+});

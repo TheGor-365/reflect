@@ -274,14 +274,14 @@ function createRailwayReplyHandlers({attemptRecoveryEnabled=false,evidenceV2Enab
   };
 }
 
-function assertPrototypeEnvironment() {
+function assertPrototypeEnvironment(env=process.env) {
   for (const key of ["REFLECT_AI_ENABLED", "REFLECT_XAI_OUTBOUND_ENABLED",
     "REFLECT_CONTEXT_CONSENT_API_ENABLED", "REFLECT_CONTEXT_PREVIEW_API_ENABLED",
     "REFLECT_AI_SESSION_MEMORY_PREVIEW_ENABLED", "REFLECT_AI_SESSION_MEMORY_REPLY_ENABLED",
     "REFLECT_AI_ATTEMPT_RECEIPTS_ENABLED", "REFLECT_AI_EVIDENCE_V2_ENABLED",
     "REFLECT_AI_INTERACTION_V1_ENABLED", "REFLECT_ACCOUNT_FENCE_ENABLED",
     "REFLECT_GOAL_ACCEPTANCE_ENABLED", "REFLECT_SESSION_DELETION_ENABLED"]) {
-    if (process.env[key] !== undefined && process.env[key] !== "no") {
+    if (env[key] !== undefined && env[key] !== "no") {
       throw Error("conflicting-prototype-runtime-environment");
     }
   }
@@ -593,16 +593,112 @@ function createRuntimeDispatcher({ aiRoute, consentRoute = null, previewRoute = 
   };
 }
 
+// Explicit hosted entry: a deployment operator must supply the exact
+// owner-built manifest and separately approve its source and bytes. This
+// checks local consistency, not actual published Rules or operator IAM.
+function verifyPrototypeLaunch(env=process.env,nodeVersion=process.version) {
+  try {
+    assertPrototypeEnvironment(env);
+    if (env.REFLECT_XAI_KEY !== undefined ||
+        env.REFLECT_AI_APPROVED_PROJECT !== STAGE_PROJECT ||
+        env.REFLECT_AI_APP_CHECK_APP_ID !== STAGE_APP_ID ||
+        env.REFLECT_AI_ALLOWED_ORIGIN !== STAGE_ORIGIN ||
+        nodeVersion !== "v22.23.5") throw Error("invalid");
+    const source=env.RAILWAY_GIT_COMMIT_SHA;
+    if (!/^[a-f0-9]{40}$/.test(source||"") ||
+        env.REFLECT_PROTOTYPE_RELEASE_APPROVED_SHA !== source) throw Error("invalid");
+    const raw=env.REFLECT_PROTOTYPE_RELEASE_MANIFEST;
+    const hash=data=>require("node:crypto").createHash("sha256").update(data).digest("hex");
+    if(typeof raw!=="string"||raw.length>16384||
+       hash(raw)!==env.REFLECT_PROTOTYPE_RELEASE_MANIFEST_SHA256)throw Error("invalid");
+    const manifest=JSON.parse(raw);
+    if(manifest.profile!==PROTOTYPE_RUNTIME_PROFILE||manifest.deployable!==false||
+       manifest.sourceHead!==source||manifest.publicConfigKind!=="owner-public-config"||
+       manifest.toolchain?.node!==nodeVersion||manifest.toolchain?.npm!=="10.9.9"||
+       !/^[a-f0-9]{64}$/.test(manifest.publicConfigSha256||"")||
+       !/^[a-f0-9]{64}$/.test(manifest.distSha256||"")||
+       !Number.isSafeInteger(manifest.distFiles)||manifest.distFiles<1)throw Error("invalid");
+    const root=require("node:path").resolve(__dirname,"../..");
+    const read=file=>require("node:fs").readFileSync(require("node:path").join(root,file));
+    const rules="tests/staging/firestore.prototype-isolation.candidate.rules";
+    if(manifest.rulesPath!==rules)throw Error("invalid");
+    for(const [field,file] of Object.entries({rulesSha256:rules,
+      hostingConfigSha256:"firebase.staging.json",railwayEntrySha256:"server/railway/index.cjs",
+      railwayCandidateSha256:"server/railway/accountRuntimeCandidate.cjs",
+      lockSha256:"package-lock.json",serverPackageSha256:"server/package.json",
+      serverLockSha256:"server/package-lock.json"})){
+      if(manifest[field]!==hash(read(file)))throw Error("invalid");
+    }
+    const {PROTOTYPE_FLAGS}=require("../../scripts/staging-release-guard.cjs");
+    if(!manifest.flags||Object.keys(manifest.flags).length!==Object.keys(PROTOTYPE_FLAGS).length||
+       !Object.entries(PROTOTYPE_FLAGS).every(([key,value])=>manifest.flags[key]===value))throw Error("invalid");
+    return source;
+  } catch { throw Error("prototype-launch-refused"); }
+}
+// No Admin preview/recovery egress via direct HTTP requests in the hosted
+// isolated profile. Preserve the in-process test composition and legacy CLI.
+function createPrototypeHostedListener(dispatch) {
+  if(typeof dispatch!=="function")throw Error("prototype-launch-refused");
+  const routes=new Set(["/v1/privacy/session-deletion","/v1/privacy/context-consent","/v1/ai/goal-acceptance"]);
+  return async (req,res)=>{
+    if(req.url==="/healthz"&&req.method==="GET")return dispatch(req,res);
+    if(routes.has(req.url)&&(req.method==="POST"||req.method==="OPTIONS"))return dispatch(req,res);
+    return respond(res,404,{error:"not-found"});
+  };
+}
+async function startPrototype(port) {
+  const source=verifyPrototypeLaunch();
+  const runtime=await createPrototypeRuntimeFromCredentials({
+    projectId:STAGE_PROJECT,appId:STAGE_APP_ID,origin:STAGE_ORIGIN,
+    readCredential:()=>process.env.REFLECT_FIREBASE_SERVICE_ACCOUNT_JSON,
+    readProvenance:()=>process.env.REFLECT_PROTOTYPE_PROVENANCE_JSON
+  });
+  const listener=createPrototypeHostedListener(runtime.dispatch);
+  const server=http.createServer((req,res)=>{
+    Promise.resolve(listener(req,res)).catch(()=>{
+      if(!res.headersSent)respond(res,503,{error:"unavailable"});
+      else res.destroy();
+    });
+  });
+  server.requestTimeout=30000;
+  server.headersTimeout=10000;
+  try {
+    await new Promise((resolve,reject)=>{
+      server.once("error",reject);
+      server.listen(port,"0.0.0.0",resolve);
+    });
+  } catch {
+    await runtime.dispose();
+    throw Error("prototype-launch-refused");
+  }
+  let closing=false;
+  const stop=()=>{
+    if(closing)return;
+    closing=true;
+    server.close(()=>runtime.dispose().catch(()=>{process.exitCode=1;}));
+    setTimeout(()=>{server.closeAllConnections();},10000).unref();
+  };
+  process.once("SIGTERM",stop);
+  process.once("SIGINT",stop);
+  process.stdout.write("REFLECT_PROTOTYPE_RUNTIME_SOURCE="+source+"\n");
+}
+
 if (require.main === module) {
   const port = Number(process.env.PORT || 8080);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
     throw Error("Invalid PORT");
   }
+  const args=process.argv.slice(2);
+  if(args.length===1&&args[0]==="--prototype-isolated-v1") {
+    startPrototype(port).catch(()=>{process.stderr.write("prototype-launch-refused\n");process.exitCode=1;});
+  } else {
+  if(args.length!==0)throw Error("unknown-runtime-command");
   const server = http.createServer(createRuntime());
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
   server.listen(port, "0.0.0.0", () => {
     process.stdout.write("Reflect Stage04H staging API listening; no request bodies logged.\n");
   });
+  }
 }
-module.exports = { createRequestListener, createRuntime, createPrototypeRuntimeFromCredentials, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN, PROTOTYPE_RUNTIME_PROFILE };
+module.exports = { verifyPrototypeLaunch, createPrototypeHostedListener, createRequestListener, createRuntime, createPrototypeRuntimeFromCredentials, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN, PROTOTYPE_RUNTIME_PROFILE };
