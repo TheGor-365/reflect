@@ -94,6 +94,14 @@ function checkConfig(env,config){
   push(env.VITE_ENABLE_REFLECT_SESSION_DELETION===undefined ||
     env.VITE_ENABLE_REFLECT_SESSION_DELETION==='false',
     'Secure session deletion must remain OFF in Hosting-only preflight pending coordinated API/Rules approval.');
+  // M3d uses independent gates, not the older AI-01K Context Preview flag.
+  // A Hosting-only release cannot authorize either new history route.
+  push(env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW===undefined ||
+    env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW==='false',
+    'Session memory Preview must remain OFF in Hosting-only preflight pending coordinated approval.');
+  push(env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY===undefined ||
+    env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY==='false',
+    'Session memory Reply must remain OFF in Hosting-only preflight pending coordinated approval.');
   // Consent management UI is independent of provider history transfer.
   push(['true','false'].includes(env.VITE_ENABLE_REFLECT_CONTEXT_CONSENT),
     'Set the existing context-consent UI flag explicitly true/false.');

@@ -106,3 +106,34 @@ test('Hosting-only preflight refuses secure deletion before coordinated API/Rule
   assert.deepEqual(checkConfig(off,hosting),[]);
   assert.deepEqual(checkConfig(fixture(),hosting),[]);
 });
+
+test('Hosting-only preflight refuses independent M3d history preview even with consent and recovery enabled',()=>{
+  for(const value of ['true','yes','TRUE','','0']){
+    const env=fixture();
+    env.VITE_ENABLE_REFLECT_CONTEXT_CONSENT='true';
+    env.VITE_ENABLE_REFLECT_AI_RECOVERY='true';
+    env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW=value;
+    assert.match(checkConfig(env,hosting).join('\n'),/Session memory Preview must remain OFF/);
+  }
+  const off=fixture();
+  off.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW='false';
+  assert.deepEqual(checkConfig(off,hosting),[]);
+});
+test('Hosting-only preflight refuses independent M3d history reply and preserves absent or false flags',()=>{
+  for(const value of ['true','yes','TRUE','','0']){
+    const env=fixture();
+    env.VITE_ENABLE_REFLECT_CONTEXT_CONSENT='true';
+    env.VITE_ENABLE_REFLECT_AI_RECOVERY='true';
+    env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY=value;
+    assert.match(checkConfig(env,hosting).join('\n'),/Session memory Reply must remain OFF/);
+    env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW='true';
+    const errors=checkConfig(env,hosting).join('\n');
+    assert.match(errors,/Session memory Preview must remain OFF/);
+    assert.match(errors,/Session memory Reply must remain OFF/);
+  }
+  const off=fixture();
+  off.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW='false';
+  off.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY='false';
+  assert.deepEqual(checkConfig(off,hosting),[]);
+  assert.deepEqual(checkConfig(fixture(),hosting),[]);
+});

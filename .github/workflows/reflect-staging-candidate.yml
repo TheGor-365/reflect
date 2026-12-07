@@ -65,6 +65,8 @@ jobs:
           VITE_ENABLE_REFLECT_CONTEXT_CONSENT: "false"
           VITE_ENABLE_REFLECT_CONTEXT_PREVIEW: "false"
           VITE_ENABLE_REFLECT_PREVIEW_GATE5_QA: "false"
+          VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW: "false"
+          VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY: "false"
         run: |
           set -euo pipefail
           REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" npm run qa:staging:preflight
