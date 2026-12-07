@@ -97,17 +97,13 @@ jobs:
             --no-fund \
             firebase-tools@15.34.2
 
-          npm install \
-            --prefix "$deps/sdk" \
-            --no-save \
-            --package-lock=false \
-            --ignore-scripts \
-            --no-audit \
-            --no-fund \
-            firebase-admin@13.4.0
+          # Test the exact production dependency graph, not a fresh
+          # transient Firebase Admin resolution.
+          npm ci --prefix server --omit=dev --ignore-scripts --no-audit --no-fund
+          git diff --exit-code -- server/package.json server/package-lock.json
 
           echo "$deps/cli/node_modules/.bin" >> "$GITHUB_PATH"
-          echo "NODE_PATH=$deps/sdk/node_modules" >> "$GITHUB_ENV"
+          echo "NODE_PATH=$PWD/server/node_modules" >> "$GITHUB_ENV"
 
       - name: Install locked client SDK for AD3 Rules only
         if: matrix.suite == 'accountRevocationRules' || matrix.suite == 'prototypeIsolationRules'

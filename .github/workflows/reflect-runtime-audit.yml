@@ -80,6 +80,21 @@ jobs:
           NODE
           npm ci --prefix server --omit=dev --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
           node -e 'const req=require("node:module").createRequire(require("node:path").resolve("server/package.json"));if(req("firebase-admin/app").SDK_VERSION!=="13.4.0")throw Error("SDK mismatch");console.log("C1_S3_SERVER_LOCK_INSTALL_PASS")'
+          # Verify the override is actually resolved from each affected consumer.
+          node - <<'NODE'
+          const assert=require('node:assert/strict'),path=require('node:path');
+          const {createRequire}=require('node:module');
+          const req=createRequire(path.resolve('server/package.json'));
+          const root=req.resolve('uuid');
+          for(const consumer of ['gaxios','google-gax','teeny-request','firebase-admin']){
+            const from=createRequire(req.resolve(consumer));
+            assert.equal(from.resolve('uuid'),root,consumer);
+            const uuid=from('uuid');
+            assert.equal(uuid.version(uuid.v4()),4);
+          }
+          console.log('C1_S3_SERVER_UUID_OVERRIDE_PASS');
+          NODE
+          npm ls --prefix server --omit=dev --all >/dev/null
           git diff --exit-code -- server/package.json server/package-lock.json
       - name: Fail on moderate-or-higher production dependency advisories
         run: npm audit --prefix server --omit=dev --audit-level=moderate --registry=https://registry.npmjs.org
