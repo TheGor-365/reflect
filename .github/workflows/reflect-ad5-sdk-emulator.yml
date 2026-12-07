@@ -180,7 +180,7 @@ jobs:
             accountDeletionJob) expected=7 ;;
             legacyDescendantsDiscovery) expected=1 ;;
             legacyDiscoveryPipeline) expected=1 ;;
-            legacyQueueRepair) expected=1 ;;
+            legacyQueueRepair) expected=2 ;;
             legacyRetentionWorker) expected=1 ;;
             legacyRevocationInventory) expected=1 ;;
             legacyScanCoordinator) expected=1 ;;
