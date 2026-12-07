@@ -37,7 +37,7 @@ jobs:
           echo "Checked exact release HEAD: $EXPECTED_HEAD"
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "22.23.5"
           cache: npm
       - name: Verify release guard rejects unsafe configurations
         run: node --test scripts/staging-release-guard.test.cjs

@@ -204,7 +204,18 @@ function checkBundle(dist=path.join(ROOT,'dist')){
 }
 // Full file-tree digest, including non-JS assets and index, not a JS prefix.
 // Candidate manifest is deliberately not a release authorization or runtime attestation.
+// Match the exact toolchain used by the accepted server dependency audit.
+function checkPrototypeToolchain(nodeVersion=process.version,npmVersion){
+  assert(nodeVersion==='v22.23.5','Prototype preparation requires Node v22.23.5.');
+  if(npmVersion===undefined){
+    try{npmVersion=cp.execFileSync('npm',['--version'],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();}
+    catch{fail('Cannot verify prototype npm version.');}
+  }
+  assert(npmVersion==='10.9.9','Prototype preparation requires npm 10.9.9.');
+  return {node:nodeVersion,npm:npmVersion};
+}
 function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind='synthetic-ci',publicConfigDigest=null}={}){
+  const toolchain=checkPrototypeToolchain();
   const hash=data=>crypto.createHash('sha256').update(data).digest('hex');
   const read=relative=>fs.readFileSync(path.join(ROOT,relative));
   const entries=[];
@@ -230,6 +241,9 @@ function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind=
     railwayEntrySha256:hash(read('server/railway/index.cjs')),
     railwayCandidateSha256:hash(read('server/railway/accountRuntimeCandidate.cjs')),
     lockSha256:hash(read('package-lock.json')),
+    serverPackageSha256:hash(read('server/package.json')),
+    serverLockSha256:hash(read('server/package-lock.json')),
+    toolchain,
     flags:PROTOTYPE_FLAGS,distFiles:entries.length,distSha256:hash(JSON.stringify(entries))};
 }
 // Prepare a real-public-config artifact locally without replacing dist or
@@ -238,6 +252,7 @@ function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind=
 async function preparePrototype(){
   const actual=checkGit(process.env.REFLECT_STAGING_EXPECTED_SHA);
   assert(process.env.CI!=='true','Owner preparation must run outside CI.');
+  checkPrototypeToolchain();
   const config=JSON.parse(fs.readFileSync(path.join(ROOT,'firebase.staging.json'),'utf8'));
   let loaded;
   try{const vite=await import('vite');loaded=vite.loadEnv('staging',ROOT,'VITE_');}
@@ -305,4 +320,4 @@ if(require.main===module){
     process.exitCode=1;
   });
 }
-module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,preparePrototype,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS};
+module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,preparePrototype,checkPrototypeToolchain,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS};

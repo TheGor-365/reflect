@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {checkConfig,checkGit,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS}=require('./staging-release-guard.cjs');
+const {checkConfig,checkGit,checkPrototypeToolchain,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS}=require('./staging-release-guard.cjs');
 const hosting={hosting:{site:'reflect-ai-staging',public:'dist',
   rewrites:[{source:'**',destination:'/index.html'}]}};
 function fixture(){
@@ -189,4 +189,10 @@ test('owner artifact preparation is separate from CI and Hosting-only profiles',
   {...env,VITE_FIREBASE_CONFIG:JSON.stringify({...config,storageBucket:'foreign.appspot.com'})}]){
    assert.notEqual(checkConfig(bad,hosting,{profile:PROTOTYPE_PREPARE_PROFILE}).length,0);
  }
+});
+
+test('prototype preparation pins accepted Node and npm toolchain before build',()=>{
+ assert.deepEqual(checkPrototypeToolchain('v22.23.5','10.9.9'),{node:'v22.23.5',npm:'10.9.9'});
+ for(const version of ['v25.2.1','v22.12.0','v24.0.0'])assert.throws(()=>checkPrototypeToolchain(version,'10.9.9'),/Node v22.23.5/);
+ assert.throws(()=>checkPrototypeToolchain('v22.23.5','11.6.2'),/npm 10.9.9/);
 });
