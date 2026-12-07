@@ -819,7 +819,8 @@ async function runPrototypeExportBrowser(browser,{protectBrowser,profile,uidInSi
   const uid=await uidInSidebar(page);
   assert.ok(interceptions>=1,"restricted QA module actually loaded");
   const app=page.locator(".reflect-app"),dir=dialogArtifactDir();
-  const panel=page.getByRole("dialog",{name:"Ваш аккаунт",exact:true});
+  // profile() deliberately creates a guest UID, not a linked account.
+  const panel=page.getByRole("dialog",{name:"Защитите свой дневник",exact:true});
   const button=panel.getByRole("button",{name:"Скачать ограниченную копию (JSON)",exact:true});
   async function open(width,mode){
    await page.setViewportSize({width,height:width===390?844:900});
@@ -832,6 +833,7 @@ async function runPrototypeExportBrowser(browser,{protectBrowser,profile,uidInSi
    }
    await page.getByRole("button",{name:"Аккаунт и вход",exact:true}).click();
    await panel.waitFor();
+   console.log("C1_S3_PROTOTYPE_GUEST_DIALOG_READY "+width+"-"+mode);
    await button.waitFor();
    assert.equal(await panel.getByRole("button",{name:"Скачать мои данные (JSON)",exact:true}).count(),0);
    assert.ok(await panel.getByText(/Темы, события и проекции памяти не включены/).isVisible());
@@ -877,6 +879,7 @@ async function runPrototypeExportBrowser(browser,{protectBrowser,profile,uidInSi
   assert.equal(downloads,1);
   await panel.getByRole("status").filter({hasText:"Запрос на скачивание сформирован"}).waitFor();
   await download.delete();
+  console.log("C1_S3_PROTOTYPE_PRIMARY_COPY_DOWNLOAD_PASS");
   // Seed only the dedicated local synthetic owner's erasure fence via
   // emulator Admin REST. No live endpoint, no deletion of user records.
   const endpoint="http://127.0.0.1:18081/v1/projects/demo-reflect-auth-qa/databases/(default)/documents/artifacts/reflect-8fdc8/users/"+uid+"/memoryControl/erasure";
