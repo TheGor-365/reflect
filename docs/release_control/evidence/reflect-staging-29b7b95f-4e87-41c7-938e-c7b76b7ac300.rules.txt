@@ -1,0 +1,23 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Внутренние данные AI недоступны браузеру.
+    match /_reflectAiPrivate/{document=**} {
+      allow read, write: if false;
+    }
+
+    // Каждый пользователь работает только со своими данными.
+    match /artifacts/{appNamespace}/users/{uid}/{document=**} {
+      allow read, write: if appNamespace == 'reflect-8fdc8'
+        && request.auth != null
+        && request.auth.uid == uid;
+    }
+
+    // Всё остальное закрыто.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
