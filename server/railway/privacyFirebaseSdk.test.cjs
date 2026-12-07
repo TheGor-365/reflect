@@ -20,7 +20,7 @@ function fakeSdk(options = {}) {
   const sdk = {
     app: {
       getApps: () => options.existing || [],
-      cert: value => { calls.cert++; assert.equal(value, credential); return { credential: value }; },
+      cert: value => { calls.cert++; assert.deepEqual(value, credential); return { credential: value }; },
       initializeApp: (_options, name) => {
         calls.created++;
         assert.equal(name, NAME);
@@ -212,4 +212,52 @@ test("cleanup failures expose only a bounded error and never retry implicitly", 
   await assert.rejects(clients.dispose(), /^Error: privacy-sdk-dispose-unavailable$/);
   await clients.dispose();
   assert.deepEqual(calls.deleted, [app]);
+});
+
+const {createPrototypeRuntimeFromCredentials,STAGE_ORIGIN}=require("./index.cjs");
+const runtimeArgs=(extra={})=>({
+ projectId:PROJECT,appId:"1:599679789981:web:d4d8743dbff0fe40af1d74",origin:STAGE_ORIGIN,
+ readCredential:()=>JSON.stringify(credential),
+ readProvenance:()=>JSON.stringify({activeKeyId:"fixture",keys:[{keyId:"fixture",keyBase64url:Buffer.alloc(32,7).toString("base64url")}]}),
+ ...extra
+});
+async function probe(runtime,url,method="OPTIONS"){
+ const res={writeHead(status){this.status=status;},end(raw){this.body=JSON.parse(raw);}};
+ await runtime.dispatch({url,method,headers:{origin:STAGE_ORIGIN}},res);
+ return res;
+}
+test("prototype bootstrap reuses SDK and runtime, exposes exact routes and disposes once",async()=>{
+ const {sdk,calls,app}=fakeSdk();
+ const runtime=await createPrototypeRuntimeFromCredentials(runtimeArgs({loadSdk:()=>sdk}));
+ const health=await probe(runtime,"/healthz","GET");
+ assert.equal(health.status,200);assert.deepEqual(health.body,{status:"up",aiEnabled:false});
+ for(const path of ["/v1/privacy/session-deletion","/v1/privacy/context-consent","/v1/ai/goal-acceptance","/v1/ai/reply"]){
+  assert.equal((await probe(runtime,path)).status,204);
+  assert.equal((await probe(runtime,path+"?x=1")).status,404);
+ }
+ await runtime.dispose();await runtime.dispose();
+ assert.deepEqual(calls.deleted,[app]);assert.equal(calls.created,1);
+ assert.equal((await probe(runtime,"/healthz","GET")).status,503);
+ console.log("C1_S3_PROTOTYPE_CREDENTIAL_BOOTSTRAP_PASS");
+});
+test("prototype bootstrap rejects unsafe metadata, legacy switches and invalid keyring before credential or SDK",async()=>{
+ let reads=0,loads=0;
+ const blocked={readCredential:()=>{reads++;return JSON.stringify(credential);},loadSdk:()=>{loads++;throw Error("LEAK");}};
+ for(const bad of [{projectId:"foreign"},{appId:"foreign"},{origin:"https://foreign.invalid"},
+  {readProvenance:()=>"{LEAK"},{readProvenance:()=>JSON.stringify({activeKeyId:"missing",keys:[]})},
+  {readProvenance:()=>JSON.stringify({activeKeyId:"fixture",keys:[{keyId:"fixture",keyBase64url:"A".repeat(42)+"B"}]})}]){
+  await assert.rejects(createPrototypeRuntimeFromCredentials(runtimeArgs({...blocked,...bad})),/^Error: prototype-runtime-unavailable$/);
+ }
+ const key="REFLECT_XAI_OUTBOUND_ENABLED",previous=process.env[key];
+ try{process.env[key]="yes";
+  await assert.rejects(createPrototypeRuntimeFromCredentials(runtimeArgs(blocked)),/^Error: prototype-runtime-unavailable$/);
+ }finally{if(previous===undefined)delete process.env[key];else process.env[key]=previous;}
+ assert.equal(reads,0);assert.equal(loads,0);
+});
+test("prototype bootstrap redacts invalid credential and cleans up SDK on composition failure",async()=>{
+ const {sdk,calls,app}=fakeSdk({lazyDb:true});
+ await assert.rejects(createPrototypeRuntimeFromCredentials(runtimeArgs({readCredential:()=>"LEAK",loadSdk:()=>sdk})),/^Error: prototype-runtime-unavailable$/);
+ assert.equal(calls.created,0);
+ await assert.rejects(createPrototypeRuntimeFromCredentials(runtimeArgs({loadSdk:()=>sdk})),/^Error: prototype-runtime-unavailable$/);
+ assert.deepEqual(calls.deleted,[app]);
 });

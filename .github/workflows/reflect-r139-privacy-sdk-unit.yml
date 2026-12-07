@@ -5,11 +5,13 @@ on:
     branches:
       - fix/reflect-goal-suggestion-eligibility-r139-2026-11-24
     paths:
+      - server/railway/index.cjs
       - server/railway/privacyFirebaseSdk.cjs
       - server/railway/privacyFirebaseSdk.test.cjs
       - .github/workflows/reflect-r139-privacy-sdk-unit.yml
   pull_request:
     paths:
+      - server/railway/index.cjs
       - server/railway/privacyFirebaseSdk.cjs
       - server/railway/privacyFirebaseSdk.test.cjs
       - .github/workflows/reflect-r139-privacy-sdk-unit.yml

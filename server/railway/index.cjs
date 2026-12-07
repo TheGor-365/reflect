@@ -274,6 +274,80 @@ function createRailwayReplyHandlers({attemptRecoveryEnabled=false,evidenceV2Enab
   };
 }
 
+function assertPrototypeEnvironment() {
+  for (const key of ["REFLECT_AI_ENABLED", "REFLECT_XAI_OUTBOUND_ENABLED",
+    "REFLECT_CONTEXT_CONSENT_API_ENABLED", "REFLECT_CONTEXT_PREVIEW_API_ENABLED",
+    "REFLECT_AI_SESSION_MEMORY_PREVIEW_ENABLED", "REFLECT_AI_SESSION_MEMORY_REPLY_ENABLED",
+    "REFLECT_AI_ATTEMPT_RECEIPTS_ENABLED", "REFLECT_AI_EVIDENCE_V2_ENABLED",
+    "REFLECT_AI_INTERACTION_V1_ENABLED", "REFLECT_ACCOUNT_FENCE_ENABLED",
+    "REFLECT_GOAL_ACCEPTANCE_ENABLED", "REFLECT_SESSION_DELETION_ENABLED"]) {
+    if (process.env[key] !== undefined && process.env[key] !== "no") {
+      throw Error("conflicting-prototype-runtime-environment");
+    }
+  }
+}
+
+// Explicit asynchronous bootstrap for a coordinated release harness. No
+// CLI/env-only activation, live request, provider credential or fallback.
+// The caller must supply the exact project/app/origin and secret readers;
+// never place either secret in VITE_ variables or the release manifest.
+async function createPrototypeRuntimeFromCredentials({
+  projectId, appId, origin, readCredential, readProvenance, loadSdk
+} = {}) {
+  let clients;
+  try {
+    if (projectId !== STAGE_PROJECT || appId !== STAGE_APP_ID || origin !== STAGE_ORIGIN ||
+        typeof readCredential !== "function" || typeof readProvenance !== "function" ||
+        (loadSdk !== undefined && typeof loadSdk !== "function")) throw Error("invalid");
+    assertPrototypeEnvironment();
+    const raw = await readProvenance();
+    if (typeof raw !== "string" || !raw || raw.length > 4096) throw Error("invalid");
+    const parsed = JSON.parse(raw);
+    if (!parsed || Object.keys(parsed).sort().join(",") !== "activeKeyId,keys" ||
+        !Array.isArray(parsed.keys) || parsed.keys.length < 1 || parsed.keys.length > 8)
+      throw Error("invalid");
+    const provenance = {activeKeyId:parsed.activeKeyId,keys:parsed.keys.map(entry=>{
+      if (!entry || Object.keys(entry).sort().join(",") !== "keyBase64url,keyId" ||
+          typeof entry.keyBase64url !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(entry.keyBase64url))
+        throw Error("invalid");
+      const key = Buffer.from(entry.keyBase64url,"base64url");
+      if (key.length !== 32 || key.toString("base64url") !== entry.keyBase64url) throw Error("invalid");
+      return {keyId:entry.keyId,key};
+    })};
+    // Validate signing material before reading or initializing Firebase.
+    require("../ai/recommendationProvenanceKeyring.cjs").createProvenanceKeyring(provenance);
+    const credentialRaw = await readCredential();
+    if (typeof credentialRaw !== "string" || !credentialRaw || credentialRaw.length > 65536)
+      throw Error("invalid");
+    const credential = JSON.parse(credentialRaw);
+    const {initializePrivacyFirebaseClients} = require("./privacyFirebaseSdk.cjs");
+    clients = await initializePrivacyFirebaseClients({locallyEnabled:true,projectId,credential,
+      ...(loadSdk === undefined ? {} : {loadSdk})});
+    const dispatch = createRuntime({profile:PROTOTYPE_RUNTIME_PROFILE,prototypeOptions:{
+      locallyEnabled:true,projectId,appId,origin,db:clients.db,auth:clients.auth,
+      appCheck:clients.appCheck,deleteField:clients.deleteField,provenance
+    }});
+    let disposed = false;
+    return Object.freeze({
+      dispatch(req,res) {
+        if (disposed) return respond(res,503,{error:"unavailable"});
+        return dispatch(req,res);
+      },
+      async dispose() {
+        if (disposed) return;
+        disposed = true;
+        try { await clients.dispose(); }
+        catch { throw Error("prototype-runtime-unavailable"); }
+      }
+    });
+  } catch {
+    if (typeof clients?.dispose === "function") {
+      try { await clients.dispose(); } catch { /* no raw SDK errors */ }
+    }
+    throw Error("prototype-runtime-unavailable");
+  }
+}
+
 function createRuntime({ profile = "legacy", prototypeOptions = null } = {}) {
   if (process.env.REFLECT_ACCOUNT_FENCE_ENABLED === "yes") {
     throw Error("AD3 account fence activation blocked pending coordinated review");
@@ -298,16 +372,7 @@ function createRuntime({ profile = "legacy", prototypeOptions = null } = {}) {
     }
     // Never compose the legacy provider-capable branch or accept ambiguous
     // legacy configuration. No secret env is read in this path.
-    for (const key of ["REFLECT_AI_ENABLED", "REFLECT_XAI_OUTBOUND_ENABLED",
-      "REFLECT_CONTEXT_CONSENT_API_ENABLED", "REFLECT_CONTEXT_PREVIEW_API_ENABLED",
-      "REFLECT_AI_SESSION_MEMORY_PREVIEW_ENABLED", "REFLECT_AI_SESSION_MEMORY_REPLY_ENABLED",
-      "REFLECT_AI_ATTEMPT_RECEIPTS_ENABLED", "REFLECT_AI_EVIDENCE_V2_ENABLED",
-      "REFLECT_AI_INTERACTION_V1_ENABLED", "REFLECT_ACCOUNT_FENCE_ENABLED",
-      "REFLECT_GOAL_ACCEPTANCE_ENABLED", "REFLECT_SESSION_DELETION_ENABLED"]) {
-      if (process.env[key] !== undefined && process.env[key] !== "no") {
-        throw Error("conflicting-prototype-runtime-environment");
-      }
-    }
+    assertPrototypeEnvironment();
     const { createAccountRuntimeCandidate } = require("./accountRuntimeCandidate.cjs");
     return createAccountRuntimeCandidate(prototypeOptions);
   }
@@ -540,4 +605,4 @@ if (require.main === module) {
     process.stdout.write("Reflect Stage04H staging API listening; no request bodies logged.\n");
   });
 }
-module.exports = { createRequestListener, createRuntime, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN, PROTOTYPE_RUNTIME_PROFILE };
+module.exports = { createRequestListener, createRuntime, createPrototypeRuntimeFromCredentials, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN, PROTOTYPE_RUNTIME_PROFILE };
