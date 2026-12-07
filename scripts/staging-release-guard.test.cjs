@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {checkConfig,checkGit}=require('./staging-release-guard.cjs');
+const {checkConfig,checkGit,PROTOTYPE_PROFILE,PROTOTYPE_FLAGS}=require('./staging-release-guard.cjs');
 const hosting={hosting:{site:'reflect-ai-staging',public:'dist',
   rewrites:[{source:'**',destination:'/index.html'}]}};
 function fixture(){
@@ -145,4 +145,30 @@ test('Hosting-only preflight cannot activate restricted prototype export indepen
   }
   const env=fixture();env.VITE_REFLECT_PROTOTYPE_PRIMARY_COPY='false';
   assert.deepEqual(checkConfig(env,hosting),[]);
+});
+
+function prototypeFixture(){
+ const env={...fixture(),...PROTOTYPE_FLAGS,CI:'true'};
+ const firebase=JSON.parse(env.VITE_FIREBASE_CONFIG);
+ firebase.apiKey='ci-public-firebase-key-nondeployable-0000000';
+ env.VITE_FIREBASE_CONFIG=JSON.stringify(firebase);
+ env.VITE_APP_CHECK_SITE_KEY='ci-public-nondeployable-app-check-key-000';
+ return env;
+}
+test('explicit nondeployable prototype profile validates exact flags without changing Hosting-only approval',()=>{
+ const env=prototypeFixture();
+ assert.deepEqual(checkConfig(env,hosting,{profile:PROTOTYPE_PROFILE}),[]);
+ assert.notEqual(checkConfig(env,hosting).length,0);
+ assert.notEqual(checkConfig(fixture(),hosting,{profile:PROTOTYPE_PROFILE}).length,0);
+ assert.notEqual(checkConfig(env,hosting,{profile:'unknown'}).length,0);
+});
+test('prototype profile refuses every conflicting or absent flag, real keys and unknown Vite variables',()=>{
+ for(const [key,value] of Object.entries(PROTOTYPE_FLAGS)){
+  for(const invalid of [undefined,value==='true'?'false':'true','YES']){
+   const env=prototypeFixture();if(invalid===undefined)delete env[key];else env[key]=invalid;
+   assert.match(checkConfig(env,hosting,{profile:PROTOTYPE_PROFILE}).join('\n'),new RegExp(key));
+  }
+ }
+ for(const env of [{...prototypeFixture(),CI:'false'},{...prototypeFixture(),VITE_APP_CHECK_SITE_KEY:'owner-public-site-key-000000'},{...prototypeFixture(),VITE_UNKNOWN_FEATURE:'true'}])
+  assert.notEqual(checkConfig(env,hosting,{profile:PROTOTYPE_PROFILE}).length,0);
 });

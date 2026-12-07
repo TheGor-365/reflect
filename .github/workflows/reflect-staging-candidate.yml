@@ -5,6 +5,9 @@ on:
       - "scripts/staging-release-guard*"
       - "docs/release/**"
       - "firebase.staging.json"
+      - "tests/staging/firestore.prototype-isolation.candidate.rules"
+      - "server/railway/index.cjs"
+      - "server/railway/accountRuntimeCandidate.cjs"
       - "package.json"
       - ".github/workflows/reflect-staging-candidate.yml"
   workflow_dispatch:
@@ -73,3 +76,13 @@ jobs:
           npm run build -- --mode staging
           REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" npm run qa:staging:postbuild
           test -f dist/index.html
+          # Same checkout, independent nondeployable candidate build. No deploy,
+          # no credentials, no publication of the synthetic dist artifact.
+          export VITE_ENABLE_REFLECT_RAILWAY_AI=false
+          export VITE_ENABLE_REFLECT_CONTEXT_CONSENT=true
+          export VITE_ENABLE_REFLECT_AI_RECOVERY=false
+          export VITE_ENABLE_REFLECT_SESSION_DELETION=true
+          export VITE_REFLECT_PROTOTYPE_PRIMARY_COPY=true
+          REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" node scripts/staging-release-guard.cjs --prototype-candidate
+          npm run build -- --mode staging
+          REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" node scripts/staging-release-guard.cjs --prototype-candidate --post-build
