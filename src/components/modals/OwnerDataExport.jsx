@@ -3,6 +3,31 @@ import { Download, FileJson2, ShieldAlert } from 'lucide-react';
 import OwnerDataRecovery from './OwnerDataRecovery';
 import { buildOwnerExport, downloadOwnerExport, ownerExportScope } from '../../security/ownerDataExport';
 
+// Only exact, locally defined messages may cross the UI error boundary.
+// SDK messages can contain private paths or identifiers; never render them.
+const EXPORT_SAFE_MESSAGES = new Set([
+  'Недопустимая дата в данных.',
+  'В данных обнаружено неподдерживаемое поле.',
+  'Циклические данные невозможно экспортировать.',
+  'Неподдерживаемый тип поля Firestore.',
+  'Экспорт доступен только после входа в собственный аккаунт.',
+  'Аккаунт изменился во время экспорта. Никакой файл не создан.',
+  'Ограниченный режим экспорта не подтверждён. Файл не создан.',
+  'Экспорт памяти недоступен: очистка не подтверждена. Файл не создан.',
+  'Ограниченная копия недоступна: состояние очистки не подтверждено.',
+  'Экспорт превышает 25 МБ. Нужна постраничная защищённая выгрузка.',
+  'Аккаунт сменился до скачивания.'
+]);
+
+function exportErrorMessage(failure) {
+  const message = failure?.message;
+  if (message === 'memory-erasure-fenced' || message === 'memory-unconfirmed-server-snapshot') {
+    return 'Экспорт недоступен: состояние очистки или данные сервера не подтверждены. Файл не создан.';
+  }
+  return EXPORT_SAFE_MESSAGES.has(message)
+    ? message : 'Экспорт не выполнен. Никакой файл не сформирован.';
+}
+
 /**
  * Only a deliberate owner action produces an unencrypted local JSON download.
  * Never persist the archive in app storage, never log it or transmit it to AI.
@@ -52,7 +77,7 @@ export default function OwnerDataExport({ userId }) {
     } catch (failure) {
       // Never expose complete Firestore errors/paths that could contain
       // personal content or authentication metadata.
-      setError(failure?.message || 'Экспорт не выполнен. Никакой файл не сформирован.');
+      if (activeUidRef.current === userId) setError(exportErrorMessage(failure));
     } finally {
       busyRef.current = false;
       if (activeUidRef.current === userId) setBusy(false);

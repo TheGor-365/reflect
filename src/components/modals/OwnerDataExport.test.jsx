@@ -56,7 +56,7 @@ test('failed Firestore read never initiates a partial or fabricated download', a
   mock.build.mockRejectedValueOnce(new Error('Сбой доступа к Firestore'));
   render(<OwnerDataExport userId="synthetic-owner" />);
   fireEvent.click(screen.getByRole('button', { name: 'Скачать мои данные (JSON)' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent('Сбой доступа к Firestore');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Экспорт не выполнен. Никакой файл не сформирован.');
   expect(mock.download).not.toHaveBeenCalled();
 });
 
@@ -98,5 +98,29 @@ test('restricted copy failure never falls back to full export',async()=>{
   fireEvent.click(screen.getByRole('button',{name:'Скачать ограниченную копию (JSON)'}));
   await screen.findByRole('alert');
   expect(mock.build).toHaveBeenCalledTimes(1);
+  expect(mock.download).not.toHaveBeenCalled();
+});
+
+
+test.each(['memory-erasure-fenced', 'memory-unconfirmed-server-snapshot'])('restricted denial %s is localized without fallback or download', async (code) => {
+  mock.scope.mockReturnValue('prototype-primary-copy');
+  mock.build.mockRejectedValueOnce(new Error(code));
+  render(<OwnerDataExport userId="synthetic-owner"/>);
+  fireEvent.click(screen.getByRole('button', {name:'Скачать ограниченную копию (JSON)'}));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('Экспорт недоступен: состояние очистки или данные сервера не подтверждены. Файл не создан.');
+  expect(alert).not.toHaveTextContent(code);
+  expect(mock.build).toHaveBeenCalledTimes(1);
+  expect(mock.download).not.toHaveBeenCalled();
+});
+
+test('unknown SDK details never enter the export alert', async () => {
+  mock.scope.mockReturnValue('prototype-primary-copy');
+  mock.build.mockRejectedValueOnce(new Error('permission denied for artifacts/synthetic-app/users/private-id/diaryNotes'));
+  render(<OwnerDataExport userId="synthetic-owner"/>);
+  fireEvent.click(screen.getByRole('button', {name:'Скачать ограниченную копию (JSON)'}));
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('Экспорт не выполнен. Никакой файл не сформирован.');
+  expect(alert).not.toHaveTextContent('private-id');
   expect(mock.download).not.toHaveBeenCalled();
 });

@@ -890,7 +890,7 @@ async function runPrototypeExportBrowser(browser,{protectBrowser,profile,uidInSi
   const denialDialog=page.waitForEvent("dialog");
   const retry=button.click();
   await (await denialDialog).accept();await retry;
-  await panel.getByRole("alert").filter({hasText:"memory-erasure-fenced"}).waitFor();
+  await panel.getByRole("alert").filter({hasText:"Экспорт недоступен: состояние очистки или данные сервера не подтверждены. Файл не создан."}).waitFor();
   assert.equal(downloads,1,"denied copy cannot download or fall back");
   await captureDialog(page,panel,dir,"prototype-primary-copy-denied-1440-dark",button);
   console.log("C1_S3_PROTOTYPE_PRIMARY_COPY_BROWSER_PASS");
