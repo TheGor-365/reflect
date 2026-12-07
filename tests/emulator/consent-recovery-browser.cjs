@@ -46,14 +46,23 @@ async function runConsentRecovery(browser,{protectBrowser,base}){
    await review(p).getByText(excerpt,{exact:true}).waitFor();
    await review(p).getByRole('checkbox',{name:/Я ознакомился/}).check();
    await review(p).getByRole('checkbox',{name:/Я отдельно разрешаю/}).check();
-   assert.equal(await review(p).getByRole('button',{name:/Отправить в Grok с историей/}).isEnabled(),true);
+   assert.equal(await review(p).getByRole('button',{name:/Отправить в Grok с историей/}).isEnabled(),true,'explicitly approved preview must enable send');
   }
   async function cleared(p){
    await review(p).getByText(excerpt,{exact:true}).waitFor({state:'hidden'});
    await p.waitForFunction(()=>!document.querySelector('.reflect-memory-review-turns'));
-   assert.equal(await inspect(p).isDisabled(),true);
+   assert.equal(await inspect(p).isDisabled(),true,'cleared preview must disable inspection');
    assert.equal(await review(p).getByRole('button',{name:/Отправить в Grok с историей/}).count(),0);
    assert.equal(await p.evaluate(()=>window.__syntheticPaidCalls||0),0);
+  }
+  const offlineNotice=p=>review(p).getByText('Нет сети. После восстановления проверьте разрешение заново.',{exact:true});
+  async function goOffline(p){
+   await context.setOffline(true);
+   // Network change and React rendering are asynchronous. Require the actual
+   // offline UI state before asserting its controls, not an arbitrary sleep.
+   await offlineNotice(p).waitFor({state:'visible'});
+   assert.equal(await p.evaluate(()=>navigator.onLine),false,'offline event reached browser');
+   assert.equal(await lookup(p).isDisabled(),true,'offline grant lookup must be disabled');
   }
   await lookup(a).waitFor();await check(b).waitFor();
   assert.equal(lists,0);assert.equal(previews,0);
@@ -64,15 +73,16 @@ async function runConsentRecovery(browser,{protectBrowser,base}){
   await manage(b).getByText('Действующих разрешений нет.',{exact:true}).waitFor();
   await cleared(a);assert.equal(revokes,1);
   await lookup(a).click();await review(a).getByText(/Действующего разрешения на эту беседу нет/).waitFor();
-  assert.equal(await inspect(a).isDisabled(),true);
+  assert.equal(await inspect(a).isDisabled(),true,'revoked grant must disable inspection');
   console.log('C1_S3_BROWSER_MULTI_TAB_CONSENT_PASS');
   // Re-enable only the synthetic fixture server for an independent case.
-  active=true;await show(a);await context.setOffline(true);
-  await cleared(a);assert.equal(await lookup(a).isDisabled(),true);
+  active=true;await show(a);await goOffline(a);
+  await cleared(a);
   active=false;
   const count=lists;await context.setOffline(false);
   await a.waitForFunction(()=>navigator.onLine===true);
-  await lookup(a).waitFor();assert.equal(lists,count);
+  await offlineNotice(a).waitFor({state:'hidden'});
+  await lookup(a).waitFor();assert.equal(lists,count,'reconnect must not auto-list grants');
   await lookup(a).click();await review(a).getByText(/Действующего разрешения на эту беседу нет/).waitFor();
   assert.equal(await inspect(a).isDisabled(),true);
   // Delayed synthetic result while offline must not restore old preview.
@@ -80,8 +90,8 @@ async function runConsentRecovery(browser,{protectBrowser,base}){
   await inspect(a).click();
   for(let i=0;i<100&&!release;i++)await new Promise(r=>setTimeout(r,20));
   assert.equal(typeof release,'function');
-  await context.setOffline(true);await cleared(a);release();hold=false;
-  await context.setOffline(false);await cleared(a);
+  await goOffline(a);await cleared(a);release();hold=false;
+  await context.setOffline(false);await offlineNotice(a).waitFor({state:'hidden'});await cleared(a);
   assert.equal(await a.evaluate(()=>window.__syntheticPaidCalls||0),0);
   console.log('C1_S3_BROWSER_OFFLINE_CONSENT_PASS');
  }finally{if(release)release();await context.close();}

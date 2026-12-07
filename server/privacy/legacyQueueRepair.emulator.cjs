@@ -104,12 +104,11 @@ test("isolated historical repair creates flagged pending job and public fence at
  const refs=[fence,erasure,account,...ids.flatMap(id=>[marker(id),job(id)])];
  try{
    const seed=db.batch();
-   for(const id of ids)seed.set(marker(id),id==="bad-guard"?{}:{provenanceRevoked:true});
+   for(const id of ids)seed.set(marker(id),id==="bad-guard"?{}:id==="progress"?{provenanceRevoked:true,turnCleanup:{done:true,cursor:null}}:{provenanceRevoked:true});
    const prior={schemaVersion:1,uid,sessionId:"old",status:"complete"};
    seed.set(job("old"),prior);
    seed.set(job("old-pending"),{...prior,sessionId:"old-pending",status:"pending"});
    seed.set(job("old-attention"),{...prior,sessionId:"old-attention",status:"attention"});
-   seed.set(marker("progress"),{provenanceRevoked:true,turnCleanup:{done:true,cursor:null}});
    await seed.commit();
    const facade={projectId,doc:db.doc.bind(db),runTransaction:db.runTransaction.bind(db)};
    const repair=createLegacyQueueRepair({db:facade,projectId,locallyEnabled:true,isolateDerivedMemory:true});
