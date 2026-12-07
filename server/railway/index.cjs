@@ -621,15 +621,16 @@ function verifyPrototypeLaunch(env=process.env,nodeVersion=process.version) {
     const root=require("node:path").resolve(__dirname,"../..");
     const read=file=>require("node:fs").readFileSync(require("node:path").join(root,file));
     const rules="tests/staging/firestore.prototype-isolation.candidate.rules";
-    if(manifest.rulesPath!==rules)throw Error("invalid");
-    for(const [field,file] of Object.entries({rulesSha256:rules,
+    if(manifest.rulesPath!==rules||manifest.rulesConfigPath!=="firebase.prototype-rules.json")throw Error("invalid");
+    for(const [field,file] of Object.entries({rulesSha256:rules,rulesConfigSha256:"firebase.prototype-rules.json",
       hostingConfigSha256:"firebase.staging.json",railwayEntrySha256:"server/railway/index.cjs",
       railwayCandidateSha256:"server/railway/accountRuntimeCandidate.cjs",
       lockSha256:"package-lock.json",serverPackageSha256:"server/package.json",
       serverLockSha256:"server/package-lock.json"})){
       if(manifest[field]!==hash(read(file)))throw Error("invalid");
     }
-    const {PROTOTYPE_FLAGS}=require("../../scripts/staging-release-guard.cjs");
+    const {PROTOTYPE_FLAGS,checkPrototypeRulesConfig}=require("../../scripts/staging-release-guard.cjs");
+    checkPrototypeRulesConfig(JSON.parse(read("firebase.prototype-rules.json")));
     if(!manifest.flags||Object.keys(manifest.flags).length!==Object.keys(PROTOTYPE_FLAGS).length||
        !Object.entries(PROTOTYPE_FLAGS).every(([key,value])=>manifest.flags[key]===value))throw Error("invalid");
     return source;

@@ -756,8 +756,8 @@ test("explicit hosted prototype launch requires owner manifest, approved exact s
   const manifest={profile:"prototype-isolated-v1",deployable:false,sourceHead:source,
     publicConfigKind:"owner-public-config",publicConfigSha256:"b".repeat(64),
     distSha256:"c".repeat(64),distFiles:5,toolchain:{node:"v22.23.5",npm:"10.9.9"},
-    flags:PROTOTYPE_FLAGS,rulesPath:rules};
-  for(const [field,file] of Object.entries({rulesSha256:rules,hostingConfigSha256:"firebase.staging.json",
+    flags:PROTOTYPE_FLAGS,rulesPath:rules,rulesConfigPath:"firebase.prototype-rules.json"};
+  for(const [field,file] of Object.entries({rulesSha256:rules,rulesConfigSha256:"firebase.prototype-rules.json",hostingConfigSha256:"firebase.staging.json",
     railwayEntrySha256:"server/railway/index.cjs",railwayCandidateSha256:"server/railway/accountRuntimeCandidate.cjs",
     lockSha256:"package-lock.json",serverPackageSha256:"server/package.json",serverLockSha256:"server/package-lock.json"}))
     manifest[field]=hash(fs.readFileSync(path.join(root,file)));
@@ -772,6 +772,8 @@ test("explicit hosted prototype launch requires owner manifest, approved exact s
     {...good,REFLECT_PROTOTYPE_RELEASE_APPROVED_SHA:undefined},{...good,RAILWAY_GIT_COMMIT_SHA:"b".repeat(40)},
     {...good,REFLECT_PROTOTYPE_RELEASE_MANIFEST_SHA256:"0".repeat(64)},
     withManifest({...manifest,publicConfigKind:"synthetic-ci"}),withManifest({...manifest,rulesSha256:"0".repeat(64)}),
+    withManifest({...manifest,rulesConfigSha256:"0".repeat(64)}),
+    withManifest({...manifest,rulesConfigPath:"server/hosted/firebase.json"}),
     withManifest({...manifest,serverLockSha256:"0".repeat(64)}),
     withManifest({...manifest,flags:{...PROTOTYPE_FLAGS,VITE_ENABLE_REFLECT_RAILWAY_AI:"true"}})])
     assert.throws(()=>verifyPrototypeLaunch(bad,"v22.23.5"),/^Error: prototype-launch-refused$/);

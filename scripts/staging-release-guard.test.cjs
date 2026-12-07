@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {checkConfig,checkGit,checkPrototypeToolchain,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS}=require('./staging-release-guard.cjs');
+const {checkConfig,checkGit,checkPrototypeToolchain,checkPrototypeRulesConfig,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS}=require('./staging-release-guard.cjs');
 const hosting={hosting:{site:'reflect-ai-staging',public:'dist',
   rewrites:[{source:'**',destination:'/index.html'}]}};
 function fixture(){
@@ -195,4 +195,13 @@ test('prototype preparation pins accepted Node and npm toolchain before build',(
  assert.deepEqual(checkPrototypeToolchain('v22.23.5','10.9.9'),{node:'v22.23.5',npm:'10.9.9'});
  for(const version of ['v25.2.1','v22.12.0','v24.0.0'])assert.throws(()=>checkPrototypeToolchain(version,'10.9.9'),/Node v22.23.5/);
  assert.throws(()=>checkPrototypeToolchain('v22.23.5','11.6.2'),/npm 10.9.9/);
+});
+
+test('prototype Rules config permits only exact isolated Rules, not additional deployment targets',()=>{
+ const config={firestore:{rules:'tests/staging/firestore.prototype-isolation.candidate.rules'}};
+ assert.equal(checkPrototypeRulesConfig(config),true);
+ for(const bad of [{}, {firestore:{rules:'server/hosted/firestore.rules'}},
+   {firestore:{...config.firestore,indexes:'firestore.indexes.json'}},
+   {...config,hosting:{}},{...config,functions:[]},{...config,storage:{}}])
+  assert.throws(()=>checkPrototypeRulesConfig(bad),/Prototype Rules config/);
 });

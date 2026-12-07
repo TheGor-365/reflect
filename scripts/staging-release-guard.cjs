@@ -61,6 +61,15 @@ const PROTOTYPE_FLAGS=Object.freeze({
   VITE_REFLECT_PROTOTYPE_PRIMARY_COPY:'true'
 });
 const PROTOTYPE_RULES='tests/staging/firestore.prototype-isolation.candidate.rules';
+const PROTOTYPE_RULES_CONFIG='firebase.prototype-rules.json';
+// A separate Rules-only config prevents implicit Functions, index, Storage,
+// or Hosting mutations. This validates a local candidate, never deploys.
+function checkPrototypeRulesConfig(config){
+  assert(config&&Object.keys(config).length===1&&
+    config.firestore&&Object.keys(config.firestore).length===1&&
+    config.firestore.rules===PROTOTYPE_RULES,'Prototype Rules config must select only the accepted isolation Rules.');
+  return true;
+}
 function checkConfig(env,config,{profile='hosting-only'}={}){
   if(!['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE].includes(profile))return ['Unknown release profile.'];
   const ownerPreparation=profile===PROTOTYPE_PREPARE_PROFILE;
@@ -216,6 +225,7 @@ function checkPrototypeToolchain(nodeVersion=process.version,npmVersion){
 }
 function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind='synthetic-ci',publicConfigDigest=null}={}){
   const toolchain=checkPrototypeToolchain();
+  checkPrototypeRulesConfig(JSON.parse(fs.readFileSync(path.join(ROOT,PROTOTYPE_RULES_CONFIG),'utf8')));
   const hash=data=>crypto.createHash('sha256').update(data).digest('hex');
   const read=relative=>fs.readFileSync(path.join(ROOT,relative));
   const entries=[];
@@ -237,6 +247,7 @@ function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind=
   return {profile:PROTOTYPE_PROFILE,deployable:false,sourceHead:actual,publicConfigKind,
     ...(publicConfigDigest?{publicConfigSha256:publicConfigDigest}:{}),
     rulesPath:PROTOTYPE_RULES,rulesSha256:hash(read(PROTOTYPE_RULES)),
+    rulesConfigPath:PROTOTYPE_RULES_CONFIG,rulesConfigSha256:hash(read(PROTOTYPE_RULES_CONFIG)),
     hostingConfigSha256:hash(read('firebase.staging.json')),
     railwayEntrySha256:hash(read('server/railway/index.cjs')),
     railwayCandidateSha256:hash(read('server/railway/accountRuntimeCandidate.cjs')),
@@ -254,6 +265,7 @@ async function preparePrototype(){
   assert(process.env.CI!=='true','Owner preparation must run outside CI.');
   checkPrototypeToolchain();
   const config=JSON.parse(fs.readFileSync(path.join(ROOT,'firebase.staging.json'),'utf8'));
+  checkPrototypeRulesConfig(JSON.parse(fs.readFileSync(path.join(ROOT,PROTOTYPE_RULES_CONFIG),'utf8')));
   let loaded;
   try{const vite=await import('vite');loaded=vite.loadEnv('staging',ROOT,'VITE_');}
   catch{fail('Cannot load Vite public configuration. Install locked dependencies locally.');}
@@ -277,7 +289,20 @@ async function preparePrototype(){
     checkGit(actual);
     const digest=crypto.createHash('sha256').update(JSON.stringify(Object.entries(publicEnv).sort(([a],[b])=>a.localeCompare(b)))).digest('hex');
     const manifest=prototypeManifest(actual,{dist,publicConfigKind:'owner-public-config',publicConfigDigest:digest});
-    fs.writeFileSync(path.join(temp,'manifest.json'),JSON.stringify(manifest,null,2)+'\n',{flag:'wx',mode:0o600});
+    // Copy immutable release inputs into the fresh private directory. The
+    // Firebase CLI paths are relative to these configs, not the source tree.
+    for(const [relative,field] of [['firebase.staging.json','hostingConfigSha256'],
+      [PROTOTYPE_RULES_CONFIG,'rulesConfigSha256'],[PROTOTYPE_RULES,'rulesSha256']]){
+      const bytes=fs.readFileSync(path.join(ROOT,relative));
+      assert(crypto.createHash('sha256').update(bytes).digest('hex')===manifest[field],
+        'Release input changed during preparation.');
+      const destination=path.join(temp,relative);
+      fs.mkdirSync(path.dirname(destination),{recursive:true,mode:0o700});
+      fs.writeFileSync(destination,bytes,{flag:'wx',mode:0o600});
+    }
+    const manifestRaw=JSON.stringify(manifest,null,2)+'\n';
+    fs.writeFileSync(path.join(temp,'manifest.json'),manifestRaw,{flag:'wx',mode:0o600});
+    process.stdout.write('C1_S3_PROTOTYPE_OWNER_MANIFEST_SHA256='+crypto.createHash('sha256').update(manifestRaw).digest('hex')+'\n');
     process.stdout.write('C1_S3_PROTOTYPE_OWNER_ARTIFACT_PREPARED='+JSON.stringify({directory:temp,...manifest})+'\n');
     return manifest;
   }catch{
@@ -296,6 +321,7 @@ function main(args=process.argv.slice(2)){
   if(errors.length)fail('STOP: Staging guard rejected configuration:\n'+
     errors.map(e=>' - '+e).join('\n'));
   const actual=checkGit(env.REFLECT_STAGING_EXPECTED_SHA);
+  if(prototype)checkPrototypeRulesConfig(JSON.parse(fs.readFileSync(path.join(ROOT,PROTOTYPE_RULES_CONFIG),'utf8')));
   const summary=args.includes('--post-build')?checkBundle():null;
   if(prototype){
     process.stdout.write('[PROTOTYPE CANDIDATE GUARD PASS] Git HEAD '+actual+'\n'+
@@ -320,4 +346,4 @@ if(require.main===module){
     process.exitCode=1;
   });
 }
-module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,preparePrototype,checkPrototypeToolchain,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS};
+module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,preparePrototype,checkPrototypeToolchain,checkPrototypeRulesConfig,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS};

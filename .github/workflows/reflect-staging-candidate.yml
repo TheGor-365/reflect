@@ -6,6 +6,7 @@ on:
       - "docs/release/**"
       - "firebase.staging.json"
       - "tests/staging/firestore.prototype-isolation.candidate.rules"
+      - "firebase.prototype-rules.json"
       - "server/railway/index.cjs"
       - "server/railway/accountRuntimeCandidate.cjs"
       - "package.json"
