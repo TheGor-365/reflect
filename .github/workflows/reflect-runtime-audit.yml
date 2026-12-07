@@ -58,14 +58,10 @@ jobs:
           [[ "$(node --version)" == "v22.23.5" ]]
           [[ "$(npm --version)" == "10.9.9" ]]
           echo "SOURCE_HEAD=$(git rev-parse HEAD)"
-          # A missing lock is a generation candidate, never a release PASS.
-          # Do not alter a committed lock or commit anything from CI.
-          if [[ ! -f server/package-lock.json ]]; then
-            npm install --prefix server --package-lock-only --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
-            echo "SERVER_LOCK_STATUS=generated-not-committed"
-          else
-            echo "SERVER_LOCK_STATUS=committed"
-          fi
+          # The generated candidate was reviewed and committed; never
+          # resolve a fresh graph in the release verification job.
+          git ls-files --error-unmatch server/package-lock.json >/dev/null
+          echo "SERVER_LOCK_STATUS=committed"
           node - <<'NODE'
           const fs=require('node:fs'),crypto=require('node:crypto');
           const raw=fs.readFileSync('server/package-lock.json','utf8');
@@ -81,17 +77,13 @@ jobs:
           }
           console.log('SERVER_LOCK_SHA256='+crypto.createHash('sha256').update(raw).digest('hex'));
           console.log('SERVER_LOCK_PACKAGE_COUNT='+Object.keys(lock.packages).length);
-          // Public registry metadata only. Recover the exact candidate from
-          // logs when a connector cannot transfer an artifact ZIP.
-          if(!require('node:child_process').execFileSync('git',['ls-files','server/package-lock.json'],{encoding:'utf8'}).trim()){
-            for(const line of raw.split('\n')) console.log('SERVER_LOCK_LINE='+line);
-          }
           NODE
           npm ci --prefix server --omit=dev --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org
-          node -e 'if(require("./server/node_modules/firebase-admin/app").SDK_VERSION!=="13.4.0")throw Error("SDK mismatch");console.log("C1_S3_SERVER_LOCK_INSTALL_PASS")'
+          node -e 'const req=require("node:module").createRequire(require("node:path").resolve("server/package.json"));if(req("firebase-admin/app").SDK_VERSION!=="13.4.0")throw Error("SDK mismatch");console.log("C1_S3_SERVER_LOCK_INSTALL_PASS")'
+          git diff --exit-code -- server/package.json server/package-lock.json
       - name: Fail on moderate-or-higher production dependency advisories
         run: npm audit --prefix server --omit=dev --audit-level=moderate --registry=https://registry.npmjs.org
-      - name: Preserve public candidate lock for reviewed commit
+      - name: Preserve exact server lock evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
