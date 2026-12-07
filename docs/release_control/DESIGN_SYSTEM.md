@@ -37,3 +37,6 @@ Shared focus scoped acceptance at b5a6284f: component tests 5/5, account/profile
 
 
 S5 visual/interaction scoped exit (2026-12-06, 8425a16a): generic dialog routes 12/12 Chromium PASS, all 12 new screenshots reviewed, archive 15981381515 with 124 PNGs and verified SHA-256. Prior accepted shell/screen/profile/deletion UI evidence retained; no duplicate visual work unless changed scope or new defect. Final candidate regression, actual backend deletion and release approval remain separate. See CURRENT and RELEASE_MATRIX for exact evidence and remaining C1 gates.
+
+
+Prototype restricted export candidate (C1/S3, 2026-12-07): reuse OwnerDataExport's existing heading, warning, button, native confirmation and status/error regions. When the explicit prototype build scope is selected, label the button and confirmation as a restricted JSON copy; list diary, sessions, goals, moods and profile, explicitly exclude topics/events/projections, state that the v3 file is not restorable or proof of content sanitization. No automatic downgrade or new palette/layout. Preserve full export in the existing non-prototype mode and test both labels/explicit actions, no download after denial. Actual scoped browser visual/interaction acceptance required before activation.

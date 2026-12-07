@@ -23,6 +23,23 @@ export const OWNER_EXPORT_SCHEMA_VERSION = 2;
 export const PRIMARY_COPY_FORMAT = 'reflect-owner-primary-copy';
 export const PRIMARY_COPY_SCHEMA_VERSION = 3;
 
+// Build-time candidate only. This public flag is not a security boundary:
+// the coordinated Rules candidate must independently deny all derived reads.
+export function ownerExportScope() {
+  return import.meta.env.VITE_REFLECT_PROTOTYPE_PRIMARY_COPY === 'true'
+    ? 'prototype-primary-copy' : 'full';
+}
+function prototypeScopeAllowed() {
+  const config = db?.app?.options;
+  return ownerExportScope() === 'prototype-primary-copy' &&
+    import.meta.env.VITE_USE_FIREBASE_EMULATORS === 'false' &&
+    import.meta.env.VITE_ENABLE_STAGING_APP_CHECK === 'true' &&
+    import.meta.env.VITE_AI_STAGING_PROJECT_ID === 'reflect-ai-staging' &&
+    config?.projectId === 'reflect-ai-staging' &&
+    config?.appId === '1:599679789981:web:d4d8743dbff0fe40af1d74' &&
+    appId === 'reflect-8fdc8';
+}
+
 const isPlainObject = value => {
   if (value === null || typeof value !== 'object') return false;
   const proto = Object.getPrototypeOf(value);
@@ -96,10 +113,15 @@ function ensureOwner(uid) {
  * covering the new R10 memory documents. No provider calls or writes.
  */
 export async function buildOwnerExport({ now = new Date(), scope = 'full', assertCurrent = () => {} } = {}) {
-  if (!['full', 'primary-copy'].includes(scope) || typeof assertCurrent !== 'function') {
+  if (!['full', 'primary-copy', 'prototype-primary-copy'].includes(scope) || typeof assertCurrent !== 'function') {
     throw new Error('Недопустимый режим экспорта.');
   }
-  const primaryOnly = scope === 'primary-copy';
+  const prototype = scope === 'prototype-primary-copy';
+  if ((prototype || ownerExportScope() === 'prototype-primary-copy') &&
+      (!prototype || !prototypeScopeAllowed())) {
+    throw new Error('Ограниченный режим экспорта не подтверждён. Файл не создан.');
+  }
+  const primaryOnly = scope !== 'full';
   assertCurrent();
   const current = ownerNow();
   const uid = current.uid;
@@ -129,9 +151,13 @@ export async function buildOwnerExport({ now = new Date(), scope = 'full', asser
     assertCurrent();
     assertMemoryErasureClear(await getDocFromServer(erasureRef));
     const marker = assertMemoryServerSnapshot(await getDocFromServer(sourceCleanupRef));
-    const state = marker.exists() === true ? marker.data() : null;
-    if (!state || state.schemaVersion !== 1 || state.ownerId !== uid ||
-        state.state !== 'source-cleanup-unverified') {
+    const present = marker.exists();
+    const state = present === true ? marker.data() : null;
+    // Only the exact prototype build permits confirmed marker absence.
+    // The original primary-copy mode still requires the existing fence.
+    if (!(prototype && present === false) &&
+        (!state || state.schemaVersion !== 1 || state.ownerId !== uid ||
+        state.state !== 'source-cleanup-unverified')) {
       throw new Error('Ограниченная копия недоступна: состояние очистки не подтверждено.');
     }
     ensureOwner(uid);

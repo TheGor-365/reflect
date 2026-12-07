@@ -102,6 +102,9 @@ function checkConfig(env,config){
   push(env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY===undefined ||
     env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY==='false',
     'Session memory Reply must remain OFF in Hosting-only preflight pending coordinated approval.');
+  push(env.VITE_REFLECT_PROTOTYPE_PRIMARY_COPY===undefined ||
+    env.VITE_REFLECT_PROTOTYPE_PRIMARY_COPY==='false',
+    'Prototype primary copy must remain OFF in Hosting-only preflight pending coordinated Rules/API approval.');
   // Consent management UI is independent of provider history transfer.
   push(['true','false'].includes(env.VITE_ENABLE_REFLECT_CONTEXT_CONSENT),
     'Set the existing context-consent UI flag explicitly true/false.');

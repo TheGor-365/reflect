@@ -2,14 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Timestamp, GeoPoint, Bytes } from 'firebase/firestore';
 import {
   buildOwnerExport, serializeOwnerField, OWNER_EXPORT_COLLECTIONS, LEGACY_OWNER_EXPORT_COLLECTIONS,
-  PRIMARY_COPY_FORMAT, PRIMARY_COPY_SCHEMA_VERSION
+  PRIMARY_COPY_FORMAT, PRIMARY_COPY_SCHEMA_VERSION, ownerExportScope
 } from './ownerDataExport';
 
 const testState = vi.hoisted(() => ({
+  db: {},
   auth: { currentUser: { uid: 'ownerA', isAnonymous: false, email: 'not-exported@example.test', accessToken: 'PRIVATE_TOKEN' } }
 }));
 vi.mock('../firebase/config', () => ({
-  auth: testState.auth, db: {}, appId: 'reflect-8fdc8'
+  auth: testState.auth, db: testState.db, appId: 'reflect-8fdc8'
 }));
 vi.mock('firebase/firestore', async importOriginal => {
   const sdk = await importOriginal();
@@ -342,5 +343,59 @@ describe('C1 S3 explicit primary-copy candidate', () => {
   it('rejects unsupported export mode rather than treating it as full or primary', async () => {
     await expect(buildOwnerExport({scope:'unknown'})).rejects.toThrow('Недопустимый режим');
     expect(getDocFromServer).not.toHaveBeenCalled();
+  });
+});
+
+describe('C1 S3 prototype primary export admission', () => {
+  beforeEach(() => {
+    vi.stubEnv('VITE_REFLECT_PROTOTYPE_PRIMARY_COPY', 'true');
+    vi.stubEnv('VITE_USE_FIREBASE_EMULATORS', 'false');
+    vi.stubEnv('VITE_ENABLE_STAGING_APP_CHECK', 'true');
+    vi.stubEnv('VITE_AI_STAGING_PROJECT_ID', 'reflect-ai-staging');
+    testState.db.app = {options:{projectId:'reflect-ai-staging',appId:'1:599679789981:web:d4d8743dbff0fe40af1d74'}};
+    getDocFromServer.mockImplementation(async ref => markerPath(ref)
+      ? markerRead(ref)
+      : {id:'userProfile',exists:()=>true,data:()=>profile,metadata:freshMetadata});
+  });
+  afterEach(() => { vi.unstubAllEnvs(); delete testState.db.app; });
+  const copy=()=>buildOwnerExport({scope:'prototype-primary-copy',now:date});
+  it('explicit v3 copies primary collections with fresh absent marker, never queries derived collections', async () => {
+    expect(ownerExportScope()).toBe('prototype-primary-copy');
+    const out=JSON.parse((await copy()).json);
+    expect(out.format).toBe(PRIMARY_COPY_FORMAT);
+    expect(out.schemaVersion).toBe(3);
+    expect(Object.keys(out.collections)).toEqual(LEGACY_OWNER_EXPORT_COLLECTIONS);
+    expect(getDocsFromServer.mock.calls.map(([ref])=>ref.path.split('/').at(-1))).toEqual(LEGACY_OWNER_EXPORT_COLLECTIONS);
+    expect(setDoc).not.toHaveBeenCalled();
+    await expect(buildOwnerExport()).rejects.toThrow('Ограниченный режим');
+    await expect(buildOwnerExport({scope:'primary-copy'})).rejects.toThrow('Ограниченный режим');
+  });
+  it.each(['off','foreign-project','foreign-app','emulator','no-attestation'])('rejects incorrect prototype scope: %s', async variant => {
+    if(variant==='off')vi.stubEnv('VITE_REFLECT_PROTOTYPE_PRIMARY_COPY','false');
+    if(variant==='foreign-project')testState.db.app.options.projectId='other';
+    if(variant==='foreign-app')testState.db.app.options.appId='other';
+    if(variant==='emulator')vi.stubEnv('VITE_USE_FIREBASE_EMULATORS','true');
+    if(variant==='no-attestation')vi.stubEnv('VITE_ENABLE_STAGING_APP_CHECK','false');
+    await expect(copy()).rejects.toThrow('Ограниченный режим');
+    expect(getDocFromServer).not.toHaveBeenCalled();
+  });
+  it.each(['malformed','foreign','cache','pending','erasure'])('rejects uncertain marker: %s',async variant=>{
+    markerRead=ref=>{
+      if(ref.path.endsWith('/erasure'))return markerSnapshot(variant==='erasure');
+      const state=variant==='foreign'?{schemaVersion:1,ownerId:'other',state:'source-cleanup-unverified'}:{};
+      return {...markerSnapshot(['malformed','foreign'].includes(variant),{fromCache:variant==='cache',hasPendingWrites:variant==='pending'}),data:()=>state};
+    };
+    await expect(copy()).rejects.toThrow();
+    expect(getDocsFromServer).not.toHaveBeenCalled();
+  });
+  it('accepts a valid existing source fence but rejects whole-owner erasure appearing during collection reads',async()=>{
+    markerRead=ref=>ref.path.endsWith('/sourceCleanup')
+      ? {...markerSnapshot(true),data:()=>({schemaVersion:1,ownerId:'ownerA',state:'source-cleanup-unverified'})}:markerSnapshot();
+    await expect(copy()).resolves.toMatchObject({count:3});
+    getDocsFromServer.mockImplementation(async ref=>{
+      if(ref.path.endsWith('/diaryNotes'))markerRead=()=>markerSnapshot(true);
+      return {docs:[],metadata:freshMetadata};
+    });
+    await expect(copy()).rejects.toThrow('memory-erasure-fenced');
   });
 });

@@ -11,6 +11,7 @@ const {getFirestore}=require("firebase-admin/firestore");
 const {getAuth}=require("firebase-admin/auth");
 const web=require("firebase/app"),auth=require("firebase/auth"),fs=require("firebase/firestore");
 const {ROOT}=require("./accountRevocationFence.cjs");
+const prototypeIsolation=process.env.SDK_SUITE==="prototypeIsolationRules";
 test("account fence blocks revoked owner and composes active session and memory boundaries", {timeout:90000},async()=>{
  const app=admin.initializeApp({projectId:"demo-reflect-r139"},"ad3-rules");
  const db=getFirestore(app),clients=[],refs=[];
@@ -59,8 +60,13 @@ test("account fence blocks revoked owner and composes active session and memory 
        await db.doc(child).set({synthetic:true});
        const ref=fs.doc(person.store,p);
        const col=root(person.uid)+suffix.slice(0,suffix.lastIndexOf("/"));
-       assert.equal((await fs.getDocFromServer(ref)).exists(),true);
-       assert.equal((await fs.getDocsFromServer(fs.collection(person.store,col))).size,1);
+       if(prototypeIsolation){
+         await assert.rejects(fs.getDocFromServer(ref),denied);
+         await assert.rejects(fs.getDocsFromServer(fs.collection(person.store,col)),denied);
+       }else{
+         assert.equal((await fs.getDocFromServer(ref)).exists(),true);
+         assert.equal((await fs.getDocsFromServer(fs.collection(person.store,col))).size,1);
+       }
        await assert.rejects(fs.getDocFromServer(fs.doc(other.store,p)),denied);
        await assert.rejects(fs.getDocsFromServer(fs.collection(other.store,col)),denied);
        await assert.rejects(fs.setDoc(fs.doc(person.store,col+"/new"),{}),denied);
@@ -138,7 +144,11 @@ test("account fence blocks revoked owner and composes active session and memory 
        await assert.rejects(fs.getDocFromServer(fs.doc(person.store,path)),denied);
        await assert.rejects(fs.getDocsFromServer(fs.collection(person.store,root(person.uid)+suffix.slice(0,suffix.lastIndexOf("/")))),denied);
        assert.deepEqual((await db.doc(path).get()).data(),{synthetic:true});
-       if(person===alice)assert.equal((await fs.getDocFromServer(fs.doc(bob.store,root(bob.uid)+suffix))).exists(),true);
+       if(person===alice){
+         const otherRef=fs.doc(bob.store,root(bob.uid)+suffix);
+         if(prototypeIsolation)await assert.rejects(fs.getDocFromServer(otherRef),denied);
+         else assert.equal((await fs.getDocFromServer(otherRef)).exists(),true);
+       }
      }
    }
    // Ensure sourceCleanup alone does not block primary data, and account
@@ -196,7 +206,7 @@ test("account fence blocks revoked owner and composes active session and memory 
    await assert.rejects(fs.updateDoc(fs.doc(bob.store,active),{edited:true}),denied);
    assert.equal((await fs.getDocFromServer(fs.doc(bob.store,activeGoal))).data().edited,true);
    console.log("AD3B_ACCOUNT_RULES_EMULATOR_PASS");
-   console.log("C1_S3_AD3_MEMORY_RULES_COMPOSITION_PASS");
+   console.log(prototypeIsolation?"C1_S3_PROTOTYPE_DERIVED_ISOLATION_RULES_PASS":"C1_S3_AD3_MEMORY_RULES_COMPOSITION_PASS");
  }finally{
    try{const batch=db.batch();for(const ref of refs)batch.delete(ref);await batch.commit();
      for(const c of clients)if(c.uid)await getAuth(app).deleteUser(c.uid);

@@ -1,13 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, FileJson2, ShieldAlert } from 'lucide-react';
 import OwnerDataRecovery from './OwnerDataRecovery';
-import { buildOwnerExport, downloadOwnerExport } from '../../security/ownerDataExport';
+import { buildOwnerExport, downloadOwnerExport, ownerExportScope } from '../../security/ownerDataExport';
 
 /**
  * Only a deliberate owner action produces an unencrypted local JSON download.
  * Never persist the archive in app storage, never log it or transmit it to AI.
  */
 export default function OwnerDataExport({ userId }) {
+  const scope = ownerExportScope();
+  const limited = scope === 'prototype-primary-copy';
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [error, setError] = useState('');
@@ -25,7 +27,8 @@ export default function OwnerDataExport({ userId }) {
   const handleExport = async () => {
     if (busyRef.current || !userId) return;
     const accepted = window.confirm(
-      'Скачать сеансы, дневник, цели, настроение, память и профиль в JSON? ' +
+      (limited ? 'Скачать ограниченную копию: сеансы, дневник, цели, настроение и профиль, без производной памяти? ' :
+        'Скачать сеансы, дневник, цели, настроение, память и профиль в JSON? ') +
       'Файл НЕ зашифрован. Храните его только в защищённом месте и не ' +
       'загружайте в публичный GitHub, общие папки или сторонний ИИ.'
     );
@@ -36,7 +39,7 @@ export default function OwnerDataExport({ userId }) {
     setError('');
 
     try {
-      const result = await buildOwnerExport();
+      const result = await buildOwnerExport({scope});
       if (activeUidRef.current !== userId) {
         throw new Error('Аккаунт сменился до скачивания.');
       }
@@ -63,9 +66,9 @@ export default function OwnerDataExport({ userId }) {
         <strong id="reflect-owner-export-title">Копия моих данных</strong>
       </div>
       <p>
-        Можно сохранить собственные записи дневника, цели, отметки настроения,
-        историю сеансов, память тем, события памяти и профиль. Выгрузка
-        не удаляет данные с сервера.
+        {limited
+          ? 'Ограниченная копия: дневник, цели, настроение, сеансы и профиль. Темы, события и проекции памяти не включены. Выгрузка не удаляет данные с сервера.'
+          : 'Можно сохранить собственные записи дневника, цели, отметки настроения, историю сеансов, память тем, события памяти и профиль. Выгрузка не удаляет данные с сервера.'}
       </p>
       <p className="reflect-owner-export-warning">
         <ShieldAlert size={16} aria-hidden="true" />
@@ -73,12 +76,12 @@ export default function OwnerDataExport({ userId }) {
         автоматического восстановления. При изменении записей во время экспорта
         разные разделы могут относиться к разным моментам времени.
         Серверные согласия, AI-квитанции и другие служебные записи в этот
-        клиентский архив не входят. R10 JSON нельзя автоматически восстановить.
+        клиентский архив не входят. {limited ? 'Ограниченная копия не предназначена для восстановления и не доказывает очистку содержимого.' : 'R10 JSON нельзя автоматически восстановить.'}
       </p>
       <button type="button" onClick={handleExport} disabled={busy || !userId}
         className="reflect-auth-secondary reflect-owner-export-button">
         <Download size={17} aria-hidden="true" />
-        {busy ? 'Проверяем и собираем записи…' : 'Скачать мои данные (JSON)'}
+        {busy ? 'Проверяем и собираем записи…' : limited ? 'Скачать ограниченную копию (JSON)' : 'Скачать мои данные (JSON)'}
       </button>
       {message && <p className="reflect-owner-export-status" role="status">{message}</p>}
       {error && <p className="reflect-auth-error" role="alert">{error}</p>}

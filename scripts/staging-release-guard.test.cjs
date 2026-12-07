@@ -137,3 +137,12 @@ test('Hosting-only preflight refuses independent M3d history reply and preserves
   assert.deepEqual(checkConfig(off,hosting),[]);
   assert.deepEqual(checkConfig(fixture(),hosting),[]);
 });
+
+test('Hosting-only preflight cannot activate restricted prototype export independently',()=>{
+  for(const value of ['true','yes','TRUE','','0']){
+    const env=fixture();env.VITE_REFLECT_PROTOTYPE_PRIMARY_COPY=value;
+    assert.match(checkConfig(env,hosting).join('\n'),/Prototype primary copy must remain OFF/);
+  }
+  const env=fixture();env.VITE_REFLECT_PROTOTYPE_PRIMARY_COPY='false';
+  assert.deepEqual(checkConfig(env,hosting),[]);
+});

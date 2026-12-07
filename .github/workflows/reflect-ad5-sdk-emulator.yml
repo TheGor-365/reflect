@@ -7,6 +7,7 @@ name: Reflect AD5 isolated SDK emulator matrix
       - 'package.json'
       - 'package-lock.json'
       - 'tests/staging/firestore.ad3.account.candidate.rules'
+      - 'tests/staging/firestore.prototype-isolation.candidate.rules'
       - '.github/workflows/reflect-ad5-sdk-emulator.yml'
   workflow_dispatch:
 
@@ -48,6 +49,7 @@ jobs:
           - legacyScanCoordinator
           - accountRuntimeCandidate
           - accountRevocationRules
+          - prototypeIsolationRules
 
     env:
       CI: 'true'
@@ -108,7 +110,7 @@ jobs:
           echo "NODE_PATH=$deps/sdk/node_modules" >> "$GITHUB_ENV"
 
       - name: Install locked client SDK for AD3 Rules only
-        if: matrix.suite == 'accountRevocationRules'
+        if: matrix.suite == 'accountRevocationRules' || matrix.suite == 'prototypeIsolationRules'
         shell: bash
         run: |
           set -euo pipefail
@@ -159,6 +161,7 @@ jobs:
           repo="$(pwd)"
           rules="server/hosted/firestore.rules"
           rules_mode="HOSTED"
+          test_file="$SDK_SUITE"
           suite_dir="privacy"
 
           case "$SDK_SUITE" in
@@ -186,10 +189,11 @@ jobs:
             legacyScanCoordinator) expected=1 ;;
             accountRuntimeCandidate) expected=3; suite_dir="railway" ;;
             accountRevocationRules) expected=3; rules="tests/staging/firestore.ad3.account.candidate.rules"; rules_mode="AD3_ACCOUNT_CANDIDATE" ;;
+            prototypeIsolationRules) expected=3; rules="tests/staging/firestore.prototype-isolation.candidate.rules"; rules_mode="PROTOTYPE_ISOLATION_CANDIDATE"; test_file="accountRevocationRules" ;;
             *) echo "STOP: unsupported SDK suite"; exit 1 ;;
           esac
 
-          export REFLECT_AD5_TEST_FILE="$repo/server/$suite_dir/$SDK_SUITE.emulator.cjs"
+          export REFLECT_AD5_TEST_FILE="$repo/server/$suite_dir/$test_file.emulator.cjs"
 
           [[ -f "$REFLECT_AD5_TEST_FILE" ]]
 

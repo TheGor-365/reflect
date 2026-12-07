@@ -3,11 +3,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import OwnerDataExport from './OwnerDataExport';
 
 const mock = vi.hoisted(() => ({
-  build: vi.fn(), download: vi.fn()
+  build: vi.fn(), download: vi.fn(), scope: vi.fn()
 }));
 vi.mock('../../security/ownerDataExport', () => ({
   buildOwnerExport: mock.build,
-  downloadOwnerExport: mock.download
+  downloadOwnerExport: mock.download,
+  ownerExportScope: mock.scope
 }));
 
 vi.mock('./OwnerDataRecovery', () => ({
@@ -16,6 +17,7 @@ vi.mock('./OwnerDataRecovery', () => ({
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mock.scope.mockReturnValue('full');
   vi.spyOn(window, 'confirm').mockReturnValue(true);
   mock.build.mockResolvedValue({
     json: '{\n  "format": "reflect-owner-data-export"\n}',
@@ -75,5 +77,26 @@ test('fenced memory export never initiates a download', async () => {
   render(<OwnerDataExport userId="synthetic-owner" />);
   fireEvent.click(screen.getByRole('button', { name: 'Скачать мои данные (JSON)' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('очистка не подтверждена');
+  expect(mock.download).not.toHaveBeenCalled();
+});
+
+test('prototype copy is explicitly labelled and uses only the restricted scope', async()=>{
+  mock.scope.mockReturnValue('prototype-primary-copy');
+  mock.build.mockResolvedValueOnce({json:'{\n  "format": "reflect-owner-primary-copy"\n}',count:4,sizeBytes:2048});
+  render(<OwnerDataExport userId="synthetic-owner"/>);
+  expect(screen.getByText(/Темы, события и проекции памяти не включены/)).toBeInTheDocument();
+  expect(screen.queryByRole('button',{name:'Скачать мои данные (JSON)'})).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:'Скачать ограниченную копию (JSON)'}));
+  expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining('без производной памяти'));
+  await waitFor(()=>expect(mock.download).toHaveBeenCalledOnce());
+  expect(mock.build).toHaveBeenCalledWith({scope:'prototype-primary-copy'});
+});
+test('restricted copy failure never falls back to full export',async()=>{
+  mock.scope.mockReturnValue('prototype-primary-copy');
+  mock.build.mockRejectedValueOnce(new Error('Ограниченный режим экспорта не подтверждён'));
+  render(<OwnerDataExport userId="synthetic-owner"/>);
+  fireEvent.click(screen.getByRole('button',{name:'Скачать ограниченную копию (JSON)'}));
+  await screen.findByRole('alert');
+  expect(mock.build).toHaveBeenCalledTimes(1);
   expect(mock.download).not.toHaveBeenCalled();
 });
