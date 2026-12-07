@@ -8,6 +8,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const cp=require('node:child_process');
 const crypto=require('node:crypto');
+const os=require('node:os');
 const ROOT=path.resolve(__dirname,'..');
 const PROJECT='reflect-ai-staging';
 const SITE='reflect-ai-staging';
@@ -44,6 +45,7 @@ function loadEffectiveEnv(){
 const fail=message=>{throw new Error(message);};
 const assert=(condition,message)=>{if(!condition)fail(message);};
 const PROTOTYPE_PROFILE='prototype-isolated-v1';
+const PROTOTYPE_PREPARE_PROFILE='prototype-owner-preparation';
 // Nondeployable integrated candidate, not an override of the owner Hosting guard.
 const PROTOTYPE_FLAGS=Object.freeze({
   VITE_ENABLE_REFLECT_RAILWAY_AI:'false',
@@ -60,8 +62,9 @@ const PROTOTYPE_FLAGS=Object.freeze({
 });
 const PROTOTYPE_RULES='tests/staging/firestore.prototype-isolation.candidate.rules';
 function checkConfig(env,config,{profile='hosting-only'}={}){
-  if(profile!=='hosting-only'&&profile!==PROTOTYPE_PROFILE)return ['Unknown release profile.'];
-  const prototype=profile===PROTOTYPE_PROFILE;
+  if(!['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE].includes(profile))return ['Unknown release profile.'];
+  const ownerPreparation=profile===PROTOTYPE_PREPARE_PROFILE;
+  const prototype=profile===PROTOTYPE_PROFILE||ownerPreparation;
   const errors=[];
   const push=(condition,message)=>{if(!condition)errors.push(message);};
   push(config&&typeof config==='object'&&config.hosting?.site===SITE,
@@ -129,9 +132,24 @@ function checkConfig(env,config,{profile='hosting-only'}={}){
   if(prototype){
     // CI uses exact synthetic, nondeployable public identifiers. Do not
     // accept owner staging credentials or silently relax the normal guard.
-    push(env.CI==='true'&&firebase?.apiKey==='ci-public-firebase-key-nondeployable-0000000'&&
-      env.VITE_APP_CHECK_SITE_KEY==='ci-public-nondeployable-app-check-key-000',
-      'Prototype candidate check accepts only nondeployable CI keys.');
+    if(ownerPreparation){
+      // Validate public configuration shape, not ownership or live attestation.
+      // This path never authorizes deployment.
+      push(env.CI!=='true'&&/^AIza[A-Za-z0-9_-]{35}$/.test(firebase?.apiKey||'')&&
+        /^[A-Za-z0-9_-]{30,128}$/.test(env.VITE_APP_CHECK_SITE_KEY||'')&&
+        !/nondeployable|placeholder|test-only|PASTE|CHANGE_ME/i.test(env.VITE_APP_CHECK_SITE_KEY||''),
+        'Owner preparation requires local public Firebase and App Check key shapes, not CI placeholders.');
+      const publicFields=new Set(['apiKey','authDomain','projectId','appId','messagingSenderId','storageBucket','measurementId']);
+      push(firebase&&Object.getPrototypeOf(firebase)===Object.prototype&&
+        Object.keys(firebase).every(key=>publicFields.has(key)&&typeof firebase[key]==='string')&&
+        (!Object.hasOwn(firebase,'storageBucket')||['reflect-ai-staging.appspot.com','reflect-ai-staging.firebasestorage.app'].includes(firebase.storageBucket))&&
+        (!Object.hasOwn(firebase,'measurementId')||/^G-[A-Z0-9]+$/.test(firebase.measurementId)),
+        'Owner preparation accepts only the approved public Firebase config fields.');
+    }else{
+      push(env.CI==='true'&&firebase?.apiKey==='ci-public-firebase-key-nondeployable-0000000'&&
+        env.VITE_APP_CHECK_SITE_KEY==='ci-public-nondeployable-app-check-key-000',
+        'Prototype candidate check accepts only nondeployable CI keys.');
+    }
     for(const [key,value] of Object.entries(PROTOTYPE_FLAGS))
       push(env[key]===value,'Prototype candidate requires exact '+key+'='+value+'.');
     const allowed=new Set([...Object.keys(PROTOTYPE_FLAGS),'VITE_FIREBASE_CONFIG','VITE_APP_ID',
@@ -162,8 +180,7 @@ function checkGit(expected){
     'Local Firebase Web configuration file must be Git-ignored.');
   return actual;
 }
-function checkBundle(){
-  const dist=path.join(ROOT,'dist');
+function checkBundle(dist=path.join(ROOT,'dist')){
   assert(fs.existsSync(path.join(dist,'index.html')),
     'No built dist/index.html. Run npm run build -- --mode staging first.');
   const jsDir=path.join(dist,'assets');
@@ -187,31 +204,72 @@ function checkBundle(){
 }
 // Full file-tree digest, including non-JS assets and index, not a JS prefix.
 // Candidate manifest is deliberately not a release authorization or runtime attestation.
-function prototypeManifest(actual){
+function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind='synthetic-ci',publicConfigDigest=null}={}){
   const hash=data=>crypto.createHash('sha256').update(data).digest('hex');
   const read=relative=>fs.readFileSync(path.join(ROOT,relative));
   const entries=[];
   function walk(relative){
-    for(const name of fs.readdirSync(path.join(ROOT,relative)).sort()){
-      const next=relative+'/'+name;
-      const stat=fs.lstatSync(path.join(ROOT,next));
+    for(const name of fs.readdirSync(path.join(dist,relative)).sort()){
+      const next=relative?relative+'/'+name:name;
+      const stat=fs.lstatSync(path.join(dist,next));
       assert(!stat.isSymbolicLink(),'Unexpected symlink in candidate bundle.');
       if(stat.isDirectory())walk(next);
       else{
         assert(stat.isFile(),'Unexpected non-file in candidate bundle.');
-        entries.push([next.slice(5),hash(read(next))]);
+        entries.push([next,hash(fs.readFileSync(path.join(dist,next)))]);
       }
     }
   }
-  walk('dist');
+  assert(!fs.lstatSync(dist).isSymbolicLink(),'Unexpected symlink at candidate bundle root.');
+  walk('');
   assert(entries.some(([name])=>name==='index.html'),'Candidate dist/index.html missing.');
-  return {profile:PROTOTYPE_PROFILE,deployable:false,sourceHead:actual,
+  return {profile:PROTOTYPE_PROFILE,deployable:false,sourceHead:actual,publicConfigKind,
+    ...(publicConfigDigest?{publicConfigSha256:publicConfigDigest}:{}),
     rulesPath:PROTOTYPE_RULES,rulesSha256:hash(read(PROTOTYPE_RULES)),
     hostingConfigSha256:hash(read('firebase.staging.json')),
     railwayEntrySha256:hash(read('server/railway/index.cjs')),
     railwayCandidateSha256:hash(read('server/railway/accountRuntimeCandidate.cjs')),
     lockSha256:hash(read('package-lock.json')),
     flags:PROTOTYPE_FLAGS,distFiles:entries.length,distSha256:hash(JSON.stringify(entries))};
+}
+// Prepare a real-public-config artifact locally without replacing dist or
+// editing dotenv files. One build invocation binds exact effective flags to
+// the new output directory; no separately supplied or stale dist is accepted.
+async function preparePrototype(){
+  const actual=checkGit(process.env.REFLECT_STAGING_EXPECTED_SHA);
+  assert(process.env.CI!=='true','Owner preparation must run outside CI.');
+  const config=JSON.parse(fs.readFileSync(path.join(ROOT,'firebase.staging.json'),'utf8'));
+  let loaded;
+  try{const vite=await import('vite');loaded=vite.loadEnv('staging',ROOT,'VITE_');}
+  catch{fail('Cannot load Vite public configuration. Install locked dependencies locally.');}
+  // The explicit preparation command sets only the profile switches in the
+  // child build. The owner's existing dotenv file is not modified.
+  const publicEnv={...loaded,...PROTOTYPE_FLAGS};
+  const errors=checkConfig({...publicEnv,CI:process.env.CI},config,{profile:PROTOTYPE_PREPARE_PROFILE});
+  if(errors.length)fail('STOP: Prototype preparation rejected configuration:\n'+errors.map(e=>' - '+e).join('\n'));
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'reflect-prototype-'));
+  const envDir=path.join(temp,'empty-env');
+  const dist=path.join(temp,'dist');
+  fs.mkdirSync(envDir,{mode:0o700});
+  try{
+    // Pass only checked VITE values, not inherited cloud credentials or
+    // NODE_OPTIONS. Vite sees an empty dotenv directory and a fresh outDir.
+    cp.execFileSync(process.execPath,['--input-type=module','-e',
+      'import {build} from "vite"; await build({mode:"staging",envDir:process.argv[1],build:{outDir:process.argv[2],emptyOutDir:true}});',
+      envDir,dist],{cwd:ROOT,env:{PATH:process.env.PATH||'',HOME:process.env.HOME||'',
+        NODE_ENV:'production',...publicEnv},stdio:'pipe',maxBuffer:8*1024*1024});
+    checkBundle(dist);
+    checkGit(actual);
+    const digest=crypto.createHash('sha256').update(JSON.stringify(Object.entries(publicEnv).sort(([a],[b])=>a.localeCompare(b)))).digest('hex');
+    const manifest=prototypeManifest(actual,{dist,publicConfigKind:'owner-public-config',publicConfigDigest:digest});
+    fs.writeFileSync(path.join(temp,'manifest.json'),JSON.stringify(manifest,null,2)+'\n',{flag:'wx',mode:0o600});
+    process.stdout.write('C1_S3_PROTOTYPE_OWNER_ARTIFACT_PREPARED='+JSON.stringify({directory:temp,...manifest})+'\n');
+    return manifest;
+  }catch{
+    // The private temporary directory is retained for local diagnosis. Do not
+    // leak build stderr, configuration values or secret-bearing exceptions.
+    fail('Prototype preparation failed; no deployment performed. Review local configuration and dependencies.');
+  }
 }
 function main(args=process.argv.slice(2)){
   const env=loadEffectiveEnv();
@@ -239,9 +297,12 @@ function main(args=process.argv.slice(2)){
   );
 }
 if(require.main===module){
-  try{main();}catch(error){
+  (async()=>{
+    if(process.argv.length===3&&process.argv[2]==='--prepare-prototype')await preparePrototype();
+    else main();
+  })().catch(error=>{
     process.stderr.write('[STAGING GUARD FAIL] '+error.message+'\n');
     process.exitCode=1;
-  }
+  });
 }
-module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,PROTOTYPE_PROFILE,PROTOTYPE_FLAGS};
+module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,preparePrototype,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS};

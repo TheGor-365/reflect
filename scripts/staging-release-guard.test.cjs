@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {checkConfig,checkGit,PROTOTYPE_PROFILE,PROTOTYPE_FLAGS}=require('./staging-release-guard.cjs');
+const {checkConfig,checkGit,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS}=require('./staging-release-guard.cjs');
 const hosting={hosting:{site:'reflect-ai-staging',public:'dist',
   rewrites:[{source:'**',destination:'/index.html'}]}};
 function fixture(){
@@ -171,4 +171,22 @@ test('prototype profile refuses every conflicting or absent flag, real keys and 
  }
  for(const env of [{...prototypeFixture(),CI:'false'},{...prototypeFixture(),VITE_APP_CHECK_SITE_KEY:'owner-public-site-key-000000'},{...prototypeFixture(),VITE_UNKNOWN_FEATURE:'true'}])
   assert.notEqual(checkConfig(env,hosting,{profile:PROTOTYPE_PROFILE}).length,0);
+});
+
+test('owner artifact preparation is separate from CI and Hosting-only profiles',()=>{
+ const env={...prototypeFixture(),CI:'false'};
+ const config=JSON.parse(env.VITE_FIREBASE_CONFIG);
+ // Format-only fixture, not a usable API key or an actual build.
+ config.apiKey='AIza'+'A'.repeat(35);
+ env.VITE_FIREBASE_CONFIG=JSON.stringify(config);
+ env.VITE_APP_CHECK_SITE_KEY='6L'+'B'.repeat(38);
+ assert.deepEqual(checkConfig(env,hosting,{profile:PROTOTYPE_PREPARE_PROFILE}),[]);
+ assert.notEqual(checkConfig(env,hosting).length,0);
+ assert.notEqual(checkConfig(env,hosting,{profile:PROTOTYPE_PROFILE}).length,0);
+ assert.notEqual(checkConfig(prototypeFixture(),hosting,{profile:PROTOTYPE_PREPARE_PROFILE}).length,0);
+ for(const bad of [{...env,CI:'true'},{...env,VITE_UNKNOWN:'x'},{...env,VITE_ENABLE_REFLECT_RAILWAY_AI:'true'},
+  {...env,VITE_FIREBASE_CONFIG:JSON.stringify({...config,private_key:'not-public'})},
+  {...env,VITE_FIREBASE_CONFIG:JSON.stringify({...config,storageBucket:'foreign.appspot.com'})}]){
+   assert.notEqual(checkConfig(bad,hosting,{profile:PROTOTYPE_PREPARE_PROFILE}).length,0);
+ }
 });
