@@ -9,6 +9,7 @@ if(process.env.GCLOUD_PROJECT!=="demo-reflect-r139"||
 const {initializeApp,deleteApp}=require("firebase-admin/app");
 const {getFirestore,FieldValue}=require("firebase-admin/firestore");
 const {createAccountRuntimeCandidate}=require("./accountRuntimeCandidate.cjs");
+const {createRuntime,PROTOTYPE_RUNTIME_PROFILE}=require("./index.cjs");
 const {SCOPE,CONSENT_VERSION}=require("../privacy/contextConsent.cjs");
 test("A5.4 real SDK candidate consent list, preview, replay and revocation",{timeout:60000},async()=>{
  const actual=initializeApp({projectId:"demo-reflect-r139"},"a54-"+randomUUID());
@@ -26,7 +27,7 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
  const other=db.doc("artifacts/reflect-8fdc8/users/"+foreign+"/sessions/"+sourceId);
  const marker=db.doc(root+"accountRevocations/"+uid);
  const refs=[session,other,marker,...["entitlements","contextConsentQuotas","contextPreviewQuotas"].map(k=>db.doc(root+k+"/"+uid)),db.doc(root+"contextGrants/"+uid+"/grants/"+grantId)];
- const dispatch=createAccountRuntimeCandidate({locallyEnabled:true,projectId,appId,origin,db:facade,auth,appCheck,clock:()=>now,deleteField:()=>FieldValue.delete(),provenance:{activeKeyId:"fixture",keys:[{keyId:"fixture",key:Buffer.alloc(32,7)}]}});
+ const dispatch=createRuntime({profile:PROTOTYPE_RUNTIME_PROFILE,prototypeOptions:{locallyEnabled:true,projectId,appId,origin,db:facade,auth,appCheck,clock:()=>now,deleteField:()=>FieldValue.delete(),provenance:{activeKeyId:"fixture",keys:[{keyId:"fixture",key:Buffer.alloc(32,7)}]}}});
  async function post(url,body,token="fixture-"+randomUUID()){
   refs.push(db.doc(root+"appCheckReplayTokens/"+createHash("sha256").update(token).digest("hex")));
   const payload=Buffer.from(JSON.stringify(body)),req=Readable.from([payload]);
@@ -92,6 +93,7 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   assert.equal((await post("/v1/ai/reply",{})).status,503);
   assert.equal((await other.get()).data().chatHistory[0].content,"FOREIGN_FIXTURE");
   console.log("A5_4_REAL_SDK_HTTP_COMPOSITION_PASS");
+  console.log("C1_S3_PROTOTYPE_RUNTIME_ENTRY_PASS");
  }finally{try{const batch=db.batch();for(const ref of new Map(refs.map(r=>[r.path,r])).values())batch.delete(ref);await batch.commit();}finally{await db.terminate();await deleteApp(actual);}}
 });
 

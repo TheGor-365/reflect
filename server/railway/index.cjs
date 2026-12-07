@@ -12,6 +12,7 @@ const { createXaiProviderProbe } = require("../ai/xaiProviderProbe.cjs");
 const STAGE_PROJECT = "reflect-ai-staging";
 const STAGE_APP_ID = "1:599679789981:web:d4d8743dbff0fe40af1d74";
 const STAGE_ORIGIN = "https://reflect-ai-staging.web.app";
+const PROTOTYPE_RUNTIME_PROFILE = "prototype-isolated-v1";
 const MAX_HTTP_BYTES = 4096;
 const MAX_AUTH_HEADER = 8192;
 const ERROR_STATUS = Object.freeze({
@@ -273,11 +274,10 @@ function createRailwayReplyHandlers({attemptRecoveryEnabled=false,evidenceV2Enab
   };
 }
 
-function createRuntime() {
+function createRuntime({ profile = "legacy", prototypeOptions = null } = {}) {
   if (process.env.REFLECT_ACCOUNT_FENCE_ENABLED === "yes") {
     throw Error("AD3 account fence activation blocked pending coordinated review");
   }
-  const enabled = process.env.REFLECT_AI_ENABLED === "yes";
   // R139 privacy lifecycle has not passed activation review. Refuse even an
   // accidentally configured flag; no secret loading or live route yet.
   if (process.env.REFLECT_GOAL_ACCEPTANCE_ENABLED === "yes") {
@@ -286,6 +286,35 @@ function createRuntime() {
   if (process.env.REFLECT_SESSION_DELETION_ENABLED === "yes") {
     throw Error("R139 session deletion activation blocked pending privacy review");
   }
+  // Single runtime composition entry. This branch is callable explicitly
+  // by a trusted in-process integration harness; no environment-only switch
+  // or CLI activation is permitted until Rules/build/operator alignment.
+  if (profile === PROTOTYPE_RUNTIME_PROFILE) {
+    const keys = new Set(["locallyEnabled", "projectId", "appId", "origin", "db",
+      "auth", "appCheck", "deleteField", "provenance", "clock"]);
+    if (!prototypeOptions || prototypeOptions.locallyEnabled !== true ||
+        Object.keys(prototypeOptions).some(key => !keys.has(key))) {
+      throw Error("unsafe-prototype-runtime-options");
+    }
+    // Never compose the legacy provider-capable branch or accept ambiguous
+    // legacy configuration. No secret env is read in this path.
+    for (const key of ["REFLECT_AI_ENABLED", "REFLECT_XAI_OUTBOUND_ENABLED",
+      "REFLECT_CONTEXT_CONSENT_API_ENABLED", "REFLECT_CONTEXT_PREVIEW_API_ENABLED",
+      "REFLECT_AI_SESSION_MEMORY_PREVIEW_ENABLED", "REFLECT_AI_SESSION_MEMORY_REPLY_ENABLED",
+      "REFLECT_AI_ATTEMPT_RECEIPTS_ENABLED", "REFLECT_AI_EVIDENCE_V2_ENABLED",
+      "REFLECT_AI_INTERACTION_V1_ENABLED", "REFLECT_ACCOUNT_FENCE_ENABLED",
+      "REFLECT_GOAL_ACCEPTANCE_ENABLED", "REFLECT_SESSION_DELETION_ENABLED"]) {
+      if (process.env[key] !== undefined && process.env[key] !== "no") {
+        throw Error("conflicting-prototype-runtime-environment");
+      }
+    }
+    const { createAccountRuntimeCandidate } = require("./accountRuntimeCandidate.cjs");
+    return createAccountRuntimeCandidate(prototypeOptions);
+  }
+  if (profile !== "legacy" || prototypeOptions !== null) {
+    throw Error("unknown-runtime-profile");
+  }
+  const enabled = process.env.REFLECT_AI_ENABLED === "yes";
   const outboundEnabled = process.env.REFLECT_XAI_OUTBOUND_ENABLED === "yes";
   // This is distinct from the paid Grok toggle and OFF unless explicitly approved.
   const consentEnabled = process.env.REFLECT_CONTEXT_CONSENT_API_ENABLED === "yes";
@@ -511,4 +540,4 @@ if (require.main === module) {
     process.stdout.write("Reflect Stage04H staging API listening; no request bodies logged.\n");
   });
 }
-module.exports = { createRequestListener, createRuntime, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN };
+module.exports = { createRequestListener, createRuntime, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN, PROTOTYPE_RUNTIME_PROFILE };

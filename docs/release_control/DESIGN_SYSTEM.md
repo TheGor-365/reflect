@@ -44,3 +44,5 @@ Prototype restricted export candidate (C1/S3, 2026-12-07): reuse OwnerDataExport
 Prototype export automated acceptance at d1985cc: component 8/8 and export service 46/46, no layout/token change. New scoped Chromium test must verify the actual account dialog, v3 download and denial at 1440/390 dark/light with synthetic demo-only scope selection; screenshot review and hosted alignment remain separate.
 
 Scoped prototype export browser/layout accepted 1a60dab (2026-12-07): four viewport/theme screenshots and denied screenshot reviewed from SHA-256-verified artifact 16071026293; real synthetic v3 download and marker denial passed. No new design tokens. Denial surfaced internal `memory-erasure-fenced`; reuse existing alert region with bounded Russian explanation and generic fallback for unknown SDK errors, no raw paths. Corrected alert regression pending; hosted alignment separate.
+
+Localized restricted-export denial accepted at e6248fb: OwnerDataExport 11/11, exact-head CI 18/18, Chromium denied-state and restricted-copy markers PASS. No layout or token change; no repeat of accepted scoped visual review.

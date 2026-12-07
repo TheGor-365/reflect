@@ -3,6 +3,7 @@ const test=require("node:test");
 const assert=require("node:assert/strict");
 const {Readable}=require("node:stream");
 const {createAccountRuntimeCandidate}=require("./accountRuntimeCandidate.cjs");
+const {createRuntime,PROTOTYPE_RUNTIME_PROFILE}=require("./index.cjs");
 const projectId="reflect-ai-staging",appId="1:599679789981:web:d4d8743dbff0fe40af1d74",origin="https://reflect-ai-staging.web.app";
 function fixture(){
  const app={options:{projectId}},uid="owner-fixture",now=1700000000000;
@@ -26,10 +27,22 @@ async function request(dispatch,url,{method="OPTIONS",body={},token="synthetic-a
 test("candidate default off and strict staging metadata",()=>{
  assert.equal(createAccountRuntimeCandidate(),null);
  assert.throws(()=>createAccountRuntimeCandidate({locallyEnabled:"yes"}));
- const {opts}=fixture();assert.throws(()=>createAccountRuntimeCandidate({...opts,projectId:"foreign"}));
+ const {opts,reads,writes}=fixture();assert.throws(()=>createAccountRuntimeCandidate({...opts,projectId:"foreign"}));
+ assert.throws(()=>createRuntime({profile:"unknown"}),/unknown-runtime-profile/);
+ assert.throws(()=>createRuntime({prototypeOptions:opts}),/unknown-runtime-profile/);
+ assert.throws(()=>createRuntime({profile:PROTOTYPE_RUNTIME_PROFILE}),/unsafe-prototype-runtime-options/);
+ assert.throws(()=>createRuntime({profile:PROTOTYPE_RUNTIME_PROFILE,prototypeOptions:{...opts,locallyEnabled:false}}),/unsafe-prototype-runtime-options/);
+ assert.throws(()=>createRuntime({profile:PROTOTYPE_RUNTIME_PROFILE,prototypeOptions:{...opts,transport:()=>assert.fail("network")}}),/unsafe-prototype-runtime-options/);
+ assert.throws(()=>createRuntime({profile:PROTOTYPE_RUNTIME_PROFILE,prototypeOptions:{...opts,projectId:"foreign"}}),/unsafe-runtime-trust/);
+ const key="REFLECT_XAI_OUTBOUND_ENABLED",old=process.env[key];
+ try {
+  process.env[key]="yes";
+  assert.throws(()=>createRuntime({profile:PROTOTYPE_RUNTIME_PROFILE,prototypeOptions:opts}),/conflicting-prototype-runtime-environment/);
+ } finally {if(old===undefined)delete process.env[key];else process.env[key]=old;}
+ assert.deepEqual(reads,[]);assert.deepEqual(writes,[]);
 });
-test("candidate registers exact routes and preflight does not touch owner data",async()=>{
- const {opts,reads,writes}=fixture();const dispatch=createAccountRuntimeCandidate(opts);
+test("explicit runtime profile registers exact routes and preflight does not touch owner data",async()=>{
+ const {opts,reads,writes}=fixture();const dispatch=createRuntime({profile:PROTOTYPE_RUNTIME_PROFILE,prototypeOptions:opts});
  for(const path of ["/v1/ai/reply","/v1/ai/reply-recovery","/v1/ai/session-memory-reply","/v1/ai/attempt-status","/v1/privacy/context-consent","/v1/privacy/context-preview","/v1/ai/session-memory-preview","/v1/ai/goal-acceptance","/v1/privacy/session-deletion"]){
   assert.equal((await request(dispatch,path)).status,204,path);
   assert.equal((await request(dispatch,path+"?x=1")).status,404,path);
@@ -37,8 +50,8 @@ test("candidate registers exact routes and preflight does not touch owner data",
  }
  assert.deepEqual(reads,[]);assert.deepEqual(writes,[]);
 });
-test("candidate provider remains disabled and cross-route token replay fails closed",async()=>{
- const {opts,reads,writes}=fixture();const dispatch=createAccountRuntimeCandidate(opts);
+test("explicit runtime profile provider remains disabled and cross-route token replay fails closed",async()=>{
+ const {opts,reads,writes}=fixture();const dispatch=createRuntime({profile:PROTOTYPE_RUNTIME_PROFILE,prototypeOptions:opts});
  const first=await request(dispatch,"/v1/ai/reply",{method:"POST"});
  assert.equal(first.status,503);assert.equal(first.body.error,"provider-disabled");
  const replay=await request(dispatch,"/v1/privacy/session-deletion",{method:"POST",body:{confirmed:true,sessionId:"session-fixture"}});

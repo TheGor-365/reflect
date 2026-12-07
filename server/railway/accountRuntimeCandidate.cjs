@@ -1,9 +1,10 @@
 "use strict";
-// A2 isolated candidate. Never invoked by createRuntime or an env switch.
+// A2 isolated candidate, composed by the explicit in-process runtime profile.
+// No CLI/environment-only activation and no paid handler construction.
 // The caller supplies trusted SDK clients, not arbitrary route handlers.
 const {createAccountRuntimeTrust}=require("./accountRuntimeTrust.cjs");
 const {createRequestListener,createRuntimeDispatcher}=require("./index.cjs");
-const {createHostedHandler,createProviderOwnerCheck}=require("../ai/hostedHandler.cjs");
+const {createProviderOwnerCheck}=require("../ai/hostedHandler.cjs");
 const {createAiTurnRecovery,validateStatusBody}=require("../ai/aiTurnRecovery.cjs");
 const {createContextConsentStore}=require("../privacy/contextConsent.cjs");
 const {createConsentHttpListener}=require("../privacy/contextConsentHttp.cjs");
@@ -12,7 +13,6 @@ const {createSessionContextPreview}=require("../privacy/sessionContextPreview.cj
 const {createPreviewHttpListener}=require("../privacy/contextPreviewHttp.cjs");
 const {createSessionMemoryAdapter}=require("../ai/sessionMemory.cjs");
 const {createSessionMemoryPreviewHttpListener}=require("../ai/sessionMemoryPreviewHttp.cjs");
-const {createMemoryReplyHandler}=require("../ai/memoryReply.cjs");
 const {createGoalAcceptanceComposition}=require("../ai/goalAcceptanceComposition.cjs");
 const {createSessionDeletionComposition}=require("../privacy/provenanceRetentionDeletionHttp.cjs");
 function createAccountRuntimeCandidate({locallyEnabled=false,projectId,appId,origin,db,auth,appCheck,deleteField,provenance,clock=Date.now}={}){
@@ -25,17 +25,17 @@ function createAccountRuntimeCandidate({locallyEnabled=false,projectId,appId,ori
  const {verifyAuth,verifyAppCheck,authorizeAccount}=trust;
  const aiTrust={verifyAuth,verifyAppCheck,authorizeAccount};
  const denyProvider=()=>{throw Error("candidate-provider-disabled");};
- const aiOptions={...shared,appId,provenance,readSecret:denyProvider,transport:denyProvider};
  const consentStore=createContextConsentStore(shared);
  const quota=createPreviewQuota(shared);
  const memory=createSessionMemoryAdapter({...shared,consentStore});
  const bounded=createSessionContextPreview({...shared,consentStore});
  const recovery=createAiTurnRecovery({...shared,provenance});
- // The fenced candidate must never construct an unfenced legacy handler.
- // Keep legacy blocked and the recovery handler owner-fenced; egress stays OFF.
+ // No paid handler factory or secret/network callback is constructed. Keep
+ // exact routes registered so callers receive the existing provider-disabled
+ // response, not a silent fallback or ambiguous missing endpoint.
  const handleReply=denyProvider;
- const handleRecoveryReply=createHostedHandler({...aiOptions,interactionEnabled:true,attemptRecoveryEnabled:true});
- const handleContextReply=createMemoryReplyHandler({...aiOptions,consentStore});
+ const handleRecoveryReply=denyProvider;
+ const handleContextReply=denyProvider;
  const consentRoute=createConsentHttpListener({...aiTrust,execute:(command,principal)=>consentStore.execute(command,principal),list:principal=>consentStore.list(principal)});
  const previewRoute=createPreviewHttpListener({...aiTrust,rateLimit:uid=>quota.consume(uid),preview:args=>bounded.preview(args)});
  const memoryPreviewRoute=createSessionMemoryPreviewHttpListener({...aiTrust,rateLimit:uid=>quota.consume(uid),preview:args=>memory.preview(args)});
