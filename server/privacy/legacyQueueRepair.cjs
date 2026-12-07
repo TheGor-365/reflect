@@ -22,13 +22,13 @@ function createLegacyQueueRepair({db,projectId,locallyEnabled=false,isolateDeriv
        // Mandatory account fence in the same transaction as queue creation.
        await accountFence.requireActive(tx,uid);
        const status=await assessLegacyRevocation({db,tx,projectId,uid,sessionId});
-       if(status!=="eligibleExistingMarker"){
-         // Do not relabel existing private-only jobs or completed cleanup as
-         // derived isolation. The historical job needs separate review.
-         if(isolateDerivedMemory&&status==="alreadyQueued")
-           return Object.freeze({status:"reviewExistingJob",created:false});
+       // A trusted tombstone with no live source remains evidence even when
+       // a historical job or cleanup progress already exists. In isolation
+       // mode fence derived reads without resetting or relabeling that work.
+       const isolationOnly=isolateDerivedMemory&&
+         (status==="alreadyQueued"||status==="reviewProgress");
+       if(status!=="eligibleExistingMarker"&&!isolationOnly)
          return Object.freeze({status,created:false});
-       }
        if(isolateDerivedMemory){
          const fence=db.doc("artifacts/reflect-8fdc8/users/"+uid+"/memoryControl/sourceCleanup");
          const erasure=await tx.get(db.doc("artifacts/reflect-8fdc8/users/"+uid+"/memoryControl/erasure"));
@@ -43,6 +43,10 @@ function createLegacyQueueRepair({db,projectId,locallyEnabled=false,isolateDeriv
              throw Error("memory-source-cleanup-fence-required");
          }
        }
+       // "created" refers only to the retention job. Existing jobs and
+       // private progress remain byte-for-byte unchanged; no cleanup claim.
+       if(isolationOnly)
+         return Object.freeze({status:status==="alreadyQueued"?"reviewExistingJob":status,created:false});
        // Create-only precondition and transaction read protect against races.
        // The ordinary worker skips flagged jobs; no hosted cleanup implied.
        tx.create(db.doc(JOB_ROOT+"/"+jobId(uid,sessionId)),{
