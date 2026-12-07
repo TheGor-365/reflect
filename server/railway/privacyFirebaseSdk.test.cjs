@@ -15,7 +15,7 @@ const args = (extra = {}) => ({
 });
 
 function fakeSdk(options = {}) {
-  const calls = { created: 0, deleted: [], cert: 0, fields: 0 };
+  const calls = { created: 0, deleted: [], cert: 0, fields: 0, refs: [] };
   const app = options.badApp || { name: NAME, options: { projectId: PROJECT } };
   const sdk = {
     app: {
@@ -47,9 +47,19 @@ function fakeSdk(options = {}) {
     firestore: {
       getFirestore: () => {
         if (options.firestoreThrows) throw Error("LEAK_SDK_FIRESTORE_SECRET");
+        // Constructing an Admin document/collection reference is local.
+        // The runtime entitlement verifier creates a nested reference at
+        // startup; no actual SDK reads or writes are allowed in this fixture.
+        const denyIo = () => assert.fail("unexpected SDK IO");
+        const doc = path => ({path, collection: name => collection(path+"/"+name),
+          get:denyIo,set:denyIo,delete:denyIo});
+        const collection = path => {
+          calls.refs.push(path);
+          return {path,doc:id=>doc(path+"/"+id),get:denyIo};
+        };
         const db = {
           projectId: options.foreignDb ? "other-project" : PROJECT,
-          doc() {}, collection() {}, runTransaction() {}, batch() {}
+          doc, collection, runTransaction:denyIo, batch:denyIo
         };
         if (options.lazyDb) Object.defineProperty(db, "projectId", {
           get() { throw Error("FIRESTORE_NOT_READY_YET"); }
@@ -222,7 +232,7 @@ const runtimeArgs=(extra={})=>({
  ...extra
 });
 async function probe(runtime,url,method="OPTIONS"){
- const res={writeHead(status){this.status=status;},end(raw){this.body=JSON.parse(raw);}};
+ const res={writeHead(status){this.status=status;},end(raw){this.body=raw==null||raw.length===0?null:JSON.parse(raw);}};
  await runtime.dispatch({url,method,headers:{origin:STAGE_ORIGIN}},res);
  return res;
 }
@@ -237,6 +247,7 @@ test("prototype bootstrap reuses SDK and runtime, exposes exact routes and dispo
  }
  await runtime.dispose();await runtime.dispose();
  assert.deepEqual(calls.deleted,[app]);assert.equal(calls.created,1);
+ assert.deepEqual(calls.refs,["_reflectAiPrivate","_reflectAiPrivate/reflect-8fdc8/entitlements"]);
  assert.equal((await probe(runtime,"/healthz","GET")).status,503);
  console.log("C1_S3_PROTOTYPE_CREDENTIAL_BOOTSTRAP_PASS");
 });
