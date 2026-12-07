@@ -788,4 +788,110 @@ async function runVisualGenericDialogMatrix(page,title,longResponse){
  }
  console.log("S5_GENERIC_DIALOG_MATRIX_COMPLETE");
 }
-module.exports={runVisualS5,runVisualStateMatrix,runVisualSavedSessionMatrix,runVisualPopulatedRecommendationMatrix,runVisualAccountDialogMatrix,captureOpenDialogWidths,runVisualGenericDialogMatrix};
+
+ // Scoped real Chromium + actual owner export service/SDK against the local
+ // demo. Only the build selection predicate is substituted in this context;
+ // never use staging credentials or relax the actual hosted gate in source.
+async function runPrototypeExportBrowser(browser,{protectBrowser,profile,uidInSidebar,base}){
+ assert.equal(base,"http://127.0.0.1:3100");
+ assert.equal(process.env.FIRESTORE_EMULATOR_HOST,"127.0.0.1:18081");
+ assert.equal(process.env.FIREBASE_AUTH_EMULATOR_HOST,"127.0.0.1:9099");
+ const context=await browser.newContext({viewport:{width:1440,height:900},acceptDownloads:true,reducedMotion:"reduce"});
+ let interceptions=0,downloads=0;
+ try{
+  await protectBrowser(context);
+  await context.route(url=>url.origin===base&&url.pathname==="/src/security/ownerDataExport.js",async route=>{
+   const response=await route.fetch({maxRedirects:0});
+   assert.equal(response.status(),200);
+   let source=await response.text();
+   const select=/function ownerExportScope\(\)\s*\{[\s\S]*?\n\}/;
+   const gate=/function prototypeScopeAllowed\(\)\s*\{[\s\S]*?\n\}/;
+   assert.ok(select.test(source)&&gate.test(source),"expected exact QA seam");
+   source=source.replace(select,"function ownerExportScope() { return 'prototype-primary-copy'; }")
+    .replace(gate,"function prototypeScopeAllowed() { return location.origin === 'http://127.0.0.1:3100' && db?.app?.options?.projectId === 'demo-reflect-auth-qa' && appId === 'reflect-8fdc8'; }");
+   interceptions++;
+   await route.fulfill({response,body:source});
+  });
+  const page=await context.newPage();
+  page.on("download",()=>{downloads++;});
+  await page.goto(base,{waitUntil:"domcontentloaded"});
+  await profile(page,"Synthetic Restricted Copy");
+  const uid=await uidInSidebar(page);
+  assert.ok(interceptions>=1,"restricted QA module actually loaded");
+  const app=page.locator(".reflect-app"),dir=dialogArtifactDir();
+  const panel=page.getByRole("dialog",{name:"Ваш аккаунт",exact:true});
+  const button=panel.getByRole("button",{name:"Скачать ограниченную копию (JSON)",exact:true});
+  async function open(width,mode){
+   await page.setViewportSize({width,height:width===390?844:900});
+   if(await app.getAttribute("data-theme")!==mode)
+    await page.getByRole("button",{name:mode==="light"?"Включить светлую тему":"Включить тёмную тему"}).click();
+   await page.waitForFunction(expected=>document.querySelector(".reflect-app")?.dataset.theme===expected,mode);
+   if(width===390){
+    const drawer=page.getByRole("button",{name:"Открыть меню"});
+    if(await drawer.isVisible())await drawer.click();
+   }
+   await page.getByRole("button",{name:"Аккаунт и вход",exact:true}).click();
+   await panel.waitFor();
+   await button.waitFor();
+   assert.equal(await panel.getByRole("button",{name:"Скачать мои данные (JSON)",exact:true}).count(),0);
+   assert.ok(await panel.getByText(/Темы, события и проекции памяти не включены/).isVisible());
+   await button.focus();
+   assert.equal(await button.evaluate(el=>document.activeElement===el),true);
+   await captureDialog(page,panel,dir,"prototype-primary-copy-"+width+"-"+mode,button);
+  }
+  async function close(){
+   await panel.getByRole("button",{name:"Закрыть",exact:true}).click();
+   await panel.waitFor({state:"hidden"});
+   if(page.viewportSize().width===390){
+    const closeMenu=page.getByRole("button",{name:"Закрыть меню"});
+    if(await closeMenu.isVisible())await closeMenu.click();
+   }
+  }
+  for(const width of [1440,390]){
+   for(const mode of ["dark","light"]){
+    await open(width,mode);
+    // Cancel native consent via keyboard-triggered button. No file.
+    const dialog=page.waitForEvent("dialog");
+    const pressed=page.keyboard.press("Enter");
+    const confirmation=await dialog;
+    assert.match(confirmation.message(),/без производной памяти/);
+    await confirmation.dismiss();await pressed;
+    assert.equal(downloads,0);
+    await close();
+   }
+  }
+  await open(1440,"dark");
+  const downloadEvent=page.waitForEvent("download",{timeout:30000});
+  const dialog=page.waitForEvent("dialog");
+  const click=button.click();
+  const confirmation=await dialog;
+  assert.match(confirmation.message(),/без производной памяти/);
+  await confirmation.accept();await click;
+  const download=await downloadEvent;
+  const archive=JSON.parse(fs.readFileSync(await download.path(),"utf8"));
+  assert.equal(archive.format,"reflect-owner-primary-copy");
+  assert.equal(archive.schemaVersion,3);
+  assert.equal(archive.source.uid,uid);
+  assert.equal(archive.profile.fields.name,"Synthetic Restricted Copy");
+  assert.deepEqual(Object.keys(archive.collections).sort(),["diaryNotes","goals","moods","sessions"]);
+  assert.equal(downloads,1);
+  await panel.getByRole("status").filter({hasText:"Запрос на скачивание сформирован"}).waitFor();
+  await download.delete();
+  // Seed only the dedicated local synthetic owner's erasure fence via
+  // emulator Admin REST. No live endpoint, no deletion of user records.
+  const endpoint="http://127.0.0.1:18081/v1/projects/demo-reflect-auth-qa/databases/(default)/documents/artifacts/reflect-8fdc8/users/"+uid+"/memoryControl/erasure";
+  const marker=await fetch(endpoint,{method:"PATCH",redirect:"error",
+   headers:{Authorization:"Bearer owner","content-type":"application/json"},
+   body:JSON.stringify({fields:{synthetic:{booleanValue:true}}})});
+  assert.equal(marker.ok,true,"local synthetic marker creation");
+  const denialDialog=page.waitForEvent("dialog");
+  const retry=button.click();
+  await (await denialDialog).accept();await retry;
+  await panel.getByRole("alert").filter({hasText:"memory-erasure-fenced"}).waitFor();
+  assert.equal(downloads,1,"denied copy cannot download or fall back");
+  await captureDialog(page,panel,dir,"prototype-primary-copy-denied-1440-dark",button);
+  console.log("C1_S3_PROTOTYPE_PRIMARY_COPY_BROWSER_PASS");
+ }finally{await context.close();}
+}
+
+module.exports={runPrototypeExportBrowser,runVisualS5,runVisualStateMatrix,runVisualSavedSessionMatrix,runVisualPopulatedRecommendationMatrix,runVisualAccountDialogMatrix,captureOpenDialogWidths,runVisualGenericDialogMatrix};

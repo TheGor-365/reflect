@@ -40,3 +40,5 @@ S5 visual/interaction scoped exit (2026-12-06, 8425a16a): generic dialog routes 
 
 
 Prototype restricted export candidate (C1/S3, 2026-12-07): reuse OwnerDataExport's existing heading, warning, button, native confirmation and status/error regions. When the explicit prototype build scope is selected, label the button and confirmation as a restricted JSON copy; list diary, sessions, goals, moods and profile, explicitly exclude topics/events/projections, state that the v3 file is not restorable or proof of content sanitization. No automatic downgrade or new palette/layout. Preserve full export in the existing non-prototype mode and test both labels/explicit actions, no download after denial. Actual scoped browser visual/interaction acceptance required before activation.
+
+Prototype export automated acceptance at d1985cc: component 8/8 and export service 46/46, no layout/token change. New scoped Chromium test must verify the actual account dialog, v3 download and denial at 1440/390 dark/light with synthetic demo-only scope selection; screenshot review and hosted alignment remain separate.
