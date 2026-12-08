@@ -47,6 +47,7 @@ const assert=(condition,message)=>{if(!condition)fail(message);};
 const PROTOTYPE_PROFILE='prototype-isolated-v1';
 const PROTOTYPE_PREPARE_PROFILE='prototype-owner-preparation';
 const SYNTHETIC_AI_PROFILE='synthetic-ai-qa-v1';
+const SYNTHETIC_AI_PREPARE_PROFILE='synthetic-ai-owner-preparation';
 // Nondeployable integrated candidate, not an override of the owner Hosting guard.
 const PROTOTYPE_FLAGS=Object.freeze({
   VITE_ENABLE_REFLECT_RAILWAY_AI:'false',
@@ -61,8 +62,8 @@ const PROTOTYPE_FLAGS=Object.freeze({
   VITE_ENABLE_REFLECT_SESSION_DELETION:'true',
   VITE_REFLECT_PROTOTYPE_PRIMARY_COPY:'true'
 });
-// CI-only artifact: real provider remains inaccessible; no owner prep or
-// hosted launch authorization is added by this profile.
+// Distinct AI candidate artifact: neither CI nor owner preparation grants
+// hosted launch authorization or access to a real provider.
 const SYNTHETIC_AI_FLAGS=Object.freeze({...PROTOTYPE_FLAGS,
   VITE_ENABLE_REFLECT_RAILWAY_AI:'true',
   VITE_ENABLE_REFLECT_AI_RECOVERY:'true',
@@ -80,9 +81,9 @@ function checkPrototypeRulesConfig(config){
   return true;
 }
 function checkConfig(env,config,{profile='hosting-only'}={}){
-  if(!['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,SYNTHETIC_AI_PROFILE].includes(profile))return ['Unknown release profile.'];
-  const ownerPreparation=profile===PROTOTYPE_PREPARE_PROFILE;
-  const syntheticAI=profile===SYNTHETIC_AI_PROFILE;
+  if(!['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_PREPARE_PROFILE].includes(profile))return ['Unknown release profile.'];
+  const ownerPreparation=profile===PROTOTYPE_PREPARE_PROFILE||profile===SYNTHETIC_AI_PREPARE_PROFILE;
+  const syntheticAI=profile===SYNTHETIC_AI_PROFILE||profile===SYNTHETIC_AI_PREPARE_PROFILE;
   const prototype=profile===PROTOTYPE_PROFILE||ownerPreparation||syntheticAI;
   const flags=syntheticAI?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS;
   const errors=[];
@@ -235,7 +236,7 @@ function checkPrototypeToolchain(nodeVersion=process.version,npmVersion){
   return {node:nodeVersion,npm:npmVersion};
 }
 function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind='synthetic-ci',publicConfigDigest=null,profile=PROTOTYPE_PROFILE}={}){
-  assert(profile===PROTOTYPE_PROFILE||(profile===SYNTHETIC_AI_PROFILE&&publicConfigKind==='synthetic-ci'&&publicConfigDigest===null),'Unsupported artifact profile.');
+  assert(profile===PROTOTYPE_PROFILE||(profile===SYNTHETIC_AI_PROFILE&&((publicConfigKind==='synthetic-ci'&&publicConfigDigest===null)||(publicConfigKind==='owner-public-config'&&/^[a-f0-9]{64}$/.test(publicConfigDigest||'')))),'Unsupported artifact profile.');
   const toolchain=checkPrototypeToolchain();
   checkPrototypeRulesConfig(JSON.parse(fs.readFileSync(path.join(ROOT,PROTOTYPE_RULES_CONFIG),'utf8')));
   const hash=data=>crypto.createHash('sha256').update(data).digest('hex');
@@ -272,7 +273,13 @@ function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind=
 // Prepare a real-public-config artifact locally without replacing dist or
 // editing dotenv files. One build invocation binds exact effective flags to
 // the new output directory; no separately supplied or stale dist is accepted.
-async function preparePrototype(){
+async function preparePrototype(){return prepareOwnerArtifact(PROTOTYPE_PROFILE);}
+async function prepareSyntheticAi(){return prepareOwnerArtifact(SYNTHETIC_AI_PROFILE);}
+async function prepareOwnerArtifact(profile){
+  assert([PROTOTYPE_PROFILE,SYNTHETIC_AI_PROFILE].includes(profile),'Unknown owner artifact profile.');
+  const syntheticAI=profile===SYNTHETIC_AI_PROFILE;
+  const flags=syntheticAI?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS;
+  const prepareProfile=syntheticAI?SYNTHETIC_AI_PREPARE_PROFILE:PROTOTYPE_PREPARE_PROFILE;
   const actual=checkGit(process.env.REFLECT_STAGING_EXPECTED_SHA);
   assert(process.env.CI!=='true','Owner preparation must run outside CI.');
   checkPrototypeToolchain();
@@ -283,10 +290,10 @@ async function preparePrototype(){
   catch{fail('Cannot load Vite public configuration. Install locked dependencies locally.');}
   // The explicit preparation command sets only the profile switches in the
   // child build. The owner's existing dotenv file is not modified.
-  const publicEnv={...loaded,...PROTOTYPE_FLAGS};
-  const errors=checkConfig({...publicEnv,CI:process.env.CI},config,{profile:PROTOTYPE_PREPARE_PROFILE});
+  const publicEnv={...loaded,...flags};
+  const errors=checkConfig({...publicEnv,CI:process.env.CI},config,{profile:prepareProfile});
   if(errors.length)fail('STOP: Prototype preparation rejected configuration:\n'+errors.map(e=>' - '+e).join('\n'));
-  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'reflect-prototype-'));
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),syntheticAI?'reflect-synthetic-ai-':'reflect-prototype-'));
   const envDir=path.join(temp,'empty-env');
   const dist=path.join(temp,'dist');
   fs.mkdirSync(envDir,{mode:0o700});
@@ -300,7 +307,7 @@ async function preparePrototype(){
     checkBundle(dist);
     checkGit(actual);
     const digest=crypto.createHash('sha256').update(JSON.stringify(Object.entries(publicEnv).sort(([a],[b])=>a.localeCompare(b)))).digest('hex');
-    const manifest=prototypeManifest(actual,{dist,publicConfigKind:'owner-public-config',publicConfigDigest:digest});
+    const manifest=prototypeManifest(actual,{dist,publicConfigKind:'owner-public-config',publicConfigDigest:digest,profile});
     // Copy immutable release inputs into the fresh private directory. The
     // Firebase CLI paths are relative to these configs, not the source tree.
     for(const [relative,field] of [['firebase.staging.json','hostingConfigSha256'],
@@ -314,8 +321,9 @@ async function preparePrototype(){
     }
     const manifestRaw=JSON.stringify(manifest,null,2)+'\n';
     fs.writeFileSync(path.join(temp,'manifest.json'),manifestRaw,{flag:'wx',mode:0o600});
-    process.stdout.write('C1_S3_PROTOTYPE_OWNER_MANIFEST_SHA256='+crypto.createHash('sha256').update(manifestRaw).digest('hex')+'\n');
-    process.stdout.write('C1_S3_PROTOTYPE_OWNER_ARTIFACT_PREPARED='+JSON.stringify({directory:temp,...manifest})+'\n');
+    const marker=syntheticAI?'C1_S3_SYNTHETIC_AI_OWNER':'C1_S3_PROTOTYPE_OWNER';
+    process.stdout.write(marker+'_MANIFEST_SHA256='+crypto.createHash('sha256').update(manifestRaw).digest('hex')+'\n');
+    process.stdout.write(marker+'_ARTIFACT_PREPARED='+JSON.stringify({directory:temp,...manifest})+'\n');
     return manifest;
   }catch{
     // The private temporary directory is retained for local diagnosis. Do not
@@ -359,10 +367,11 @@ function main(args=process.argv.slice(2)){
 if(require.main===module){
   (async()=>{
     if(process.argv.length===3&&process.argv[2]==='--prepare-prototype')await preparePrototype();
+    else if(process.argv.length===3&&process.argv[2]==='--prepare-synthetic-ai')await prepareSyntheticAi();
     else main();
   })().catch(error=>{
     process.stderr.write('[STAGING GUARD FAIL] '+error.message+'\n');
     process.exitCode=1;
   });
 }
-module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,preparePrototype,checkPrototypeToolchain,checkPrototypeRulesConfig,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_FLAGS};
+module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,preparePrototype,checkPrototypeToolchain,checkPrototypeRulesConfig,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_FLAGS,SYNTHETIC_AI_PREPARE_PROFILE,prepareSyntheticAi};

@@ -828,3 +828,39 @@ test("synthetic AI candidate exposes recovery and approved memory only, not lega
   assert.equal(seen.length,17);
   console.log("C1_S3_SYNTHETIC_AI_HTTP_BOUNDARY_PASS");
 });
+
+test("synthetic AI owner artifact identity binds distinct profile, exact source and bytes without launch authority",()=>{
+ const {verifySyntheticAiOwnerArtifact,verifyPrototypeLaunch}=require("./index.cjs");
+ const {SYNTHETIC_AI_FLAGS}=require("../../scripts/staging-release-guard.cjs");
+ const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
+ const hash=data=>crypto.createHash("sha256").update(data).digest("hex");
+ const root=path.resolve(__dirname,"../.."),source="a".repeat(40);
+ const rules="tests/staging/firestore.prototype-isolation.candidate.rules";
+ const manifest={profile:"synthetic-ai-qa-v1",deployable:false,sourceHead:source,
+  publicConfigKind:"owner-public-config",publicConfigSha256:"b".repeat(64),
+  distSha256:"c".repeat(64),distFiles:5,toolchain:{node:"v22.23.5",npm:"10.9.9"},
+  flags:SYNTHETIC_AI_FLAGS,rulesPath:rules,rulesConfigPath:"firebase.prototype-rules.json"};
+ for(const [field,file] of Object.entries({rulesSha256:rules,rulesConfigSha256:"firebase.prototype-rules.json",
+  hostingConfigSha256:"firebase.staging.json",railwayEntrySha256:"server/railway/index.cjs",
+  railwayCandidateSha256:"server/railway/accountRuntimeCandidate.cjs",lockSha256:"package-lock.json",
+  serverPackageSha256:"server/package.json",serverLockSha256:"server/package-lock.json"}))
+  manifest[field]=hash(fs.readFileSync(path.join(root,file)));
+ const env={RAILWAY_GIT_COMMIT_SHA:source,REFLECT_SYNTHETIC_AI_RELEASE_APPROVED_SHA:source,
+  REFLECT_AI_APPROVED_PROJECT:"reflect-ai-staging",REFLECT_AI_APP_CHECK_APP_ID:"1:599679789981:web:d4d8743dbff0fe40af1d74",
+  REFLECT_AI_ALLOWED_ORIGIN:STAGE_ORIGIN};
+ const bind=m=>{const raw=JSON.stringify(m);return {...env,REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST:raw,
+  REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256:hash(raw)};};
+ const good=bind(manifest);
+ assert.equal(verifySyntheticAiOwnerArtifact(good,"v22.23.5"),source);
+ assert.throws(()=>verifyPrototypeLaunch({...good,REFLECT_PROTOTYPE_RELEASE_APPROVED_SHA:source,
+  REFLECT_PROTOTYPE_RELEASE_MANIFEST:good.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST,
+  REFLECT_PROTOTYPE_RELEASE_MANIFEST_SHA256:good.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256},"v22.23.5"),/prototype-launch-refused/);
+ for(const bad of [{...good,REFLECT_SYNTHETIC_AI_RELEASE_APPROVED_SHA:undefined},
+  {...good,RAILWAY_GIT_COMMIT_SHA:"f".repeat(40)},{...good,REFLECT_XAI_KEY:""},
+  {...good,REFLECT_AI_ENABLED:"yes"},{...good,REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256:"0".repeat(64)},
+  bind({...manifest,publicConfigKind:"synthetic-ci"}),bind({...manifest,deployable:true}),
+  bind({...manifest,railwayCandidateSha256:"0".repeat(64)}),bind({...manifest,profile:"prototype-isolated-v1"}),
+  bind({...manifest,flags:{...SYNTHETIC_AI_FLAGS,VITE_ENABLE_REFLECT_AI_RECOVERY:"false"}})])
+  assert.throws(()=>verifySyntheticAiOwnerArtifact(bad,"v22.23.5"),/synthetic-ai-artifact-refused/);
+ console.log("C1_S3_SYNTHETIC_AI_OWNER_ARTIFACT_IDENTITY_PASS");
+});

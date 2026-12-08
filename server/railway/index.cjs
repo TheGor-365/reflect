@@ -606,6 +606,17 @@ function createRuntimeDispatcher({ aiRoute, consentRoute = null, previewRoute = 
 // checks local consistency, not actual published Rules or operator IAM.
 function verifyPrototypeLaunch(env=process.env,nodeVersion=process.version) {
   try {
+    return verifyOwnerArtifact(env,nodeVersion,false);
+  } catch { throw Error("prototype-launch-refused"); }
+}
+// Artifact identity check only. This does NOT authorize a hosted launch,
+// read a provider key, or activate a provider-capable runtime.
+function verifySyntheticAiOwnerArtifact(env=process.env,nodeVersion=process.version) {
+  try {
+    return verifyOwnerArtifact(env,nodeVersion,true);
+  } catch { throw Error("synthetic-ai-artifact-refused"); }
+}
+function verifyOwnerArtifact(env,nodeVersion,syntheticAI) {
     assertPrototypeEnvironment(env);
     if (env.REFLECT_XAI_KEY !== undefined ||
         env.REFLECT_AI_APPROVED_PROJECT !== STAGE_PROJECT ||
@@ -613,14 +624,18 @@ function verifyPrototypeLaunch(env=process.env,nodeVersion=process.version) {
         env.REFLECT_AI_ALLOWED_ORIGIN !== STAGE_ORIGIN ||
         nodeVersion !== "v22.23.5") throw Error("invalid");
     const source=env.RAILWAY_GIT_COMMIT_SHA;
+    const prefix=syntheticAI?"REFLECT_SYNTHETIC_AI_RELEASE_":"REFLECT_PROTOTYPE_RELEASE_";
     if (!/^[a-f0-9]{40}$/.test(source||"") ||
-        env.REFLECT_PROTOTYPE_RELEASE_APPROVED_SHA !== source) throw Error("invalid");
-    const raw=env.REFLECT_PROTOTYPE_RELEASE_MANIFEST;
+        env[prefix+"APPROVED_SHA"] !== source) throw Error("invalid");
+    const raw=env[prefix+"MANIFEST"];
     const hash=data=>require("node:crypto").createHash("sha256").update(data).digest("hex");
     if(typeof raw!=="string"||raw.length>16384||
-       hash(raw)!==env.REFLECT_PROTOTYPE_RELEASE_MANIFEST_SHA256)throw Error("invalid");
+       hash(raw)!==env[prefix+"MANIFEST_SHA256"])throw Error("invalid");
     const manifest=JSON.parse(raw);
-    if(manifest.profile!==PROTOTYPE_RUNTIME_PROFILE||manifest.deployable!==false||
+    const {PROTOTYPE_FLAGS,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_FLAGS,checkPrototypeRulesConfig}=require("../../scripts/staging-release-guard.cjs");
+    const profile=syntheticAI?SYNTHETIC_AI_PROFILE:PROTOTYPE_RUNTIME_PROFILE;
+    const flags=syntheticAI?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS;
+    if(manifest.profile!==profile||manifest.deployable!==false||
        manifest.sourceHead!==source||manifest.publicConfigKind!=="owner-public-config"||
        manifest.toolchain?.node!==nodeVersion||manifest.toolchain?.npm!=="10.9.9"||
        !/^[a-f0-9]{64}$/.test(manifest.publicConfigSha256||"")||
@@ -637,12 +652,10 @@ function verifyPrototypeLaunch(env=process.env,nodeVersion=process.version) {
       serverLockSha256:"server/package-lock.json"})){
       if(manifest[field]!==hash(read(file)))throw Error("invalid");
     }
-    const {PROTOTYPE_FLAGS,checkPrototypeRulesConfig}=require("../../scripts/staging-release-guard.cjs");
     checkPrototypeRulesConfig(JSON.parse(read("firebase.prototype-rules.json")));
-    if(!manifest.flags||Object.keys(manifest.flags).length!==Object.keys(PROTOTYPE_FLAGS).length||
-       !Object.entries(PROTOTYPE_FLAGS).every(([key,value])=>manifest.flags[key]===value))throw Error("invalid");
+    if(!manifest.flags||Object.keys(manifest.flags).length!==Object.keys(flags).length||
+       !Object.entries(flags).every(([key,value])=>manifest.flags[key]===value))throw Error("invalid");
     return source;
-  } catch { throw Error("prototype-launch-refused"); }
 }
 // No Admin preview/recovery egress via direct HTTP requests in the hosted
 // isolated profile. Preserve the in-process test composition and legacy CLI.
@@ -721,4 +734,4 @@ if (require.main === module) {
   });
   }
 }
-module.exports = { verifyPrototypeLaunch, createPrototypeHostedListener, createSyntheticAiHostedListener, createRequestListener, createRuntime, createPrototypeRuntimeFromCredentials, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN, PROTOTYPE_RUNTIME_PROFILE };
+module.exports = { verifyPrototypeLaunch, verifySyntheticAiOwnerArtifact, createPrototypeHostedListener, createSyntheticAiHostedListener, createRequestListener, createRuntime, createPrototypeRuntimeFromCredentials, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN, PROTOTYPE_RUNTIME_PROFILE };

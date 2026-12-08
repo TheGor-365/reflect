@@ -224,3 +224,21 @@ test('synthetic AI profile is CI-only, exact recovery/memory flags, and cannot r
   assert.notEqual(checkConfig(bad,hosting,{profile:SYNTHETIC_AI_PROFILE}).length,0);
  assert.deepEqual(checkConfig(prototypeFixture(),hosting,{profile:PROTOTYPE_PROFILE}),[]);
 });
+
+test('synthetic AI owner preparation requires real-shaped public config and never accepts CI or prototype flags',()=>{
+ const {SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_FLAGS,SYNTHETIC_AI_PREPARE_PROFILE}=require('./staging-release-guard.cjs');
+ const env={...prototypeFixture(),...SYNTHETIC_AI_FLAGS,CI:'false'};
+ const config=JSON.parse(env.VITE_FIREBASE_CONFIG);
+ config.apiKey='AIza'+'A'.repeat(35);
+ env.VITE_FIREBASE_CONFIG=JSON.stringify(config);
+ env.VITE_APP_CHECK_SITE_KEY='6L'+'B'.repeat(38);
+ assert.deepEqual(checkConfig(env,hosting,{profile:SYNTHETIC_AI_PREPARE_PROFILE}),[]);
+ for(const profile of ['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,SYNTHETIC_AI_PROFILE])
+  assert.notEqual(checkConfig(env,hosting,{profile}).length,0);
+ for(const bad of [{...env,CI:'true'},{...env,VITE_ENABLE_REFLECT_AI_RECOVERY:'false'},
+  {...env,VITE_ENABLE_REFLECT_CLOUD_AI:'true'},{...env,VITE_REFLECT_XAI_KEY:'fixture-secret'},
+  {...env,VITE_FIREBASE_CONFIG:JSON.stringify({...config,private_key:'fixture-secret'})},
+  {...prototypeFixture(),...SYNTHETIC_AI_FLAGS,CI:'false'}])
+  assert.notEqual(checkConfig(bad,hosting,{profile:SYNTHETIC_AI_PREPARE_PROFILE}).length,0);
+ assert.deepEqual(checkConfig({...env,...PROTOTYPE_FLAGS},hosting,{profile:PROTOTYPE_PREPARE_PROFILE}),[]);
+});
