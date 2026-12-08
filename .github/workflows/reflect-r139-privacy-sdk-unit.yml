@@ -8,12 +8,14 @@ on:
       - server/railway/index.cjs
       - server/railway/privacyFirebaseSdk.cjs
       - server/railway/privacyFirebaseSdk.test.cjs
+      - server/railway/accountFenceComposition.test.cjs
       - .github/workflows/reflect-r139-privacy-sdk-unit.yml
   pull_request:
     paths:
       - server/railway/index.cjs
       - server/railway/privacyFirebaseSdk.cjs
       - server/railway/privacyFirebaseSdk.test.cjs
+      - server/railway/accountFenceComposition.test.cjs
       - .github/workflows/reflect-r139-privacy-sdk-unit.yml
 
 permissions:
@@ -32,5 +34,6 @@ jobs:
         run: |
           node --check server/railway/privacyFirebaseSdk.cjs
           node --check server/railway/privacyFirebaseSdk.test.cjs
+          node --check server/railway/accountFenceComposition.test.cjs
       - name: Run isolated tests without credentials, network or provider
-        run: node --test server/railway/privacyFirebaseSdk.test.cjs
+        run: node --test server/railway/privacyFirebaseSdk.test.cjs server/railway/accountFenceComposition.test.cjs
