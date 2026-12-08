@@ -270,11 +270,12 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
  const uid="fixture-"+randomUUID(),foreign="fixture-"+randomUUID(),sessionId="qa-pilot-01",grantId=randomUUID();
  const now=Date.parse("2026-11-10T12:00:00Z"),day="2026-11-10",root="_reflectAiPrivate/reflect-8fdc8/";
  const app={options:{projectId}};
- const auth={app,verifyIdToken:async(_token,revoke)=>{assert.equal(revoke,true);return {uid};},getUser:async()=>({uid,disabled:false,emailVerified:true,email:"fixture@example.invalid"})};
+ const auth={app,verifyIdToken:async(token,revoke)=>{assert.equal(revoke,true);return {uid:token==="c".repeat(40)?foreign:uid};},getUser:async(id)=>({uid:id,disabled:false,emailVerified:true,email:"fixture@example.invalid"})};
  const appCheck={app,verifyToken:async(_token,opts)=>{assert.equal(opts.consume,true);return {appId,alreadyConsumed:false,token:{exp:Math.floor(now/1000)+60}};}};
  const ids=[randomUUID(),randomUUID(),randomUUID()],turnIds=ids.map(x=>"user-"+x);
  const messages=["Пилот: осталось 4 часа, бюджет 3000 рублей. Один клиент записался.","Ошибка исправлена, второй клиент записался. Что проверять дальше?","Можно ли снова использовать историю?"];
  const answers=["Одна запись из двух. Сначала проверить мобильную форму.","Две записи выполнены; готовность платить пока не доказана."];
+ const {buildRequest}=require("../ai/interactionContract.cjs");
  const hash=s=>createHash("sha256").update(s).digest("hex");
  const flag=db.doc(root+"runtimeFlags/ai"),global=db.doc(root+"globalDays/"+day);
  const owner=db.doc(root+"ownerDays/"+hash("owner\0"+uid+"\0"+day));
@@ -296,7 +297,12 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
   batch.set(session,{ownerUid:uid,chatHistory:[{id:turnIds[0],role:"user",content:messages[0]}]});
   batch.set(other,{ownerUid:foreign,chatHistory:[{id:"user-foreign-fixture",role:"user",content:"FOREIGN_FIXTURE"}]});
   await batch.commit();seeded=true;
-  const options={locallyEnabled:true,projectId,appId,origin,emulatorDb:db,auth,appCheck,clock:()=>now,deleteField:()=>FieldValue.delete(),
+  // Review the exact full outgoing request bytes of this known synthetic scenario.
+  const turns=[messages[0],answers[0]].map((content,i)=>({sourceTurnId:i?"assistant-"+ids[0]:turnIds[0],role:i?"assistant":"user",content,untrustedSource:true,truncated:false}));
+  const context={sourceId:sessionId,requestId:ids[1],authorizedContext:{sourceId:sessionId,requestId:ids[1],authorizedAt:"pre-egress",store:false,approvalDigest:"a".repeat(64),turns,totalBytes:turns.reduce((n,t)=>n+Buffer.byteLength(t.content),0)}};
+  const bodyHash=(message,history=null)=>hash(JSON.stringify({...buildRequest(message,{},history).body,reasoning:{effort:"none"}}));
+  const syntheticScope={uid,expiresAtMs:now+60000,bodySha256:[bodyHash(messages[0]),bodyHash(messages[1],context)]};
+  const options={locallyEnabled:true,projectId,appId,origin,emulatorDb:db,auth,appCheck,clock:()=>now,deleteField:()=>FieldValue.delete(),syntheticScope,
    provenance:{activeKeyId:"fixture",keys:[{keyId:"fixture",key:Buffer.alloc(32,7)}]},
    fixtureTransport:async(url,request)=>{
     const index=calls++;
@@ -319,17 +325,22 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
    }};
   assert.throws(()=>createAccountRuntimeOfflineCandidate({...options,emulatorDb:{projectId}}),/unsafe-offline-runtime-candidate/);
   const dispatch=createAccountRuntimeOfflineCandidate(options);
-  async function post(url,body){
+  async function post(url,body,bearer="a".repeat(40)){
    const token="fixture-"+randomUUID();
    refs.push(db.doc(root+"appCheckReplayTokens/"+hash(token)));
    const payload=Buffer.from(JSON.stringify(body)),req=Readable.from([payload]);
-   Object.assign(req,{url,method:"POST",headers:{origin,"content-type":"application/json","content-length":String(payload.length),authorization:"Bearer "+"a".repeat(40),"x-firebase-appcheck":token}});
+   Object.assign(req,{url,method:"POST",headers:{origin,"content-type":"application/json","content-length":String(payload.length),authorization:"Bearer "+bearer,"x-firebase-appcheck":token}});
    const res={writeHead(status){this.status=status;},end(raw){this.body=JSON.parse(raw);}};
    await dispatch(req,res);return res;
   }
   const consent={granted:true,scope:"one-message",version:MESSAGE_CONSENT};
   const envelope=i=>({requestId:ids[i],sessionId,sourceTurnId:turnIds[i],message:messages[i],consent});
   assert.equal((await post("/v1/ai/reply",{requestId:ids[0],message:messages[0],consent})).status,403);
+  assert.equal(calls,0);
+  // Another otherwise verified/entitled synthetic user must not enter this scope.
+  const foreignEntitlement=db.doc(root+"entitlements/"+foreign);refs.push(foreignEntitlement);
+  await foreignEntitlement.set({enabled:true,role:"staging_tester",model:"grok-4.3",expiresAt:new Date(now+60000)});
+  assert.equal((await post("/v1/ai/reply-recovery",envelope(0),"c".repeat(40))).status,403);
   assert.equal(calls,0);
   const reply=await post("/v1/ai/reply-recovery",envelope(0));
   assert.equal(reply.status,200,JSON.stringify(reply.body));
@@ -378,6 +389,7 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
   assert.deepEqual((await admission.get()).data().active,[]);
   assert.deepEqual((await session.get()).data().chatHistory.map(x=>x.content),[messages[0],answers[0],messages[1],answers[1],messages[2]]);
   assert.equal((await other.get()).data().chatHistory[0].content,"FOREIGN_FIXTURE");
+  console.log("C1_S3_SYNTHETIC_EGRESS_SCOPE_PASS");
   console.log("C1_S3_PROTECTED_AI_CONTEXT_COMPOSITION_PASS");
  }finally{
   try{if(seeded){const batch=db.batch();for(const ref of new Map([...refs,flag,global].map(r=>[r.path,r])).values())batch.delete(ref);await batch.commit();}}

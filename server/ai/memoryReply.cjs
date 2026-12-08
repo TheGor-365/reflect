@@ -221,7 +221,7 @@ function createMemoryReplyExecutor({
 
 function createMemoryReplyHandler({
   db, projectId, appId, readSecret, transport, consentStore,
-  clock = Date.now, evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null
+  clock = Date.now, evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null, syntheticScope = null
 }) {
   if (projectId !== PROJECT_ID || appId !== APP_ID ||
       typeof evidenceV2Enabled !== "boolean" ||
@@ -242,7 +242,7 @@ function createMemoryReplyHandler({
     recovery: createAiTurnRecovery({ db, projectId, clock, accountFenceEnabled, provenance }),
     memory: createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceEnabled }),
     adapter: createXaiProviderAdapter({
-      readSecret, transport, timeoutMs: 20000, evidenceV2Enabled, requireOwnerActive
+      readSecret, transport, timeoutMs: 20000, evidenceV2Enabled, requireOwnerActive, syntheticScope, clock
     }),
     readSettings: uid => readOwnerSettings(db, uid, {projectId,accountFenceEnabled}),
     clock, appId, evidenceV2Enabled, requireOwnerActive,

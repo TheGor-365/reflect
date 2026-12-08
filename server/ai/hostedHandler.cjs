@@ -106,7 +106,7 @@ function createAdmittedExecution({db,projectId,accountFenceEnabled=false,clock=D
 function createHostedHandler({
   db, projectId, appId, readSecret, transport, clock = Date.now,
   interactionEnabled = false, attemptRecoveryEnabled = false,
-  evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null
+  evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null, syntheticScope = null
 }) {
   if (!appId || typeof appId !== "string" ||
       !/^1:[0-9]+:web:[A-Za-z0-9]+$/.test(appId) ||
@@ -124,7 +124,7 @@ function createHostedHandler({
     ? createAiTurnRecovery({ db, projectId, clock, accountFenceEnabled, provenance }) : null;
   const requireOwnerActive=createProviderOwnerCheck({db,projectId,accountFenceEnabled});
   const adapter = createXaiProviderAdapter({
-    readSecret, transport, timeoutMs: 20000, evidenceV2Enabled, requireOwnerActive
+    readSecret, transport, timeoutMs: 20000, evidenceV2Enabled, requireOwnerActive, syntheticScope, clock
   });
   const admitted=createAdmittedExecution({db,projectId,accountFenceEnabled,clock});
   async function execute(request,lifecycle) {

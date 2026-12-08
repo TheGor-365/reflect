@@ -19,6 +19,7 @@
  * not an Auth, App Check, consent, receipt, idempotency or budget gate.
  * Hosted/Railway live handlers currently call invoke() with two arguments.
  */
+const { createHash } = require("node:crypto");
 const { PolicyError } = require("./policy.cjs");
 const { readProviderCharge } = require("./xaiCost.cjs");
 const { buildRequest, parseInteraction } = require("./interactionContract.cjs");
@@ -143,7 +144,8 @@ async function readLimitedJson(response,signal) {
 
 function createXaiProviderAdapter({
   transport, readSecret, timeoutMs = DEFAULT_TIMEOUT_MS,
-  evidenceV2Enabled = false, requireOwnerActive = null, ownerPollMs = 1000
+  evidenceV2Enabled = false, requireOwnerActive = null, ownerPollMs = 1000,
+  syntheticScope = null, clock = Date.now
 } = {}) {
   // Fail closed. No global fetch, no env fallback, no test fixture in prod.
   if (typeof transport !== "function" ||
@@ -154,6 +156,32 @@ function createXaiProviderAdapter({
       (requireOwnerActive !== null && typeof requireOwnerActive !== "function") ||
       !Number.isSafeInteger(ownerPollMs) || ownerPollMs < 10 || ownerPollMs > 5000) {
     fail("unsafe-environment");
+  }
+
+  // Optional server-owned exact-byte QA scope; not a client authorization,
+  // an identity migration, a provider spending cap, or a settlement receipt.
+  // Only previously reviewed synthetic requests may cross this boundary.
+  let scope=null;
+  if(syntheticScope!==null){
+    if(!syntheticScope||Object.getPrototypeOf(syntheticScope)!==Object.prototype||
+       Object.keys(syntheticScope).sort().join(",")!=="bodySha256,expiresAtMs,uid"||
+       typeof syntheticScope.uid!=="string"||!/^[A-Za-z0-9_-]{6,128}$/.test(syntheticScope.uid)||
+       !Number.isSafeInteger(syntheticScope.expiresAtMs)||syntheticScope.expiresAtMs<1||
+       !Array.isArray(syntheticScope.bodySha256)||syntheticScope.bodySha256.length<1||
+       syntheticScope.bodySha256.length>5||
+       Array.from(syntheticScope.bodySha256).some(h=>typeof h!=="string"||!/^[a-f0-9]{64}$/.test(h))||
+       new Set(syntheticScope.bodySha256).size!==syntheticScope.bodySha256.length||
+       requireOwnerActive===null||typeof clock!=="function")fail("unsafe-environment");
+    scope={uid:syntheticScope.uid,expiresAtMs:syntheticScope.expiresAtMs,
+      digests:new Set(syntheticScope.bodySha256)};
+  }
+  function requireSyntheticScope(uid,body){
+    if(!scope)return;
+    const now=clock();
+    if(uid!==scope.uid||!Number.isSafeInteger(now)||now<0||
+       scope.expiresAtMs<=now||scope.expiresAtMs-now>3600000||
+       !scope.digests.has(createHash("sha256").update(body,"utf8").digest("hex")))
+      fail("permission-denied");
   }
 
   async function invoke(message, interactionConfig = null, consentedContext = null,
@@ -198,6 +226,8 @@ function createXaiProviderAdapter({
         )
         : buildRequest(checked.body.input[1].content, interactionConfig, consentedContext))
       : checked;
+    const body=JSON.stringify({...request.body,reasoning:{effort:"none"}});
+    requireSyntheticScope(ownerUid,body);
     const controller=new AbortController();
     const deadline=setTimeout(()=>controller.abort(),timeoutMs);
     const signal=controller.signal;
@@ -263,19 +293,17 @@ function createXaiProviderAdapter({
       if(!stopped&&!signal.aborted){timer=setTimeout(poll,ownerPollMs);timer.unref?.();}
     };
     if(fenced){timer=setTimeout(poll,ownerPollMs);timer.unref?.();}
-    let response;
+    let response,scopeDenied=false;
     try {
       response = await abortable(()=>{
+       try{requireSyntheticScope(ownerUid,body);}catch(error){scopeDenied=true;throw error;}
        const options = {
         method: "POST",
         headers: {
           Authorization: "Bearer " + secret,
           "Content-Type": "application/json"
         },
-        body: JSON.stringify({
-          ...request.body,
-          reasoning: { effort: "none" }
-        }),
+        body,
         redirect: "error",
         signal
        };
@@ -287,6 +315,7 @@ function createXaiProviderAdapter({
       },signal,discardBody);
     } catch {
       if(denial)throw denial;
+      if(scopeDenied)fail("permission-denied");
       fail("unavailable");
     } finally {
       // Best-effort: reduce lifetime of the credential variable.

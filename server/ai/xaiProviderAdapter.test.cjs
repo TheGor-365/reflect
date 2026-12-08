@@ -511,3 +511,46 @@ test("A3.6 stalled response reader and cancel cannot hold caller",async()=>{
  await assert.rejects(adapter.invoke("Synthetic"),denied("unavailable"));
  assert.equal(cancelled,1);
 });
+
+
+test("synthetic QA egress binds exact provider bytes, UID and expiry before secret or transport",async()=>{
+ const {createHash}=require("node:crypto");
+ const {createSyntheticXaiRequest}=require("./xaiContract.cjs");
+ const message="Пилот: два бронирования, оплат пока нет.";
+ const uid="fixture-owner",now=Date.UTC(2026,11,8);
+ const body=JSON.stringify({...createSyntheticXaiRequest(message).body,reasoning:{effort:"none"}});
+ const digest=createHash("sha256").update(body).digest("hex");
+ let time=now,keys=0,calls=0;
+ const scope={uid,expiresAtMs:now+60000,bodySha256:[digest]};
+ const adapter=createXaiProviderAdapter({syntheticScope:scope,clock:()=>time,requireOwnerActive:async()=>true,
+  readSecret:()=>{keys++;return FAKE_KEY;},
+  transport:async(_url,options)=>{calls++;assert.equal(options.body,body);return success();}});
+ // Mutating caller-owned configuration cannot widen a constructed adapter.
+ scope.uid="fixture-other";scope.bodySha256.push("a".repeat(64));
+ await assert.rejects(adapter.invoke(message,null,null,null,"fixture-other"),denied("permission-denied"));
+ await assert.rejects(adapter.invoke(message+" Личные данные.",null,null,null,uid),denied("permission-denied"));
+ assert.equal(keys,0);assert.equal(calls,0);
+ assert.equal((await adapter.invoke(message,null,null,null,uid)).text,"Задайте себе один вопрос.");
+ assert.equal(keys,1);assert.equal(calls,1);
+ time=now+60000;
+ await assert.rejects(adapter.invoke(message,null,null,null,uid),denied("permission-denied"));
+ assert.equal(keys,1);assert.equal(calls,1);
+ const config={syntheticScope:{uid,expiresAtMs:now+60000,bodySha256:[digest]},clock:()=>now,
+  transport:async()=>success(),readSecret:()=>FAKE_KEY};
+ assert.throws(()=>createXaiProviderAdapter(config),denied("unsafe-environment"));
+ assert.throws(()=>createXaiProviderAdapter({...config,requireOwnerActive:async()=>true,
+  syntheticScope:{...config.syntheticScope,bodySha256:[digest,digest]}}),denied("unsafe-environment"));
+});
+
+test("synthetic QA expiry during secret read denies before transport start",async()=>{
+ const {createHash}=require("node:crypto");
+ const {createSyntheticXaiRequest}=require("./xaiContract.cjs");
+ const uid="fixture-owner",message="Пилот: бюджет 3000 рублей.",now=Date.UTC(2026,11,8);
+ let time=now,dispatches=0,calls=0;
+ const digest=createHash("sha256").update(JSON.stringify({...createSyntheticXaiRequest(message).body,reasoning:{effort:"none"}})).digest("hex");
+ const adapter=createXaiProviderAdapter({syntheticScope:{uid,expiresAtMs:now+60000,bodySha256:[digest]},
+  clock:()=>time,requireOwnerActive:async()=>true,readSecret:()=>{time=now+60000;return FAKE_KEY;},
+  transport:async()=>{calls++;return success();}});
+ await assert.rejects(adapter.invoke(message,null,null,null,uid,()=>dispatches++),denied("permission-denied"));
+ assert.equal(dispatches,0);assert.equal(calls,0);
+});

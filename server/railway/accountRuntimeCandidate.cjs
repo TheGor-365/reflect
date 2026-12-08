@@ -24,7 +24,9 @@ function composeAccountRuntime({locallyEnabled=false,projectId,appId,origin,db,a
  const trust=createAccountRuntimeTrust({locallyEnabled:true,projectId,appId,origin,db,auth,appCheck,clock});
  const shared={db,projectId,clock,accountFenceEnabled:true};
  const {verifyAuth,verifyAppCheck,authorizeAccount}=trust;
- const aiTrust={verifyAuth,verifyAppCheck,authorizeAccount};
+ const fixtureUid=fixture?.syntheticScope?.uid;
+ const aiTrust={verifyAuth,verifyAppCheck,authorizeAccount:fixture?
+  principal=>principal?.uid===fixtureUid?authorizeAccount(principal):false:authorizeAccount};
  const denyProvider=()=>{throw Error("candidate-provider-disabled");};
  const consentStore=createContextConsentStore(shared);
  const quota=createPreviewQuota(shared);
@@ -33,7 +35,7 @@ function composeAccountRuntime({locallyEnabled=false,projectId,appId,origin,db,a
  const recovery=createAiTurnRecovery({...shared,provenance});
  // Reuse the protected factories only in the offline fixture branch.
  const providerOptions=fixture?{...shared,appId,provenance,
-  readSecret:()=> "xai-"+"X".repeat(40),transport:fixture.transport}:null;
+  readSecret:()=> "xai-"+"X".repeat(40),transport:fixture.transport,syntheticScope:fixture.syntheticScope}:null;
  const handlers=providerOptions?createRailwayReplyHandlers({...providerOptions,
   interactionEnabled:true,attemptRecoveryEnabled:true}):
   {handleReply:denyProvider,handleRecoveryReply:denyProvider};
@@ -51,19 +53,19 @@ function createAccountRuntimeCandidate(options){
 }
 // Explicit in-process emulator harness only. Not reachable from CLI or
 // createRuntime(prototypeOptions). Never reads a real provider credential.
-function createAccountRuntimeOfflineCandidate({emulatorDb,fixtureTransport,...options}={}){
+function createAccountRuntimeOfflineCandidate({emulatorDb,fixtureTransport,syntheticScope,...options}={}){
  if(process.env.GCLOUD_PROJECT!=="demo-reflect-r139"||
     process.env.FIRESTORE_EMULATOR_HOST!=="127.0.0.1:19381"||
     process.env.REFLECT_R139_EMULATOR!=="1"||
     process.env.GOOGLE_APPLICATION_CREDENTIALS!==undefined||
     process.env.REFLECT_XAI_KEY!==undefined||
     emulatorDb?.projectId!=="demo-reflect-r139"||
-    typeof fixtureTransport!=="function"||
+    typeof fixtureTransport!=="function"||!syntheticScope||
     Object.hasOwn(options,"db")||options.locallyEnabled!==true)
   throw Error("unsafe-offline-runtime-candidate");
  const db={projectId:options.projectId,doc:p=>emulatorDb.doc(p),
   collection:p=>emulatorDb.collection(p),batch:()=>emulatorDb.batch(),
   runTransaction:(...args)=>emulatorDb.runTransaction(...args)};
- return composeAccountRuntime({...options,db},{transport:fixtureTransport});
+ return composeAccountRuntime({...options,db},{transport:fixtureTransport,syntheticScope});
 }
 module.exports={createAccountRuntimeCandidate,createAccountRuntimeOfflineCandidate};
