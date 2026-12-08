@@ -5,7 +5,7 @@
 | ID | Capability | Accepted / existing | Residual gate |
 |---|---|---|---|
 | F01 | Auth/account/recovery | Existing Auth/profile; owner admission and native recovery scoped accepted | C1-ACCOUNT |
-| F02 | Diary/moods/timeline | S1 synthetic CRUD/persistence and owner isolation; hosted QA-PILOT-01 creation and Firestore save UI acknowledgement accepted 2026-12-08; hosted edit and two-version history UI accepted 2026-12-08 (original retained, corrected version current, one visible entry); post-edit reload pending; preserve search/filter/export | C1-RC runtime regression only |
+| F02 | Diary/moods/timeline | S1 synthetic CRUD/persistence and owner isolation; hosted QA-PILOT-01 creation and Firestore save UI acknowledgement accepted 2026-12-08; hosted edit and two-version history UI accepted 2026-12-08 (original retained, corrected version current, one visible entry); corrected entry/history re-observed and linked addition dialog routing accepted 2026-12-08; addition save and full-chain reload pending; preserve search/filter/export | C1-RC runtime regression only |
 | F03 | Dashboard/Mindspace | Existing links, title/zone writer admission, S5 scoped visual evidence | C1-ACCOUNT residual writer coverage; C1-RC |
 | F04 | Sessions/library/composer/modes | Existing composer/library, saved session/mode and writer admission; S5; hosted AI-off save-to-diary fallback accepted 2026-12-08 (QA-PILOT-01), no actual AI reply | C1-S4 actual provider outcomes; C1-ACCOUNT |
 | F05 | Recommendations/goals | S2 linked goal/clarification/accept/progress/follow-up synthetic cycle; review and return admission | C1-RC deployed verification; C2 incremental intellectual outcomes only |
