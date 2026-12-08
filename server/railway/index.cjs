@@ -264,13 +264,21 @@ function createPrivacyDeletionRoute({ db, auth, appCheck, deleteField,
 }
 
 // Single construction path for ordinary R7/R8 runtime and isolated SDK QA.
- // Both handlers reserve against the same db/project ledger; legacy never
- // claims a recovery receipt or enables structured evidence v2.
-function createRailwayReplyHandlers({attemptRecoveryEnabled=false,evidenceV2Enabled=false,...options}){
+// Both handlers reserve against the same db/project ledger. An account-fenced
+// runtime must never construct or fall back to the non-recoverable handler.
+function createRailwayReplyHandlers({attemptRecoveryEnabled=false,evidenceV2Enabled=false,accountFenceEnabled=false,...options}){
+  if(typeof accountFenceEnabled!=="boolean")throw Error("Invalid account fence option");
   if(evidenceV2Enabled&&!attemptRecoveryEnabled)throw Error("Evidence v2 requires recovery");
+  if(accountFenceEnabled){
+    if(attemptRecoveryEnabled!==true)throw Error("Account fence requires recovery");
+    return {
+      handleReply:async()=>{throw new PolicyError("permission-denied");},
+      handleRecoveryReply:createHostedHandler({...options,accountFenceEnabled:true,attemptRecoveryEnabled:true,evidenceV2Enabled})
+    };
+  }
   return {
-    handleReply:createHostedHandler({...options,attemptRecoveryEnabled:false,evidenceV2Enabled:false}),
-    handleRecoveryReply:attemptRecoveryEnabled?createHostedHandler({...options,attemptRecoveryEnabled:true,evidenceV2Enabled}):null
+    handleReply:createHostedHandler({...options,accountFenceEnabled:false,attemptRecoveryEnabled:false,evidenceV2Enabled:false}),
+    handleRecoveryReply:attemptRecoveryEnabled?createHostedHandler({...options,accountFenceEnabled:false,attemptRecoveryEnabled:true,evidenceV2Enabled}):null
   };
 }
 

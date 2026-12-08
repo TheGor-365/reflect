@@ -4,7 +4,7 @@ const assert=require("node:assert/strict");
 const {createHostedHandler}=require("../ai/hostedHandler.cjs");
 const {createMemoryReplyHandler,APP_ID}=require("../ai/memoryReply.cjs");
 const {createSessionDeletionComposition,ORIGIN,PATH}=require("../privacy/provenanceRetentionDeletionHttp.cjs");
-const {createRuntime}=require("./index.cjs");
+const {createRuntime,createRailwayReplyHandlers,createRequestListener}=require("./index.cjs");
 const {Readable}=require("node:stream");
 const projectId="reflect-ai-staging",uid="owner-fixture";
 const marker="_reflectAiPrivate/reflect-8fdc8/accountRevocations/"+uid;
@@ -43,4 +43,33 @@ test("live account fence activation is blocked before credentials",()=>{
  const key="REFLECT_ACCOUNT_FENCE_ENABLED",old=process.env[key];
  try{process.env[key]="yes";assert.throws(()=>createRuntime(),/activation blocked/);}
  finally{if(old===undefined)delete process.env[key];else process.env[key]=old;}
+});
+
+test("fenced Railway factory requires recovery and denies legacy route without reading owner data",async()=>{
+ const {options,reads}=fixture();
+ assert.throws(()=>createRailwayReplyHandlers(options),/Account fence requires recovery/);
+ assert.throws(()=>createRailwayReplyHandlers({...options,accountFenceEnabled:"yes",attemptRecoveryEnabled:true}),/Invalid account fence option/);
+ const handlers=createRailwayReplyHandlers({...options,attemptRecoveryEnabled:true});
+ const listener=createRequestListener({...handlers,ready:()=>true,allowProvider:()=>true,
+   authorizeAccount:async()=>true,verifyAuth:async()=>({uid}),
+   verifyAppCheck:async()=>({appId:APP_ID,alreadyConsumed:false}),
+   checkRuntime:async()=>true,checkProvider:async()=>"ready",attemptRecoveryEnabled:true});
+ const requestId="request-fixture-0001";
+ const body={requestId,message:"synthetic",consent:{granted:true,version:"2026-11-07",scope:"one-message"}};
+ async function post(url,data){
+   const req=Readable.from([Buffer.from(JSON.stringify(data))]);
+   Object.assign(req,{url,method:"POST",headers:{origin:ORIGIN,"content-type":"application/json",
+     authorization:"Bearer "+"a".repeat(40),"x-firebase-appcheck":"b".repeat(40)}});
+   const res={writeHead(status){this.status=status;},end(raw){this.body=JSON.parse(raw);}};
+   await listener(req,res);
+   return res;
+ }
+ const legacy=await post("/v1/ai/reply",body);
+ assert.equal(legacy.status,403);
+ assert.deepEqual(legacy.body,{error:"permission-denied"});
+ assert.deepEqual(reads,[]);
+ const recovered=await post("/v1/ai/reply-recovery",{...body,sessionId:"session-fixture",sourceTurnId:"user-"+requestId});
+ assert.equal(recovered.status,403);
+ assert.deepEqual(recovered.body,{error:"permission-denied"});
+ assert.deepEqual(reads,[marker]);
 });
