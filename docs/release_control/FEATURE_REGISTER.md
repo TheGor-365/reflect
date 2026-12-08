@@ -5,9 +5,9 @@
 | ID | Capability | Accepted / existing | Residual gate |
 |---|---|---|---|
 | F01 | Auth/account/recovery | Existing Auth/profile; owner admission and native recovery scoped accepted | C1-ACCOUNT |
-| F02 | Diary/moods/timeline | S1 synthetic CRUD/persistence and owner isolation; preserve search/filter/export | C1-RC runtime regression only |
+| F02 | Diary/moods/timeline | S1 synthetic CRUD/persistence and owner isolation; hosted QA-PILOT-01 creation and Firestore save UI acknowledgement accepted 2026-12-08; reload/update pending; preserve search/filter/export | C1-RC runtime regression only |
 | F03 | Dashboard/Mindspace | Existing links, title/zone writer admission, S5 scoped visual evidence | C1-ACCOUNT residual writer coverage; C1-RC |
-| F04 | Sessions/library/composer/modes | Existing composer/library, saved session/mode and writer admission; S5 | C1-S4 actual provider outcomes; C1-ACCOUNT |
+| F04 | Sessions/library/composer/modes | Existing composer/library, saved session/mode and writer admission; S5; hosted AI-off save-to-diary fallback accepted 2026-12-08 (QA-PILOT-01), no actual AI reply | C1-S4 actual provider outcomes; C1-ACCOUNT |
 | F05 | Recommendations/goals | S2 linked goal/clarification/accept/progress/follow-up synthetic cycle; review and return admission | C1-RC deployed verification; C2 incremental intellectual outcomes only |
 | F06 | SessionSchema/JourneyMap/Archive | Existing archive/restore and source links; S5 saved-session/chronology evidence | C1-RC affected regression; C2 incremental gaps only |
 | F07 | Consent/context/AI budget | S3 consent and browser recovery accepted; signed/unsigned recovery fence accepted; late context reauth accepted b44d17f6; integrated listener lifecycle accepted 8e0c8a5a; in-flight context revocation accepted 2d837fb7; transactional reply-commit fence accepted 59e5ed84; post-commit delivery/memory-route known charge accepted ed215dfa; ordinary-route charge parity accepted f32c6b3e; malformed-source guard consent/Rules accepted fd3fa9b1; existing live consent API PASS 4/4 (signed list/replay/unknown-ID revoke, 2026-12-06); offline/multi-tab browser QA correction accepted b808920a | C1-S3 remaining integrated boundary; C1-S4 |
