@@ -370,7 +370,11 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
    assert.equal(row.status,"completed");assert.equal(row.actualUsdTicks,195000);
   }
   assert.equal((await owner.get()).data().count,2);
-  assert.equal((await global.get()).data().count,2);
+  const ownerBudget=(await owner.get()).data(),globalBudget=(await global.get()).data();
+  const {LIMITS_TICKS}=require("../ai/hostedBudget.cjs");
+  assert.equal(ownerBudget.moneyTicks,2*LIMITS_TICKS.maxPerRequestTicks);
+  assert.equal(globalBudget.moneyTicks,ownerBudget.moneyTicks);
+  assert.equal(globalBudget.reservedTokens,ownerBudget.reservedTokens);
   assert.deepEqual((await admission.get()).data().active,[]);
   assert.deepEqual((await session.get()).data().chatHistory.map(x=>x.content),[messages[0],answers[0],messages[1],answers[1],messages[2]]);
   assert.equal((await other.get()).data().chatHistory[0].content,"FOREIGN_FIXTURE");
