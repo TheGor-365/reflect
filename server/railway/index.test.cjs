@@ -830,7 +830,7 @@ test("synthetic AI candidate exposes recovery and approved memory only, not lega
 });
 
 test("synthetic AI owner artifact identity binds distinct profile, exact source and bytes without launch authority",()=>{
- const {verifySyntheticAiOwnerArtifact,verifyPrototypeLaunch}=require("./index.cjs");
+ const {verifySyntheticAiOwnerArtifact,verifyPrototypeLaunch,verifySyntheticAiLaunch,isSyntheticAiLaunchApproval}=require("./index.cjs");
  const {SYNTHETIC_AI_FLAGS}=require("../../scripts/staging-release-guard.cjs");
  const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
  const hash=data=>crypto.createHash("sha256").update(data).digest("hex");
@@ -863,4 +863,22 @@ test("synthetic AI owner artifact identity binds distinct profile, exact source 
   bind({...manifest,flags:{...SYNTHETIC_AI_FLAGS,VITE_ENABLE_REFLECT_AI_RECOVERY:"false"}})])
   assert.throws(()=>verifySyntheticAiOwnerArtifact(bad,"v22.23.5"),/synthetic-ai-artifact-refused/);
  console.log("C1_S3_SYNTHETIC_AI_OWNER_ARTIFACT_IDENTITY_PASS");
+ const now=Date.UTC(2026,11,8);
+ const scope={sourceHead:source,manifestSha256:good.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256,
+  uid:"fixture-owner",bodySha256:["d".repeat(64)],expiresAtMs:now+60000};
+ const launch=s=>{const raw=JSON.stringify(s);return {...good,REFLECT_SYNTHETIC_AI_XAI_KEY:"fixture-never-used",
+  REFLECT_SYNTHETIC_AI_LAUNCH_SCOPE:raw,REFLECT_SYNTHETIC_AI_APPROVED_SCOPE_SHA256:hash(raw)};};
+ const approved=launch(scope),verified=verifySyntheticAiLaunch(approved,"v22.23.5",now);
+ assert.equal(verified.source,source);
+ assert.equal(isSyntheticAiLaunchApproval(verified),true);
+ assert.equal(isSyntheticAiLaunchApproval({...verified}),false);
+ assert.ok(Object.isFrozen(verified.scope.bodySha256));
+ for(const bad of [good,{...approved,REFLECT_SYNTHETIC_AI_APPROVED_SCOPE_SHA256:"0".repeat(64)},
+  {...approved,REFLECT_XAI_KEY:""}, {...approved,FIRESTORE_EMULATOR_HOST:""},
+  launch({...scope,sourceHead:"f".repeat(40)}),launch({...scope,manifestSha256:"f".repeat(64)}),
+  launch({...scope,expiresAtMs:now}),launch({...scope,expiresAtMs:now+3600001}),
+  launch({...scope,bodySha256:[]}),launch({...scope,bodySha256:["d".repeat(64),"d".repeat(64)]}),
+  launch({...scope,unexpected:true})])
+  assert.throws(()=>verifySyntheticAiLaunch(bad,"v22.23.5",now),/synthetic-ai-launch-refused/);
+ console.log("C1_S3_SYNTHETIC_AI_LAUNCH_SCOPE_PASS");
 });

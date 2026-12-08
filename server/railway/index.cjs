@@ -13,6 +13,8 @@ const STAGE_PROJECT = "reflect-ai-staging";
 const STAGE_APP_ID = "1:599679789981:web:d4d8743dbff0fe40af1d74";
 const STAGE_ORIGIN = "https://reflect-ai-staging.web.app";
 const PROTOTYPE_RUNTIME_PROFILE = "prototype-isolated-v1";
+const SYNTHETIC_AI_KEY = "REFLECT_SYNTHETIC_AI_XAI_KEY";
+const syntheticLaunchApprovals=new WeakSet();
 const MAX_HTTP_BYTES = 4096;
 const MAX_AUTH_HEADER = 8192;
 const ERROR_STATUS = Object.freeze({
@@ -299,15 +301,24 @@ function assertPrototypeEnvironment(env=process.env) {
 // CLI/env-only activation, live request, provider credential or fallback.
 // The caller must supply the exact project/app/origin and secret readers;
 // never place either secret in VITE_ variables or the release manifest.
-async function createPrototypeRuntimeFromCredentials({
+async function createPrototypeRuntimeFromCredentials(options){
+  return createCoordinatedRuntimeFromCredentials(options,null);
+}
+async function createSyntheticAiRuntimeFromCredentials(options){
+  const approval=verifySyntheticAiLaunch();
+  return createCoordinatedRuntimeFromCredentials(options,approval);
+}
+async function createCoordinatedRuntimeFromCredentials({
   projectId, appId, origin, readCredential, readProvenance, loadSdk
-} = {}) {
+} = {},approval) {
   let clients;
   try {
     if (projectId !== STAGE_PROJECT || appId !== STAGE_APP_ID || origin !== STAGE_ORIGIN ||
         typeof readCredential !== "function" || typeof readProvenance !== "function" ||
         (loadSdk !== undefined && typeof loadSdk !== "function")) throw Error("invalid");
     assertPrototypeEnvironment();
+    if(approval===null&&Object.hasOwn(process.env,SYNTHETIC_AI_KEY))throw Error("invalid");
+    if(approval!==null&&!isSyntheticAiLaunchApproval(approval))throw Error("invalid");
     const raw = await readProvenance();
     if (typeof raw !== "string" || !raw || raw.length > 4096) throw Error("invalid");
     const parsed = JSON.parse(raw);
@@ -331,10 +342,12 @@ async function createPrototypeRuntimeFromCredentials({
     const {initializePrivacyFirebaseClients} = require("./privacyFirebaseSdk.cjs");
     clients = await initializePrivacyFirebaseClients({locallyEnabled:true,projectId,credential,
       ...(loadSdk === undefined ? {} : {loadSdk})});
-    const dispatch = createRuntime({profile:PROTOTYPE_RUNTIME_PROFILE,prototypeOptions:{
+    const options={
       locallyEnabled:true,projectId,appId,origin,db:clients.db,auth:clients.auth,
       appCheck:clients.appCheck,deleteField:clients.deleteField,provenance
-    }});
+    };
+    const dispatch=approval===null?createRuntime({profile:PROTOTYPE_RUNTIME_PROFILE,prototypeOptions:options}):
+      require("./accountRuntimeCandidate.cjs").createAccountRuntimeHostedCandidate(options,approval);
     let disposed = false;
     return Object.freeze({
       dispatch(req,res) {
@@ -357,6 +370,7 @@ async function createPrototypeRuntimeFromCredentials({
 }
 
 function createRuntime({ profile = "legacy", prototypeOptions = null } = {}) {
+  if(Object.hasOwn(process.env,SYNTHETIC_AI_KEY)||Object.hasOwn(process.env,"REFLECT_SYNTHETIC_AI_LAUNCH_SCOPE"))throw Error("synthetic-ai-requires-explicit-launch");
   if (process.env.REFLECT_ACCOUNT_FENCE_ENABLED === "yes") {
     throw Error("AD3 account fence activation blocked pending coordinated review");
   }
@@ -618,7 +632,7 @@ function verifySyntheticAiOwnerArtifact(env=process.env,nodeVersion=process.vers
 }
 function verifyOwnerArtifact(env,nodeVersion,syntheticAI) {
     assertPrototypeEnvironment(env);
-    if (env.REFLECT_XAI_KEY !== undefined ||
+    if ((!syntheticAI&&Object.hasOwn(env,SYNTHETIC_AI_KEY)) || env.REFLECT_XAI_KEY !== undefined ||
         env.REFLECT_AI_APPROVED_PROJECT !== STAGE_PROJECT ||
         env.REFLECT_AI_APP_CHECK_APP_ID !== STAGE_APP_ID ||
         env.REFLECT_AI_ALLOWED_ORIGIN !== STAGE_ORIGIN ||
@@ -657,6 +671,38 @@ function verifyOwnerArtifact(env,nodeVersion,syntheticAI) {
        !Object.entries(flags).every(([key,value])=>manifest.flags[key]===value))throw Error("invalid");
     return source;
 }
+// Separate owner-approved scope, not an independent provider spending cap.
+// This verifies local configuration identity only. External billing/identity
+// evidence and scoped operator release approval are required before staging.
+function verifySyntheticAiLaunch(env=process.env,nodeVersion=process.version,now=Date.now()){
+  try{
+    const source=verifySyntheticAiOwnerArtifact(env,nodeVersion);
+    const raw=env.REFLECT_SYNTHETIC_AI_LAUNCH_SCOPE;
+    const hash=data=>require("node:crypto").createHash("sha256").update(data).digest("hex");
+    if(typeof raw!=="string"||raw.length>4096||
+       hash(raw)!==env.REFLECT_SYNTHETIC_AI_APPROVED_SCOPE_SHA256||
+       !Object.hasOwn(env,SYNTHETIC_AI_KEY)||
+       !Number.isSafeInteger(now)||now<0)throw Error("invalid");
+    for(const name of ["FIRESTORE_EMULATOR_HOST","FIREBASE_AUTH_EMULATOR_HOST",
+       "FIREBASE_APPCHECK_DEBUG_TOKEN","FIREBASE_STORAGE_EMULATOR_HOST","REFLECT_R139_EMULATOR"])
+      if(Object.hasOwn(env,name))throw Error("invalid");
+    const s=JSON.parse(raw);
+    if(!s||Object.keys(s).sort().join(",")!=="bodySha256,expiresAtMs,manifestSha256,sourceHead,uid"||
+       s.sourceHead!==source||s.manifestSha256!==env.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256||
+       typeof s.uid!=="string"||!/^[A-Za-z0-9_-]{6,128}$/.test(s.uid)||
+       !Number.isSafeInteger(s.expiresAtMs)||s.expiresAtMs<=now||s.expiresAtMs-now>3600000||
+       !Array.isArray(s.bodySha256)||s.bodySha256.length<1||s.bodySha256.length>5||
+       s.bodySha256.some(h=>typeof h!=="string"||!/^[a-f0-9]{64}$/.test(h))||
+       new Set(s.bodySha256).size!==s.bodySha256.length)throw Error("invalid");
+    const approval=Object.freeze({source,scope:Object.freeze({uid:s.uid,expiresAtMs:s.expiresAtMs,
+      bodySha256:Object.freeze([...s.bodySha256])})});
+    syntheticLaunchApprovals.add(approval);
+    return approval;
+  }catch{throw Error("synthetic-ai-launch-refused");}
+}
+function isSyntheticAiLaunchApproval(value){
+  return syntheticLaunchApprovals.has(value);
+}
 // No Admin preview/recovery egress via direct HTTP requests in the hosted
 // isolated profile. Preserve the in-process test composition and legacy CLI.
 const PROTOTYPE_HOSTED_ROUTES=Object.freeze(["/v1/privacy/session-deletion","/v1/privacy/context-consent","/v1/ai/goal-acceptance"]);
@@ -679,14 +725,14 @@ function createHostedRouteBoundary(dispatch,allowed) {
     return respond(res,404,{error:"not-found"});
   };
 }
-async function startPrototype(port) {
-  const source=verifyPrototypeLaunch();
-  const runtime=await createPrototypeRuntimeFromCredentials({
+async function startPrototype(port,syntheticAI=false) {
+  const source=syntheticAI?verifySyntheticAiLaunch().source:verifyPrototypeLaunch();
+  const runtime=await (syntheticAI?createSyntheticAiRuntimeFromCredentials:createPrototypeRuntimeFromCredentials)({
     projectId:STAGE_PROJECT,appId:STAGE_APP_ID,origin:STAGE_ORIGIN,
     readCredential:()=>process.env.REFLECT_FIREBASE_SERVICE_ACCOUNT_JSON,
     readProvenance:()=>process.env.REFLECT_PROTOTYPE_PROVENANCE_JSON
   });
-  const listener=createPrototypeHostedListener(runtime.dispatch);
+  const listener=(syntheticAI?createSyntheticAiHostedListener:createPrototypeHostedListener)(runtime.dispatch);
   const server=http.createServer((req,res)=>{
     Promise.resolve(listener(req,res)).catch(()=>{
       if(!res.headersSent)respond(res,503,{error:"unavailable"});
@@ -713,7 +759,7 @@ async function startPrototype(port) {
   };
   process.once("SIGTERM",stop);
   process.once("SIGINT",stop);
-  process.stdout.write("REFLECT_PROTOTYPE_RUNTIME_SOURCE="+source+"\n");
+  process.stdout.write((syntheticAI?"REFLECT_SYNTHETIC_AI_RUNTIME_SOURCE=":"REFLECT_PROTOTYPE_RUNTIME_SOURCE=")+source+"\n");
 }
 
 if (require.main === module) {
@@ -724,6 +770,8 @@ if (require.main === module) {
   const args=process.argv.slice(2);
   if(args.length===1&&args[0]==="--prototype-isolated-v1") {
     startPrototype(port).catch(()=>{process.stderr.write("prototype-launch-refused\n");process.exitCode=1;});
+  } else if(args.length===1&&args[0]==="--synthetic-ai-qa-v1"){
+    startPrototype(port,true).catch(()=>{process.stderr.write("synthetic-ai-launch-refused\n");process.exitCode=1;});
   } else {
   if(args.length!==0)throw Error("unknown-runtime-command");
   const server = http.createServer(createRuntime());
@@ -734,4 +782,4 @@ if (require.main === module) {
   });
   }
 }
-module.exports = { verifyPrototypeLaunch, verifySyntheticAiOwnerArtifact, createPrototypeHostedListener, createSyntheticAiHostedListener, createRequestListener, createRuntime, createPrototypeRuntimeFromCredentials, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN, PROTOTYPE_RUNTIME_PROFILE };
+module.exports = { verifyPrototypeLaunch, verifySyntheticAiOwnerArtifact, verifySyntheticAiLaunch, isSyntheticAiLaunchApproval, createSyntheticAiRuntimeFromCredentials, createPrototypeHostedListener, createSyntheticAiHostedListener, createRequestListener, createRuntime, createPrototypeRuntimeFromCredentials, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN, PROTOTYPE_RUNTIME_PROFILE };

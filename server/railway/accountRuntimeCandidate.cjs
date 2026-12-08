@@ -1,9 +1,9 @@
 "use strict";
 // A2 isolated candidate, composed by the explicit in-process runtime profile.
-// Hosted entry remains provider-free; explicit emulator composition is separate.
+// The isolated entry stays provider-free. Explicit scoped hosted and emulator entries are separate.
 // The caller supplies trusted SDK clients, not arbitrary route handlers.
 const {createAccountRuntimeTrust}=require("./accountRuntimeTrust.cjs");
-const {createRequestListener,createRuntimeDispatcher,createRailwayReplyHandlers}=require("./index.cjs");
+const {createRequestListener,createRuntimeDispatcher,createRailwayReplyHandlers,isSyntheticAiLaunchApproval}=require("./index.cjs");
 const {createMemoryReplyHandler}=require("../ai/memoryReply.cjs");
 const {createProviderOwnerCheck}=require("../ai/hostedHandler.cjs");
 const {createAiTurnRecovery,validateStatusBody}=require("../ai/aiTurnRecovery.cjs");
@@ -19,8 +19,7 @@ const {createSessionDeletionComposition}=require("../privacy/provenanceRetention
 function composeAccountRuntime({locallyEnabled=false,projectId,appId,origin,db,auth,appCheck,deleteField,provenance,clock=Date.now}={},fixture=null){
  if(typeof locallyEnabled!=="boolean")throw Error("unsafe-runtime-candidate");
  if(!locallyEnabled)return null;
- // A3 remains open. Only the explicit emulator entry supplies a fixture;
- // the hosted candidate never receives provider options.
+ // A3 remains open. Only explicit scoped entries supply provider options.
  const trust=createAccountRuntimeTrust({locallyEnabled:true,projectId,appId,origin,db,auth,appCheck,clock});
  const shared={db,projectId,clock,accountFenceEnabled:true};
  const {verifyAuth,verifyAppCheck,authorizeAccount}=trust;
@@ -33,9 +32,9 @@ function composeAccountRuntime({locallyEnabled=false,projectId,appId,origin,db,a
  const memory=createSessionMemoryAdapter({...shared,consentStore});
  const bounded=createSessionContextPreview({...shared,consentStore});
  const recovery=createAiTurnRecovery({...shared,provenance});
- // Reuse the protected factories only in the offline fixture branch.
+ // Both explicit scoped entries reuse the protected factories.
  const providerOptions=fixture?{...shared,appId,provenance,
-  readSecret:()=> "xai-"+"X".repeat(40),transport:fixture.transport,syntheticScope:fixture.syntheticScope}:null;
+  readSecret:fixture.readSecret,transport:fixture.transport,syntheticScope:fixture.syntheticScope}:null;
  const handlers=providerOptions?createRailwayReplyHandlers({...providerOptions,
   interactionEnabled:true,attemptRecoveryEnabled:true}):
   {handleReply:denyProvider,handleRecoveryReply:denyProvider};
@@ -45,7 +44,7 @@ function composeAccountRuntime({locallyEnabled=false,projectId,appId,origin,db,a
  const memoryPreviewRoute=createSessionMemoryPreviewHttpListener({...aiTrust,rateLimit:uid=>quota.consume(uid),preview:args=>memory.preview(args)});
  const goalRoute=createGoalAcceptanceComposition({...shared,...aiTrust,locallyEnabled:true,provenance});
  const deletionRoute=createSessionDeletionComposition({...shared,locallyEnabled:true,isolateDerivedMemory:true,deleteField,verifyAuth,verifyAppCheck,authorizeAccount:trust.authorizePrivacyAccount});
- const aiRoute=createRequestListener({...aiTrust,requireDeliveryActive:createProviderOwnerCheck(shared),ready:()=>true,allowProvider:()=>fixture!==null,checkRuntime:async()=>fixture!==null&&(await db.doc("_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai").get()).data()?.enabled===true,checkProvider:async()=>"provider-disabled",...handlers,handleContextReply,contextReplyEnabled:true,attemptRecoveryEnabled:true,handleAttemptStatus:(data,uid)=>recovery.status({...validateStatusBody(data),uid})});
+ const aiRoute=createRequestListener({...aiTrust,requireDeliveryActive:createProviderOwnerCheck(shared),ready:()=>true,allowProvider:()=>fixture!==null&&clock()<fixture.syntheticScope.expiresAtMs,checkRuntime:async()=>fixture!==null&&clock()<fixture.syntheticScope.expiresAtMs&&(await db.doc("_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai").get()).data()?.enabled===true,checkProvider:async()=>"provider-disabled",...handlers,handleContextReply,contextReplyEnabled:true,attemptRecoveryEnabled:true,handleAttemptStatus:(data,uid)=>recovery.status({...validateStatusBody(data),uid})});
  return createRuntimeDispatcher({aiRoute,consentRoute,previewRoute,memoryPreviewRoute,goalRoute,deletionRoute});
 }
 function createAccountRuntimeCandidate(options){
@@ -58,7 +57,7 @@ function createAccountRuntimeOfflineCandidate({emulatorDb,fixtureTransport,synth
     process.env.FIRESTORE_EMULATOR_HOST!=="127.0.0.1:19381"||
     process.env.REFLECT_R139_EMULATOR!=="1"||
     process.env.GOOGLE_APPLICATION_CREDENTIALS!==undefined||
-    process.env.REFLECT_XAI_KEY!==undefined||
+    process.env.REFLECT_XAI_KEY!==undefined||Object.hasOwn(process.env,"REFLECT_SYNTHETIC_AI_XAI_KEY")||
     emulatorDb?.projectId!=="demo-reflect-r139"||
     typeof fixtureTransport!=="function"||!syntheticScope||
     Object.hasOwn(options,"db")||options.locallyEnabled!==true)
@@ -66,6 +65,32 @@ function createAccountRuntimeOfflineCandidate({emulatorDb,fixtureTransport,synth
  const db={projectId:options.projectId,doc:p=>emulatorDb.doc(p),
   collection:p=>emulatorDb.collection(p),batch:()=>emulatorDb.batch(),
   runTransaction:(...args)=>emulatorDb.runTransaction(...args)};
- return composeAccountRuntime({...options,db},{transport:fixtureTransport,syntheticScope});
+ return composeAccountRuntime({...options,db},{readSecret:()=> "xai-"+"X".repeat(40),transport:fixtureTransport,syntheticScope});
 }
-module.exports={createAccountRuntimeCandidate,createAccountRuntimeOfflineCandidate};
+// Only the explicit launch verifier can issue an in-process approval.
+// No caller-injected secret reader, transport, clock or provider endpoint.
+function createAccountRuntimeHostedCandidate(options,approval){
+ if(!isSyntheticAiLaunchApproval(approval)||options?.locallyEnabled!==true||
+    Object.keys(options).some(k=>!["locallyEnabled","projectId","appId","origin","db","auth","appCheck","deleteField","provenance"].includes(k)))
+   throw Error("unsafe-hosted-runtime-candidate");
+ const scope=approval.scope;
+ const enabled=async()=>{
+   if(Date.now()>=scope.expiresAtMs)return false;
+   return (await options.db.doc("_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai").get()).data()?.enabled===true;
+ };
+ const readSecret=async()=>{
+   if(!await enabled()||Date.now()>=scope.expiresAtMs)throw Error("provider-disabled");
+   return process.env.REFLECT_SYNTHETIC_AI_XAI_KEY;
+ };
+ const transport=async(url,request)=>{
+   if(url!==require("../ai/xaiContract.cjs").ENDPOINT||request?.method!=="POST"||request.redirect!=="error"||
+      typeof request.body!=="string"||!scope.bodySha256.includes(require("node:crypto").createHash("sha256").update(request.body,"utf8").digest("hex"))||
+      !await enabled()||Date.now()>=scope.expiresAtMs||request.signal?.aborted!==false)
+      throw Error("provider-disabled");
+   // Fixed upstream, no redirect/fallback. Last observed flag is not atomic
+   // with remote receipt; an ambiguous attempt retains the durable ticket.
+   return fetch(url,request);
+ };
+ return composeAccountRuntime(options,{readSecret,transport,syntheticScope:scope});
+}
+module.exports={createAccountRuntimeCandidate,createAccountRuntimeOfflineCandidate,createAccountRuntimeHostedCandidate};

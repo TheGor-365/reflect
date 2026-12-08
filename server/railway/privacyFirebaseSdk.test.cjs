@@ -272,3 +272,21 @@ test("prototype bootstrap redacts invalid credential and cleans up SDK on compos
  await assert.rejects(createPrototypeRuntimeFromCredentials(runtimeArgs({loadSdk:()=>sdk})),/^Error: prototype-runtime-unavailable$/);
  assert.deepEqual(calls.deleted,[app]);
 });
+
+test("synthetic hosted bootstrap rejects absent approval before credentials and arbitrary composition",async()=>{
+ const {createSyntheticAiRuntimeFromCredentials,createRuntime}=require("./index.cjs");
+ const {createAccountRuntimeHostedCandidate}=require("./accountRuntimeCandidate.cjs");
+ let reads=0,loads=0;
+ await assert.rejects(createSyntheticAiRuntimeFromCredentials(runtimeArgs({
+  readProvenance:()=>{reads++;throw Error("unexpected");},
+  readCredential:()=>{reads++;throw Error("unexpected");},loadSdk:()=>{loads++;throw Error("unexpected");}
+ })),/synthetic-ai-launch-refused/);
+ assert.equal(reads,0);assert.equal(loads,0);
+ assert.throws(()=>createAccountRuntimeHostedCandidate({locallyEnabled:true},{scope:{}}),/unsafe-hosted-runtime-candidate/);
+ const name="REFLECT_SYNTHETIC_AI_XAI_KEY",previous=process.env[name];
+ try{process.env[name]="fixture-never-used";assert.throws(()=>createRuntime(),/synthetic-ai-requires-explicit-launch/);
+  await assert.rejects(createPrototypeRuntimeFromCredentials(runtimeArgs({readProvenance:()=>{reads++;throw Error("unexpected");}})),/prototype-runtime-unavailable/);
+ }finally{if(previous===undefined)delete process.env[name];else process.env[name]=previous;}
+ assert.equal(reads,0);assert.equal(loads,0);
+ console.log("C1_S3_SYNTHETIC_AI_BOOTSTRAP_REFUSAL_PASS");
+});
