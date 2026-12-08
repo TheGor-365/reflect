@@ -646,9 +646,20 @@ function verifyPrototypeLaunch(env=process.env,nodeVersion=process.version) {
 }
 // No Admin preview/recovery egress via direct HTTP requests in the hosted
 // isolated profile. Preserve the in-process test composition and legacy CLI.
+const PROTOTYPE_HOSTED_ROUTES=Object.freeze(["/v1/privacy/session-deletion","/v1/privacy/context-consent","/v1/ai/goal-acceptance"]);
 function createPrototypeHostedListener(dispatch) {
+  return createHostedRouteBoundary(dispatch,PROTOTYPE_HOSTED_ROUTES);
+}
+// Candidate HTTP boundary only. No CLI entry, credential access or provider
+// activation is authorized by constructing this wrapper.
+function createSyntheticAiHostedListener(dispatch) {
+  return createHostedRouteBoundary(dispatch,[...PROTOTYPE_HOSTED_ROUTES,
+    "/v1/ai/diagnostics","/v1/ai/attempt-status","/v1/ai/reply-recovery",
+    "/v1/ai/session-memory-preview","/v1/ai/session-memory-reply"]);
+}
+function createHostedRouteBoundary(dispatch,allowed) {
   if(typeof dispatch!=="function")throw Error("prototype-launch-refused");
-  const routes=new Set(["/v1/privacy/session-deletion","/v1/privacy/context-consent","/v1/ai/goal-acceptance"]);
+  const routes=new Set(allowed);
   return async (req,res)=>{
     if(req.url==="/healthz"&&req.method==="GET")return dispatch(req,res);
     if(routes.has(req.url)&&(req.method==="POST"||req.method==="OPTIONS"))return dispatch(req,res);
@@ -710,4 +721,4 @@ if (require.main === module) {
   });
   }
 }
-module.exports = { verifyPrototypeLaunch, createPrototypeHostedListener, createRequestListener, createRuntime, createPrototypeRuntimeFromCredentials, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN, PROTOTYPE_RUNTIME_PROFILE };
+module.exports = { verifyPrototypeLaunch, createPrototypeHostedListener, createSyntheticAiHostedListener, createRequestListener, createRuntime, createPrototypeRuntimeFromCredentials, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN, PROTOTYPE_RUNTIME_PROFILE };

@@ -801,3 +801,30 @@ test("hosted isolated route allowlist denies all preview, recovery and provider 
   assert.equal(seen.length,7);
   console.log("C1_S3_PROTOTYPE_HOSTED_LAUNCH_CONTRACT_PASS");
 });
+
+test("synthetic AI candidate exposes recovery and approved memory only, not legacy or provider diagnostics",async()=>{
+  const {createSyntheticAiHostedListener}=require("./index.cjs");
+  const seen=[];
+  const listener=createSyntheticAiHostedListener((req,res)=>{seen.push(req.url);res.writeHead(204);res.end();});
+  async function probe(url,method="POST"){
+    const res={writeHead(status){this.status=status;},end(){}};
+    await listener({url,method,headers:{origin:STAGE_ORIGIN}},res);
+    return res.status;
+  }
+  for(const url of ["/v1/ai/reply","/v1/ai/provider-diagnostics","/v1/privacy/context-preview",
+    "/v1/ai/reply-recovery?x=1","/v1/ai/session-memory-reply/","/v1/ai/unknown"]){
+    assert.equal(await probe(url),404,url);
+    assert.equal(await probe(url,"OPTIONS"),404,url);
+  }
+  assert.deepEqual(seen,[]);
+  assert.equal(await probe("/healthz","GET"),204);
+  for(const url of ["/v1/privacy/session-deletion","/v1/privacy/context-consent","/v1/ai/goal-acceptance",
+    "/v1/ai/diagnostics","/v1/ai/attempt-status","/v1/ai/reply-recovery",
+    "/v1/ai/session-memory-preview","/v1/ai/session-memory-reply"]){
+    assert.equal(await probe(url),204,url);
+    assert.equal(await probe(url,"OPTIONS"),204,url);
+    assert.equal(await probe(url,"GET"),404,url);
+  }
+  assert.equal(seen.length,17);
+  console.log("C1_S3_SYNTHETIC_AI_HTTP_BOUNDARY_PASS");
+});

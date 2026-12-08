@@ -263,6 +263,7 @@ test("C1 S4 standard recovery preserves known cost after secure session deletion
 
 test("C1 S3 protected dispatcher persists replies and approved context; revoke denies egress",{timeout:60000},async()=>{
  const {createAccountRuntimeOfflineCandidate}=require("./accountRuntimeCandidate.cjs");
+ const {createSyntheticAiHostedListener}=require("./index.cjs");
  const {CONSENT_VERSION:MESSAGE_CONSENT}=require("../ai/policy.cjs");
  const {ROOT:ADMISSION_ROOT}=require("../privacy/providerAdmission.cjs");
  const actual=initializeApp({projectId:"demo-reflect-r139"},"protected-ai-"+randomUUID());
@@ -324,7 +325,7 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
      usage:{input_tokens:120,output_tokens:28,...(index<2?{cost_in_usd_ticks:195000}:{})}}),{status:200,headers:{"content-type":"application/json"}});
    }};
   assert.throws(()=>createAccountRuntimeOfflineCandidate({...options,emulatorDb:{projectId}}),/unsafe-offline-runtime-candidate/);
-  const dispatch=createAccountRuntimeOfflineCandidate(options);
+  const dispatch=createSyntheticAiHostedListener(createAccountRuntimeOfflineCandidate(options));
   async function post(url,body,bearer="a".repeat(40),listener=dispatch){
    const token="fixture-"+randomUUID();
    refs.push(db.doc(root+"appCheckReplayTokens/"+hash(token)));
@@ -335,7 +336,9 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
   }
   const consent={granted:true,scope:"one-message",version:MESSAGE_CONSENT};
   const envelope=i=>({requestId:ids[i],sessionId,sourceTurnId:turnIds[i],message:messages[i],consent});
-  assert.equal((await post("/v1/ai/reply",{requestId:ids[0],message:messages[0],consent})).status,403);
+  assert.equal((await post("/v1/ai/reply",{requestId:ids[0],message:messages[0],consent})).status,404);
+  assert.equal((await post("/v1/ai/provider-diagnostics",{})).status,404);
+  assert.equal((await post("/v1/privacy/context-preview",{})).status,404);
   assert.equal(calls,0);
   // Another otherwise verified/entitled synthetic user must not enter this scope.
   const foreignEntitlement=db.doc(root+"entitlements/"+foreign);refs.push(foreignEntitlement);
@@ -401,7 +404,7 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
   assert.equal((await ledger[2].get()).data().actualUsdTicks,null);
   assert.equal((await admission.get()).data().active.length,1);
   await append(3);
-  const restarted=createAccountRuntimeOfflineCandidate(options);
+  const restarted=createSyntheticAiHostedListener(createAccountRuntimeOfflineCandidate(options));
   const next=await post("/v1/ai/reply-recovery",envelope(3),"a".repeat(40),restarted);
   assert.equal(next.status,503,JSON.stringify(next.body));
   const nextMemory=await post("/v1/ai/session-memory-reply",{...envelope(3),grantId,approvedDigest:preview.body.approvalDigest,externalHistoryApproved:true},"a".repeat(40),restarted);
@@ -411,6 +414,7 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
   assert.equal((await ledger[3].get()).exists,false);
   assert.equal((await owner.get()).data().count,3);
   assert.equal((await global.get()).data().moneyTicks,3*LIMITS_TICKS.maxPerRequestTicks);
+  console.log("C1_S3_SYNTHETIC_AI_HTTP_COMPOSITION_PASS");
   console.log("C1_S4_SCOPED_UNKNOWN_CHARGE_STOPS_DISPATCH_PASS");
   console.log("C1_S3_SYNTHETIC_EGRESS_SCOPE_PASS");
   console.log("C1_S3_PROTECTED_AI_CONTEXT_COMPOSITION_PASS");
