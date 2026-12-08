@@ -290,3 +290,69 @@ test("synthetic hosted bootstrap rejects absent approval before credentials and 
  assert.equal(reads,0);assert.equal(loads,0);
  console.log("C1_S3_SYNTHETIC_AI_BOOTSTRAP_REFUSAL_PASS");
 });
+
+test("approved synthetic hosted bootstrap composes actual scoped runtime without provider or SDK IO",async()=>{
+ const {createSyntheticAiRuntimeFromCredentials,createSyntheticAiHostedListener}=require("./index.cjs");
+ const {SYNTHETIC_AI_FLAGS}=require("../../scripts/staging-release-guard.cjs");
+ const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
+ const hash=data=>crypto.createHash("sha256").update(data).digest("hex");
+ const root=path.resolve(__dirname,"../.."),source="a".repeat(40);
+ const rules="tests/staging/firestore.prototype-isolation.candidate.rules";
+ const manifest={profile:"synthetic-ai-qa-v1",deployable:false,sourceHead:source,
+  publicConfigKind:"owner-public-config",publicConfigSha256:"b".repeat(64),
+  distSha256:"c".repeat(64),distFiles:5,toolchain:{node:"v22.23.5",npm:"10.9.9"},
+  flags:SYNTHETIC_AI_FLAGS,rulesPath:rules,rulesConfigPath:"firebase.prototype-rules.json"};
+ for(const [field,file] of Object.entries({rulesSha256:rules,rulesConfigSha256:"firebase.prototype-rules.json",
+  hostingConfigSha256:"firebase.staging.json",railwayEntrySha256:"server/railway/index.cjs",
+  railwayCandidateSha256:"server/railway/accountRuntimeCandidate.cjs",lockSha256:"package-lock.json",
+  serverPackageSha256:"server/package.json",serverLockSha256:"server/package-lock.json"}))
+  manifest[field]=hash(fs.readFileSync(path.join(root,file)));
+ const raw=JSON.stringify(manifest),manifestSha256=hash(raw);
+ const scope=JSON.stringify({sourceHead:source,manifestSha256,uid:"fixture-owner",
+  bodySha256:["d".repeat(64)],expiresAtMs:Date.now()+60000});
+ const env={RAILWAY_GIT_COMMIT_SHA:source,REFLECT_SYNTHETIC_AI_RELEASE_APPROVED_SHA:source,
+  REFLECT_AI_APPROVED_PROJECT:PROJECT,REFLECT_AI_APP_CHECK_APP_ID:"1:599679789981:web:d4d8743dbff0fe40af1d74",
+  REFLECT_AI_ALLOWED_ORIGIN:STAGE_ORIGIN,REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST:raw,
+  REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256:manifestSha256,
+  REFLECT_SYNTHETIC_AI_LAUNCH_SCOPE:scope,REFLECT_SYNTHETIC_AI_APPROVED_SCOPE_SHA256:hash(scope),
+  REFLECT_SYNTHETIC_AI_XAI_KEY:"fixture-never-used"};
+ const saved=Object.fromEntries(Object.keys(env).map(k=>[k,process.env[k]]));
+ const originalFetch=globalThis.fetch;
+ const {sdk,calls,app}=fakeSdk();
+ let runtime,reads=0,loads=0,network=0;
+ try{
+  Object.assign(process.env,env);
+  globalThis.fetch=async()=>{network++;throw Error("UNEXPECTED_NETWORK");};
+  runtime=await createSyntheticAiRuntimeFromCredentials(runtimeArgs({
+   readCredential:()=>{reads++;return JSON.stringify(credential);},
+   loadSdk:()=>{loads++;return sdk;}
+  }));
+  assert.equal(reads,1);assert.equal(loads,1);assert.equal(calls.cert,1);assert.equal(calls.created,1);
+  const boundary={dispatch:createSyntheticAiHostedListener(runtime.dispatch)};
+  const health=await probe(boundary,"/healthz","GET");
+  assert.equal(health.status,200);
+  // This health field describes local capability, not the live Firestore gate.
+  assert.deepEqual(health.body,{status:"up",aiEnabled:true});
+  for(const url of ["/v1/privacy/session-deletion","/v1/privacy/context-consent",
+   "/v1/ai/goal-acceptance","/v1/ai/diagnostics","/v1/ai/attempt-status",
+   "/v1/ai/reply-recovery","/v1/ai/session-memory-preview","/v1/ai/session-memory-reply"]){
+   assert.equal((await probe(boundary,url)).status,204,url);
+  }
+  for(const url of ["/v1/ai/reply","/v1/ai/provider-diagnostics","/v1/privacy/context-preview",
+   "/v1/ai/reply-recovery?x=1","/v1/ai/session-memory-reply/"])
+   assert.equal((await probe(boundary,url)).status,404,url);
+  for(const url of ["/v1/ai/reply-recovery","/v1/ai/session-memory-reply"])
+   assert.equal((await probe(boundary,url,"POST")).status,401,url);
+  await runtime.dispose();await runtime.dispose();
+  assert.deepEqual(calls.deleted,[app]);
+  assert.equal((await probe(boundary,"/healthz","GET")).status,503);
+  assert.equal(network,0);
+  console.log("C1_S3_SYNTHETIC_AI_BOOTSTRAP_POSITIVE_PASS");
+ }finally{
+  try{await runtime?.dispose();}
+  finally{
+   globalThis.fetch=originalFetch;
+   for(const [k,v] of Object.entries(saved)){if(v===undefined)delete process.env[k];else process.env[k]=v;}
+  }
+ }
+});
