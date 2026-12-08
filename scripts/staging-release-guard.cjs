@@ -46,6 +46,7 @@ const fail=message=>{throw new Error(message);};
 const assert=(condition,message)=>{if(!condition)fail(message);};
 const PROTOTYPE_PROFILE='prototype-isolated-v1';
 const PROTOTYPE_PREPARE_PROFILE='prototype-owner-preparation';
+const SYNTHETIC_AI_PROFILE='synthetic-ai-qa-v1';
 // Nondeployable integrated candidate, not an override of the owner Hosting guard.
 const PROTOTYPE_FLAGS=Object.freeze({
   VITE_ENABLE_REFLECT_RAILWAY_AI:'false',
@@ -60,6 +61,14 @@ const PROTOTYPE_FLAGS=Object.freeze({
   VITE_ENABLE_REFLECT_SESSION_DELETION:'true',
   VITE_REFLECT_PROTOTYPE_PRIMARY_COPY:'true'
 });
+// CI-only artifact: real provider remains inaccessible; no owner prep or
+// hosted launch authorization is added by this profile.
+const SYNTHETIC_AI_FLAGS=Object.freeze({...PROTOTYPE_FLAGS,
+  VITE_ENABLE_REFLECT_RAILWAY_AI:'true',
+  VITE_ENABLE_REFLECT_AI_RECOVERY:'true',
+  VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW:'true',
+  VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY:'true'
+});
 const PROTOTYPE_RULES='tests/staging/firestore.prototype-isolation.candidate.rules';
 const PROTOTYPE_RULES_CONFIG='firebase.prototype-rules.json';
 // A separate Rules-only config prevents implicit Functions, index, Storage,
@@ -71,9 +80,11 @@ function checkPrototypeRulesConfig(config){
   return true;
 }
 function checkConfig(env,config,{profile='hosting-only'}={}){
-  if(!['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE].includes(profile))return ['Unknown release profile.'];
+  if(!['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,SYNTHETIC_AI_PROFILE].includes(profile))return ['Unknown release profile.'];
   const ownerPreparation=profile===PROTOTYPE_PREPARE_PROFILE;
-  const prototype=profile===PROTOTYPE_PROFILE||ownerPreparation;
+  const syntheticAI=profile===SYNTHETIC_AI_PROFILE;
+  const prototype=profile===PROTOTYPE_PROFILE||ownerPreparation||syntheticAI;
+  const flags=syntheticAI?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS;
   const errors=[];
   const push=(condition,message)=>{if(!condition)errors.push(message);};
   push(config&&typeof config==='object'&&config.hosting?.site===SITE,
@@ -107,8 +118,8 @@ function checkConfig(env,config,{profile='hosting-only'}={}){
     'A configured public Enterprise App Check site key is required.');
   push(env.VITE_ENABLE_REFLECT_CLOUD_AI==='false',
     'Firebase callable AI must remain OFF: Railway is the signed staging provider.');
-  push(env.VITE_ENABLE_REFLECT_RAILWAY_AI===(prototype?'false':'true'),
-    prototype?'Prototype paid AI client must remain OFF.':'Keep the existing signed Railway AI client ON for compatibility testing.');
+  push(env.VITE_ENABLE_REFLECT_RAILWAY_AI===(prototype&&!syntheticAI?'false':'true'),
+    prototype&&!syntheticAI?'Prototype paid AI client must remain OFF.':'Keep the existing signed Railway AI client ON for compatibility testing.');
   push(env.VITE_ENABLE_REFLECT_RAILWAY_PRECHECK==='false',
     'Do not mix normal AI transport and one-shot precheck mode.');
   push(env.VITE_REFLECT_RAILWAY_AI_ORIGIN===RAILWAY,
@@ -126,12 +137,12 @@ function checkConfig(env,config,{profile='hosting-only'}={}){
     'Secure session deletion must remain OFF in Hosting-only preflight pending coordinated API/Rules approval.');
   // M3d uses independent gates, not the older AI-01K Context Preview flag.
   // A Hosting-only release cannot authorize either new history route.
-  push(env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW===undefined ||
-    env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW==='false',
-    'Session memory Preview must remain OFF in Hosting-only preflight pending coordinated approval.');
-  push(env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY===undefined ||
-    env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY==='false',
-    'Session memory Reply must remain OFF in Hosting-only preflight pending coordinated approval.');
+  push(syntheticAI ? env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW==='true' : (env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW===undefined ||
+    env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW==='false'),
+    syntheticAI?'Synthetic AI QA requires exact VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW=true.':'Session memory Preview must remain OFF in Hosting-only preflight pending coordinated approval.');
+  push(syntheticAI ? env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY==='true' : (env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY===undefined ||
+    env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY==='false'),
+    syntheticAI?'Synthetic AI QA requires exact VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY=true.':'Session memory Reply must remain OFF in Hosting-only preflight pending coordinated approval.');
   push(prototype ? env.VITE_REFLECT_PROTOTYPE_PRIMARY_COPY==='true' : (env.VITE_REFLECT_PROTOTYPE_PRIMARY_COPY===undefined ||
     env.VITE_REFLECT_PROTOTYPE_PRIMARY_COPY==='false'),
     'Prototype primary copy must remain OFF in Hosting-only preflight pending coordinated Rules/API approval.');
@@ -159,9 +170,9 @@ function checkConfig(env,config,{profile='hosting-only'}={}){
         env.VITE_APP_CHECK_SITE_KEY==='ci-public-nondeployable-app-check-key-000',
         'Prototype candidate check accepts only nondeployable CI keys.');
     }
-    for(const [key,value] of Object.entries(PROTOTYPE_FLAGS))
+    for(const [key,value] of Object.entries(flags))
       push(env[key]===value,'Prototype candidate requires exact '+key+'='+value+'.');
-    const allowed=new Set([...Object.keys(PROTOTYPE_FLAGS),'VITE_FIREBASE_CONFIG','VITE_APP_ID',
+    const allowed=new Set([...Object.keys(flags),'VITE_FIREBASE_CONFIG','VITE_APP_ID',
       'VITE_AI_STAGING_PROJECT_ID','VITE_USE_FIREBASE_EMULATORS','VITE_ENABLE_STAGING_APP_CHECK',
       'VITE_APP_CHECK_SITE_KEY','VITE_REFLECT_RAILWAY_AI_ORIGIN']);
     push(Object.keys(env).filter(k=>k.startsWith('VITE_')).every(k=>allowed.has(k)),
@@ -223,7 +234,8 @@ function checkPrototypeToolchain(nodeVersion=process.version,npmVersion){
   assert(npmVersion==='10.9.9','Prototype preparation requires npm 10.9.9.');
   return {node:nodeVersion,npm:npmVersion};
 }
-function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind='synthetic-ci',publicConfigDigest=null}={}){
+function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind='synthetic-ci',publicConfigDigest=null,profile=PROTOTYPE_PROFILE}={}){
+  assert(profile===PROTOTYPE_PROFILE||(profile===SYNTHETIC_AI_PROFILE&&publicConfigKind==='synthetic-ci'&&publicConfigDigest===null),'Unsupported artifact profile.');
   const toolchain=checkPrototypeToolchain();
   checkPrototypeRulesConfig(JSON.parse(fs.readFileSync(path.join(ROOT,PROTOTYPE_RULES_CONFIG),'utf8')));
   const hash=data=>crypto.createHash('sha256').update(data).digest('hex');
@@ -244,7 +256,7 @@ function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind=
   assert(!fs.lstatSync(dist).isSymbolicLink(),'Unexpected symlink at candidate bundle root.');
   walk('');
   assert(entries.some(([name])=>name==='index.html'),'Candidate dist/index.html missing.');
-  return {profile:PROTOTYPE_PROFILE,deployable:false,sourceHead:actual,publicConfigKind,
+  return {profile,deployable:false,sourceHead:actual,publicConfigKind,
     ...(publicConfigDigest?{publicConfigSha256:publicConfigDigest}:{}),
     rulesPath:PROTOTYPE_RULES,rulesSha256:hash(read(PROTOTYPE_RULES)),
     rulesConfigPath:PROTOTYPE_RULES_CONFIG,rulesConfigSha256:hash(read(PROTOTYPE_RULES_CONFIG)),
@@ -255,7 +267,7 @@ function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind=
     serverPackageSha256:hash(read('server/package.json')),
     serverLockSha256:hash(read('server/package-lock.json')),
     toolchain,
-    flags:PROTOTYPE_FLAGS,distFiles:entries.length,distSha256:hash(JSON.stringify(entries))};
+    flags:profile===SYNTHETIC_AI_PROFILE?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS,distFiles:entries.length,distSha256:hash(JSON.stringify(entries))};
 }
 // Prepare a real-public-config artifact locally without replacing dist or
 // editing dotenv files. One build invocation binds exact effective flags to
@@ -314,15 +326,22 @@ async function preparePrototype(){
 function main(args=process.argv.slice(2)){
   const env=loadEffectiveEnv();
   const config=JSON.parse(fs.readFileSync(path.join(ROOT,'firebase.staging.json'),'utf8'));
-  assert(args.every(arg=>['--post-build','--prototype-candidate'].includes(arg)),
+  assert(args.every(arg=>['--post-build','--prototype-candidate','--synthetic-ai-candidate'].includes(arg)),
     'Unknown staging guard argument.');
-  const prototype=args.includes('--prototype-candidate');
-  const errors=checkConfig(env,config,{profile:prototype?PROTOTYPE_PROFILE:'hosting-only'});
+  const syntheticAI=args.includes('--synthetic-ai-candidate');
+  assert(!(syntheticAI&&args.includes('--prototype-candidate')),'Conflicting release profiles.');
+  const prototype=args.includes('--prototype-candidate')||syntheticAI;
+  const profile=syntheticAI?SYNTHETIC_AI_PROFILE:prototype?PROTOTYPE_PROFILE:'hosting-only';
+  const errors=checkConfig(env,config,{profile});
   if(errors.length)fail('STOP: Staging guard rejected configuration:\n'+
     errors.map(e=>' - '+e).join('\n'));
   const actual=checkGit(env.REFLECT_STAGING_EXPECTED_SHA);
   if(prototype)checkPrototypeRulesConfig(JSON.parse(fs.readFileSync(path.join(ROOT,PROTOTYPE_RULES_CONFIG),'utf8')));
   const summary=args.includes('--post-build')?checkBundle():null;
+  if(syntheticAI){
+    process.stdout.write('[SYNTHETIC AI CANDIDATE GUARD PASS] Git HEAD '+actual+'\n'+(summary?'C1_S3_SYNTHETIC_AI_ARTIFACT_MANIFEST='+JSON.stringify(prototypeManifest(actual,{profile}))+'\n':''));
+    return;
+  }
   if(prototype){
     process.stdout.write('[PROTOTYPE CANDIDATE GUARD PASS] Git HEAD '+actual+'\n'+
       (summary?'C1_S3_PROTOTYPE_ARTIFACT_MANIFEST='+JSON.stringify(prototypeManifest(actual))+'\n':''));
@@ -346,4 +365,4 @@ if(require.main===module){
     process.exitCode=1;
   });
 }
-module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,preparePrototype,checkPrototypeToolchain,checkPrototypeRulesConfig,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS};
+module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,preparePrototype,checkPrototypeToolchain,checkPrototypeRulesConfig,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_FLAGS};

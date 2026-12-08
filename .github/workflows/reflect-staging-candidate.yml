@@ -87,3 +87,12 @@ jobs:
           REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" node scripts/staging-release-guard.cjs --prototype-candidate
           npm run build -- --mode staging
           REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" node scripts/staging-release-guard.cjs --prototype-candidate --post-build
+          # Separate CI-only AI client artifact; no real keys, no upload, no
+          # deployment and no changes to the accepted prototype profile.
+          export VITE_ENABLE_REFLECT_RAILWAY_AI=true
+          export VITE_ENABLE_REFLECT_AI_RECOVERY=true
+          export VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW=true
+          export VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY=true
+          REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" node scripts/staging-release-guard.cjs --synthetic-ai-candidate
+          npm run build -- --mode staging
+          REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" node scripts/staging-release-guard.cjs --synthetic-ai-candidate --post-build

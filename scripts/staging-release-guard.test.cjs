@@ -205,3 +205,22 @@ test('prototype Rules config permits only exact isolated Rules, not additional d
    {...config,hosting:{}},{...config,functions:[]},{...config,storage:{}}])
   assert.throws(()=>checkPrototypeRulesConfig(bad),/Prototype Rules config/);
 });
+
+test('synthetic AI profile is CI-only, exact recovery/memory flags, and cannot reuse another release approval',()=>{
+ const {SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_FLAGS}=require('./staging-release-guard.cjs');
+ const env={...prototypeFixture(),...SYNTHETIC_AI_FLAGS};
+ assert.deepEqual(checkConfig(env,hosting,{profile:SYNTHETIC_AI_PROFILE}),[]);
+ for(const profile of [undefined,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE])
+  assert.notEqual(checkConfig(env,hosting,{profile}).length,0);
+ for(const [key,value] of Object.entries(SYNTHETIC_AI_FLAGS)){
+  for(const invalid of [undefined,value==='true'?'false':'true','YES']){
+   const bad={...env};if(invalid===undefined)delete bad[key];else bad[key]=invalid;
+   assert.match(checkConfig(bad,hosting,{profile:SYNTHETIC_AI_PROFILE}).join('\n'),new RegExp(key));
+  }
+ }
+ for(const bad of [{...env,CI:'false'},{...env,VITE_UNKNOWN_FEATURE:'true'},
+  {...env,VITE_APP_CHECK_SITE_KEY:'owner-public-site-key-000000'},
+  {...env,VITE_FIREBASE_CONFIG:JSON.stringify({...JSON.parse(env.VITE_FIREBASE_CONFIG),apiKey:'AIza'+'A'.repeat(35)})}])
+  assert.notEqual(checkConfig(bad,hosting,{profile:SYNTHETIC_AI_PROFILE}).length,0);
+ assert.deepEqual(checkConfig(prototypeFixture(),hosting,{profile:PROTOTYPE_PROFILE}),[]);
+});
