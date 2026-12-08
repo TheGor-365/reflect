@@ -268,7 +268,7 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
  const actual=initializeApp({projectId:"demo-reflect-r139"},"protected-ai-"+randomUUID());
  const db=getFirestore(actual),projectId="reflect-ai-staging",appId="1:599679789981:web:d4d8743dbff0fe40af1d74",origin="https://reflect-ai-staging.web.app";
  const uid="fixture-"+randomUUID(),foreign="fixture-"+randomUUID(),sessionId="qa-pilot-01",grantId=randomUUID();
- const now=Date.parse("2026-11-10T12:00:00Z"),day="2026-11-10",root="_reflectAiPrivate/reflect-8fdc8/";
+ let now=Date.parse("2026-11-10T12:00:00Z");const day="2026-11-10",root="_reflectAiPrivate/reflect-8fdc8/";
  const app={options:{projectId}};
  const auth={app,verifyIdToken:async(token,revoke)=>{assert.equal(revoke,true);return {uid:token==="c".repeat(40)?foreign:uid};},getUser:async(id)=>({uid:id,disabled:false,emailVerified:true,email:"fixture@example.invalid"})};
  const appCheck={app,verifyToken:async(_token,opts)=>{assert.equal(opts.consume,true);return {appId,alreadyConsumed:false,token:{exp:Math.floor(now/1000)+60}};}};
@@ -293,7 +293,7 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
   assert.equal((await global.get()).exists,false);
   const batch=db.batch();
   batch.set(flag,{enabled:true});
-  batch.set(entitlement,{enabled:true,role:"staging_tester",model:"grok-4.3",expiresAt:new Date(now+60000)});
+  batch.set(entitlement,{enabled:true,role:"staging_tester",model:"grok-4.3",expiresAt:new Date(now+300000)});
   batch.set(session,{ownerUid:uid,chatHistory:[{id:turnIds[0],role:"user",content:messages[0]}]});
   batch.set(other,{ownerUid:foreign,chatHistory:[{id:"user-foreign-fixture",role:"user",content:"FOREIGN_FIXTURE"}]});
   await batch.commit();seeded=true;
@@ -301,7 +301,7 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
   const turns=[messages[0],answers[0]].map((content,i)=>({sourceTurnId:i?"assistant-"+ids[0]:turnIds[0],role:i?"assistant":"user",content,untrustedSource:true,truncated:false}));
   const context={sourceId:sessionId,requestId:ids[1],authorizedContext:{sourceId:sessionId,requestId:ids[1],authorizedAt:"pre-egress",store:false,approvalDigest:"a".repeat(64),turns,totalBytes:turns.reduce((n,t)=>n+Buffer.byteLength(t.content),0)}};
   const bodyHash=(message,history=null)=>hash(JSON.stringify({...buildRequest(message,{},history).body,reasoning:{effort:"none"}}));
-  const syntheticScope={uid,expiresAtMs:now+60000,bodySha256:[bodyHash(messages[0]),bodyHash(messages[1],context),bodyHash(messages[2]),bodyHash(messages[3])]};
+  const syntheticScope={uid,expiresAtMs:now+300000,bodySha256:[bodyHash(messages[0]),bodyHash(messages[1],context),bodyHash(messages[2]),bodyHash(messages[3])]};
   const options={locallyEnabled:true,projectId,appId,origin,emulatorDb:db,auth,appCheck,clock:()=>now,deleteField:()=>FieldValue.delete(),syntheticScope,
    provenance:{activeKeyId:"fixture",keys:[{keyId:"fixture",key:Buffer.alloc(32,7)}]},
    fixtureTransport:async(url,request)=>{
@@ -339,7 +339,7 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
   assert.equal(calls,0);
   // Another otherwise verified/entitled synthetic user must not enter this scope.
   const foreignEntitlement=db.doc(root+"entitlements/"+foreign);refs.push(foreignEntitlement);
-  await foreignEntitlement.set({enabled:true,role:"staging_tester",model:"grok-4.3",expiresAt:new Date(now+60000)});
+  await foreignEntitlement.set({enabled:true,role:"staging_tester",model:"grok-4.3",expiresAt:new Date(now+300000)});
   assert.equal((await post("/v1/ai/reply-recovery",envelope(0),"c".repeat(40))).status,403);
   assert.equal(calls,0);
   const reply=await post("/v1/ai/reply-recovery",envelope(0));
@@ -391,6 +391,8 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
   assert.equal((await other.get()).data().chatHistory[0].content,"FOREIGN_FIXTURE");
   // A valid reply without a financial receipt remains visible, but blocks
   // any later paid request, including after reconstructing the dispatcher.
+  // Respect the existing 2/minute quota without changing runtime limits.
+  now+=61000;
   const unknown=await post("/v1/ai/reply-recovery",envelope(2));
   assert.equal(unknown.status,200,JSON.stringify(unknown.body));
   assert.equal(unknown.body.actualUsdTicks,null);
