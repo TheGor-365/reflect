@@ -84,13 +84,14 @@ function createProviderOwnerCheck({db,projectId,accountFenceEnabled=false}){
 }
 // Keep the durable ticket until local execution settles. Ambiguous provider
 // failures retain the ticket for reconciliation; never infer remote completion.
-function createAdmittedExecution({db,projectId,accountFenceEnabled=false,clock=Date.now}){
+function createAdmittedExecution({db,projectId,accountFenceEnabled=false,clock=Date.now,exclusive=false}){
+  if(typeof exclusive!=="boolean"||(exclusive&&!accountFenceEnabled))fail("unsafe-environment");
   if(!accountFenceEnabled)return null;
   const {createProviderAdmission}=require("../privacy/providerAdmission.cjs");
   const admission=createProviderAdmission({db,projectId,locallyEnabled:true,clock});
   return async(uid,work)=>{
     let ticket;
-    try{ticket=await admission.admit(uid);}
+    try{ticket=await admission.admit(uid,{exclusive});}
     catch(error){fail(error?.message==="account-revoked"?"permission-denied":"unavailable");}
     let dispatched=false,completed=false;
     const lifecycle={markDispatched(){dispatched=true;},markCompleted(){completed=true;}};
@@ -126,7 +127,8 @@ function createHostedHandler({
   const adapter = createXaiProviderAdapter({
     readSecret, transport, timeoutMs: 20000, evidenceV2Enabled, requireOwnerActive, syntheticScope, clock
   });
-  const admitted=createAdmittedExecution({db,projectId,accountFenceEnabled,clock});
+  const requireKnownSettlement=syntheticScope!==null;
+  const admitted=createAdmittedExecution({db,projectId,accountFenceEnabled,clock,exclusive:requireKnownSettlement});
   async function execute(request,lifecycle) {
     if (!request?.auth?.uid ||
         request.app?.appId !== appId ||
@@ -175,7 +177,7 @@ function createHostedHandler({
         lifecycle ? ()=>lifecycle.markDispatched() : null);
       // A validated upstream charge is independent of local persistence.
       observedCharge=value.actualUsdTicks ?? null;
-      lifecycle?.markCompleted();
+      if(!requireKnownSettlement)lifecycle?.markCompleted();
       if (recovery) {
         // Atomic server-owned answer + receipt BEFORE HTTP 200.
         await recovery.persistReply(attempt, value);
@@ -218,10 +220,15 @@ function createHostedHandler({
             uid: input.uid, requestId: input.requestId,
             status: "failed", nowMs: clock(), actualUsdTicks: observedCharge
           });
+          budgetClosed=true;
         } catch { /* full reserve is retained; no retry budget is freed */ }
       }
       if (error instanceof PolicyError) throw error;
       fail("unavailable");
+    } finally {
+      // Scoped pilot: a completed response without a known, recorded charge
+      // is not a settled admission. Keep the durable ticket on uncertainty.
+      if(requireKnownSettlement&&budgetClosed&&observedCharge!==null)lifecycle?.markCompleted();
     }
   }
   return async function handle(request){

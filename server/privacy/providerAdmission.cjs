@@ -23,12 +23,13 @@ function createProviderAdmission({db,projectId,locallyEnabled=false,clock=Date.n
    new Set(d.active.map(x=>x.id)).size!==d.active.length)throw Error("invalid-admission-state");
   return d.active;
  }
- async function admit(uid){
+ async function admit(uid,{exclusive=false}={}){
+  if(typeof exclusive!=="boolean")throw Error("invalid-admission-scope");
   const target=ref(uid),id=randomUUID();
   await db.runTransaction(async tx=>{
    await fence.requireActive(tx,uid);
    const active=read(await tx.get(target));
-   if(active.length>=LIMIT)throw Error("admission-capacity");
+   if(active.length>=(exclusive?1:LIMIT))throw Error("admission-capacity");
    tx.set(target,{schemaVersion:1,active:[...active,{id,admittedAtMs:time()}]});
   });
   return Object.freeze({uid,id});

@@ -72,7 +72,8 @@ function validateMemoryReplyPayload(data) {
 /** Shared core is dependency-injected for isolated, non-billable fixtures. */
 function createMemoryReplyExecutor({
   budget, recovery, memory, adapter, readSettings, clock = Date.now,
-  appId = APP_ID, evidenceV2Enabled = false, requireOwnerActive = null, admitted = null
+  appId = APP_ID, evidenceV2Enabled = false, requireOwnerActive = null, admitted = null,
+  requireKnownSettlement = false
 }) {
   if (!budget || typeof budget.reserve !== "function" ||
       typeof budget.finish !== "function" ||
@@ -86,7 +87,8 @@ function createMemoryReplyExecutor({
       typeof clock !== "function" || appId !== APP_ID ||
       typeof evidenceV2Enabled !== "boolean" ||
       (requireOwnerActive !== null && typeof requireOwnerActive !== "function") ||
-      (admitted !== null && typeof admitted !== "function")) {
+      (admitted !== null && typeof admitted !== "function") ||
+      typeof requireKnownSettlement !== "boolean" || (requireKnownSettlement && !admitted)) {
     fail("unsafe-environment");
   }
 
@@ -165,7 +167,7 @@ function createMemoryReplyExecutor({
       reauthorizeContext);
       // A validated provider receipt is independent of local persistence or delivery.
       observedCharge=reply.actualUsdTicks ?? null;
-      lifecycle?.markCompleted();
+      if(!requireKnownSettlement)lifecycle?.markCompleted();
       // Reply and attempt receipt commit together BEFORE a public HTTP 200.
       await recovery.persistReply(attempt, reply,
         typeof memory.authorizeCommit==="function"?(tx,stored)=>memory.authorizeCommit(tx,target,stored):null);
@@ -206,10 +208,13 @@ function createMemoryReplyExecutor({
             uid, requestId: input.requestId, status: "failed", nowMs: clock(),
             actualUsdTicks: observedCharge
           });
+          budgetClosed=true;
         } catch { /* Full reservation is retained. */ }
       }
       if (error instanceof PolicyError) throw error;
       fail("unavailable");
+    } finally {
+      if(requireKnownSettlement&&budgetClosed&&observedCharge!==null)lifecycle?.markCompleted();
     }
   }
   return async function handleMemoryReply(request){
@@ -246,7 +251,8 @@ function createMemoryReplyHandler({
     }),
     readSettings: uid => readOwnerSettings(db, uid, {projectId,accountFenceEnabled}),
     clock, appId, evidenceV2Enabled, requireOwnerActive,
-    admitted:createAdmittedExecution({db,projectId,accountFenceEnabled,clock})
+    requireKnownSettlement:syntheticScope!==null,
+    admitted:createAdmittedExecution({db,projectId,accountFenceEnabled,clock,exclusive:syntheticScope!==null})
   });
 }
 

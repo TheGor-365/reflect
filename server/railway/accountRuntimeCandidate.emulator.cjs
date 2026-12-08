@@ -272,9 +272,9 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
  const app={options:{projectId}};
  const auth={app,verifyIdToken:async(token,revoke)=>{assert.equal(revoke,true);return {uid:token==="c".repeat(40)?foreign:uid};},getUser:async(id)=>({uid:id,disabled:false,emailVerified:true,email:"fixture@example.invalid"})};
  const appCheck={app,verifyToken:async(_token,opts)=>{assert.equal(opts.consume,true);return {appId,alreadyConsumed:false,token:{exp:Math.floor(now/1000)+60}};}};
- const ids=[randomUUID(),randomUUID(),randomUUID()],turnIds=ids.map(x=>"user-"+x);
- const messages=["Пилот: осталось 4 часа, бюджет 3000 рублей. Один клиент записался.","Ошибка исправлена, второй клиент записался. Что проверять дальше?","Можно ли снова использовать историю?"];
- const answers=["Одна запись из двух. Сначала проверить мобильную форму.","Две записи выполнены; готовность платить пока не доказана."];
+ const ids=Array.from({length:4},()=>randomUUID()),turnIds=ids.map(x=>"user-"+x);
+ const messages=["Пилот: осталось 4 часа, бюджет 3000 рублей. Один клиент записался.","Ошибка исправлена, второй клиент записался. Что проверять дальше?","Можно ли снова использовать историю?","Уточни, какие факты подтверждены, а какие нет."];
+ const answers=["Одна запись из двух. Сначала проверить мобильную форму.","Две записи выполнены; готовность платить пока не доказана.","История недоступна без разрешения."];
  const {buildRequest}=require("../ai/interactionContract.cjs");
  const hash=s=>createHash("sha256").update(s).digest("hex");
  const flag=db.doc(root+"runtimeFlags/ai"),global=db.doc(root+"globalDays/"+day);
@@ -301,18 +301,18 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
   const turns=[messages[0],answers[0]].map((content,i)=>({sourceTurnId:i?"assistant-"+ids[0]:turnIds[0],role:i?"assistant":"user",content,untrustedSource:true,truncated:false}));
   const context={sourceId:sessionId,requestId:ids[1],authorizedContext:{sourceId:sessionId,requestId:ids[1],authorizedAt:"pre-egress",store:false,approvalDigest:"a".repeat(64),turns,totalBytes:turns.reduce((n,t)=>n+Buffer.byteLength(t.content),0)}};
   const bodyHash=(message,history=null)=>hash(JSON.stringify({...buildRequest(message,{},history).body,reasoning:{effort:"none"}}));
-  const syntheticScope={uid,expiresAtMs:now+60000,bodySha256:[bodyHash(messages[0]),bodyHash(messages[1],context)]};
+  const syntheticScope={uid,expiresAtMs:now+60000,bodySha256:[bodyHash(messages[0]),bodyHash(messages[1],context),bodyHash(messages[2]),bodyHash(messages[3])]};
   const options={locallyEnabled:true,projectId,appId,origin,emulatorDb:db,auth,appCheck,clock:()=>now,deleteField:()=>FieldValue.delete(),syntheticScope,
    provenance:{activeKeyId:"fixture",keys:[{keyId:"fixture",key:Buffer.alloc(32,7)}]},
    fixtureTransport:async(url,request)=>{
     const index=calls++;
-    assert.ok(index<2,"Unexpected provider invocation");
+    assert.ok(index<3,"Unexpected provider invocation");
     assert.equal(url,"https://api.x.ai/v1/responses");
     const body=JSON.parse(request.body);
     assert.equal(body.store,false);
     assert.equal(body.input.at(-1).content,messages[index]);
     assert.doesNotMatch(JSON.stringify(body),/FOREIGN_FIXTURE/);
-    assert.equal(body.input.length,index===0?2:3);
+    assert.equal(body.input.length,index===1?3:2);
     if(index===1){
      const context=JSON.parse(body.input[1].content);
      assert.equal(context.kind,"reflect.untrusted-consented-excerpts.v1");
@@ -321,17 +321,17 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
     const interaction={version:"reflect.interaction.v1",answer:answers[index],intent:"understand",stage:"synthesize",
      clarifyingQuestion:"",insights:[],recommendationCandidates:[],goalCandidates:[],sourceRefs:["current-message"],unknowns:[],safetyFlags:["none"]};
     return new Response(JSON.stringify({model:"grok-4.3",status:"completed",output:[{type:"message",role:"assistant",content:[{type:"output_text",text:JSON.stringify(interaction)}]}],
-     usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:195000}}),{status:200,headers:{"content-type":"application/json"}});
+     usage:{input_tokens:120,output_tokens:28,...(index<2?{cost_in_usd_ticks:195000}:{})}}),{status:200,headers:{"content-type":"application/json"}});
    }};
   assert.throws(()=>createAccountRuntimeOfflineCandidate({...options,emulatorDb:{projectId}}),/unsafe-offline-runtime-candidate/);
   const dispatch=createAccountRuntimeOfflineCandidate(options);
-  async function post(url,body,bearer="a".repeat(40)){
+  async function post(url,body,bearer="a".repeat(40),listener=dispatch){
    const token="fixture-"+randomUUID();
    refs.push(db.doc(root+"appCheckReplayTokens/"+hash(token)));
    const payload=Buffer.from(JSON.stringify(body)),req=Readable.from([payload]);
    Object.assign(req,{url,method:"POST",headers:{origin,"content-type":"application/json","content-length":String(payload.length),authorization:"Bearer "+bearer,"x-firebase-appcheck":token}});
    const res={writeHead(status){this.status=status;},end(raw){this.body=JSON.parse(raw);}};
-   await dispatch(req,res);return res;
+   await listener(req,res);return res;
   }
   const consent={granted:true,scope:"one-message",version:MESSAGE_CONSENT};
   const envelope=i=>({requestId:ids[i],sessionId,sourceTurnId:turnIds[i],message:messages[i],consent});
@@ -389,6 +389,27 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
   assert.deepEqual((await admission.get()).data().active,[]);
   assert.deepEqual((await session.get()).data().chatHistory.map(x=>x.content),[messages[0],answers[0],messages[1],answers[1],messages[2]]);
   assert.equal((await other.get()).data().chatHistory[0].content,"FOREIGN_FIXTURE");
+  // A valid reply without a financial receipt remains visible, but blocks
+  // any later paid request, including after reconstructing the dispatcher.
+  const unknown=await post("/v1/ai/reply-recovery",envelope(2));
+  assert.equal(unknown.status,200,JSON.stringify(unknown.body));
+  assert.equal(unknown.body.actualUsdTicks,null);
+  assert.equal(unknown.body.text,answers[2]);
+  assert.equal((await ledger[2].get()).data().status,"completed");
+  assert.equal((await ledger[2].get()).data().actualUsdTicks,null);
+  assert.equal((await admission.get()).data().active.length,1);
+  await append(3);
+  const restarted=createAccountRuntimeOfflineCandidate(options);
+  const next=await post("/v1/ai/reply-recovery",envelope(3),"a".repeat(40),restarted);
+  assert.equal(next.status,503,JSON.stringify(next.body));
+  const nextMemory=await post("/v1/ai/session-memory-reply",{...envelope(3),grantId,approvedDigest:preview.body.approvalDigest,externalHistoryApproved:true},"a".repeat(40),restarted);
+  assert.equal(nextMemory.status,503);
+  assert.equal(calls,3);
+  assert.equal((await receipts[3].get()).exists,false);
+  assert.equal((await ledger[3].get()).exists,false);
+  assert.equal((await owner.get()).data().count,3);
+  assert.equal((await global.get()).data().moneyTicks,3*LIMITS_TICKS.maxPerRequestTicks);
+  console.log("C1_S4_SCOPED_UNKNOWN_CHARGE_STOPS_DISPATCH_PASS");
   console.log("C1_S3_SYNTHETIC_EGRESS_SCOPE_PASS");
   console.log("C1_S3_PROTECTED_AI_CONTEXT_COMPOSITION_PASS");
  }finally{
