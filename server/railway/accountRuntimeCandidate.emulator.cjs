@@ -259,3 +259,124 @@ test("C1 S4 standard recovery preserves known cost after secure session deletion
   finally{await db.terminate();await deleteApp(actual);}
  }
 });
+
+
+test("C1 S3 protected dispatcher persists replies and approved context; revoke denies egress",{timeout:60000},async()=>{
+ const {createAccountRuntimeOfflineCandidate}=require("./accountRuntimeCandidate.cjs");
+ const {CONSENT_VERSION:MESSAGE_CONSENT}=require("../ai/policy.cjs");
+ const {ROOT:ADMISSION_ROOT}=require("../privacy/providerAdmission.cjs");
+ const actual=initializeApp({projectId:"demo-reflect-r139"},"protected-ai-"+randomUUID());
+ const db=getFirestore(actual),projectId="reflect-ai-staging",appId="1:599679789981:web:d4d8743dbff0fe40af1d74",origin="https://reflect-ai-staging.web.app";
+ const uid="fixture-"+randomUUID(),foreign="fixture-"+randomUUID(),sessionId="qa-pilot-01",grantId=randomUUID();
+ const now=Date.parse("2026-11-10T12:00:00Z"),day="2026-11-10",root="_reflectAiPrivate/reflect-8fdc8/";
+ const app={options:{projectId}};
+ const auth={app,verifyIdToken:async(_token,revoke)=>{assert.equal(revoke,true);return {uid};},getUser:async()=>({uid,disabled:false,emailVerified:true,email:"fixture@example.invalid"})};
+ const appCheck={app,verifyToken:async(_token,opts)=>{assert.equal(opts.consume,true);return {appId,alreadyConsumed:false,token:{exp:Math.floor(now/1000)+60}};}};
+ const ids=[randomUUID(),randomUUID(),randomUUID()],turnIds=ids.map(x=>"user-"+x);
+ const messages=["Пилот: осталось 4 часа, бюджет 3000 рублей. Один клиент записался.","Ошибка исправлена, второй клиент записался. Что проверять дальше?","Можно ли снова использовать историю?"];
+ const answers=["Одна запись из двух. Сначала проверить мобильную форму.","Две записи выполнены; готовность платить пока не доказана."];
+ const hash=s=>createHash("sha256").update(s).digest("hex");
+ const flag=db.doc(root+"runtimeFlags/ai"),global=db.doc(root+"globalDays/"+day);
+ const owner=db.doc(root+"ownerDays/"+hash("owner\0"+uid+"\0"+day));
+ const session=db.doc("artifacts/reflect-8fdc8/users/"+uid+"/sessions/"+sessionId);
+ const other=db.doc("artifacts/reflect-8fdc8/users/"+foreign+"/sessions/"+sessionId);
+ const entitlement=db.doc(root+"entitlements/"+uid),grant=db.doc(root+"contextGrants/"+uid+"/grants/"+grantId);
+ const ledger=ids.map(id=>db.doc(root+"requestLedger/"+hash("request\0"+uid+"\0"+id)));
+ const receipts=turnIds.map(id=>db.doc(root+"attemptOwners/"+uid+"/sessions/"+sessionId+"/turns/"+id));
+ const admission=db.doc(ADMISSION_ROOT+"/"+uid);
+ const refs=[session,other,entitlement,grant,owner,admission,...ledger,...receipts,
+  ...["contextConsentQuotas","contextPreviewQuotas"].map(k=>db.doc(root+k+"/"+uid))];
+ let calls=0,seeded=false;
+ try{
+  assert.equal((await flag.get()).exists,false);
+  assert.equal((await global.get()).exists,false);
+  const batch=db.batch();
+  batch.set(flag,{enabled:true});
+  batch.set(entitlement,{enabled:true,role:"staging_tester",model:"grok-4.3",expiresAt:new Date(now+60000)});
+  batch.set(session,{ownerUid:uid,chatHistory:[{id:turnIds[0],role:"user",content:messages[0]}]});
+  batch.set(other,{ownerUid:foreign,chatHistory:[{id:"user-foreign-fixture",role:"user",content:"FOREIGN_FIXTURE"}]});
+  await batch.commit();seeded=true;
+  const options={locallyEnabled:true,projectId,appId,origin,emulatorDb:db,auth,appCheck,clock:()=>now,deleteField:()=>FieldValue.delete(),
+   provenance:{activeKeyId:"fixture",keys:[{keyId:"fixture",key:Buffer.alloc(32,7)}]},
+   fixtureTransport:async(url,request)=>{
+    const index=calls++;
+    assert.ok(index<2,"Unexpected provider invocation");
+    assert.equal(url,"https://api.x.ai/v1/responses");
+    const body=JSON.parse(request.body);
+    assert.equal(body.store,false);
+    assert.equal(body.input.at(-1).content,messages[index]);
+    assert.doesNotMatch(JSON.stringify(body),/FOREIGN_FIXTURE/);
+    assert.equal(body.input.length,index===0?2:3);
+    if(index===1){
+     const context=JSON.parse(body.input[1].content);
+     assert.equal(context.kind,"reflect.untrusted-consented-excerpts.v1");
+     assert.deepEqual(context.excerpts.map(x=>x.quote),[messages[0],answers[0]]);
+    }
+    const interaction={version:"reflect.interaction.v1",answer:answers[index],intent:"understand",stage:"synthesize",
+     clarifyingQuestion:"",insights:[],recommendationCandidates:[],goalCandidates:[],sourceRefs:["current-message"],unknowns:[],safetyFlags:["none"]};
+    return new Response(JSON.stringify({model:"grok-4.3",status:"completed",output:[{type:"message",role:"assistant",content:[{type:"output_text",text:JSON.stringify(interaction)}]}],
+     usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:195000}}),{status:200,headers:{"content-type":"application/json"}});
+   }};
+  assert.throws(()=>createAccountRuntimeOfflineCandidate({...options,emulatorDb:{projectId}}),/unsafe-offline-runtime-candidate/);
+  const dispatch=createAccountRuntimeOfflineCandidate(options);
+  async function post(url,body){
+   const token="fixture-"+randomUUID();
+   refs.push(db.doc(root+"appCheckReplayTokens/"+hash(token)));
+   const payload=Buffer.from(JSON.stringify(body)),req=Readable.from([payload]);
+   Object.assign(req,{url,method:"POST",headers:{origin,"content-type":"application/json","content-length":String(payload.length),authorization:"Bearer "+"a".repeat(40),"x-firebase-appcheck":token}});
+   const res={writeHead(status){this.status=status;},end(raw){this.body=JSON.parse(raw);}};
+   await dispatch(req,res);return res;
+  }
+  const consent={granted:true,scope:"one-message",version:MESSAGE_CONSENT};
+  const envelope=i=>({requestId:ids[i],sessionId,sourceTurnId:turnIds[i],message:messages[i],consent});
+  assert.equal((await post("/v1/ai/reply",{requestId:ids[0],message:messages[0],consent})).status,403);
+  assert.equal(calls,0);
+  const reply=await post("/v1/ai/reply-recovery",envelope(0));
+  assert.equal(reply.status,200,JSON.stringify(reply.body));
+  assert.equal(reply.body.text,answers[0]);
+  assert.equal(reply.body.persistedByServer,true);
+  assert.equal((await post("/v1/privacy/context-consent",{action:"grant",grantId,sourceId:sessionId,scope:SCOPE,consentVersion:CONSENT_VERSION})).status,200);
+  const preview=await post("/v1/ai/session-memory-preview",{grantId,sourceId:sessionId,requestId:ids[1],message:messages[1],scope:SCOPE});
+  assert.equal(preview.status,200,JSON.stringify(preview.body));
+  assert.equal(preview.body.providerDispatchAllowed,false);
+  assert.deepEqual(preview.body.turns.map(x=>x.content),[messages[0],answers[0]]);
+  assert.equal(calls,1);
+  async function append(i){
+   const history=(await session.get()).data().chatHistory;
+   await session.update({chatHistory:[...history,{id:turnIds[i],role:"user",content:messages[i]}]});
+  }
+  await append(1);
+  const memoryBody={...envelope(1),grantId,approvedDigest:preview.body.approvalDigest,externalHistoryApproved:true};
+  const memoryReply=await post("/v1/ai/session-memory-reply",memoryBody);
+  assert.equal(memoryReply.status,200,JSON.stringify(memoryReply.body));
+  assert.equal(memoryReply.body.text,answers[1]);
+  assert.equal(memoryReply.body.historyUsed,true);
+  assert.equal(memoryReply.body.excerptCount,2);
+  assert.equal(calls,2);
+  const status=await post("/v1/ai/attempt-status",{sessionId,sourceTurnId:turnIds[1]});
+  assert.equal(status.status,200);
+  assert.equal(status.body.status,"persisted_reply");
+  assert.equal(status.body.canRetry,false);
+  assert.equal((await post("/v1/privacy/context-consent",{action:"revoke",grantId})).status,200);
+  await append(2);
+  assert.equal((await post("/v1/ai/session-memory-reply",{...envelope(2),grantId,approvedDigest:preview.body.approvalDigest,externalHistoryApproved:true})).status,403);
+  assert.equal(calls,2);
+  assert.equal((await receipts[2].get()).exists,false);
+  assert.equal((await ledger[2].get()).exists,false);
+  for(let i=0;i<2;i++){
+   assert.equal((await receipts[i].get()).data().status,"persisted_reply");
+   assert.ok((await receipts[i].get()).data().provenance);
+   const row=(await ledger[i].get()).data();
+   assert.equal(row.status,"completed");assert.equal(row.actualUsdTicks,195000);
+  }
+  assert.equal((await owner.get()).data().count,2);
+  assert.equal((await global.get()).data().count,2);
+  assert.deepEqual((await admission.get()).data().active,[]);
+  assert.deepEqual((await session.get()).data().chatHistory.map(x=>x.content),[messages[0],answers[0],messages[1],answers[1],messages[2]]);
+  assert.equal((await other.get()).data().chatHistory[0].content,"FOREIGN_FIXTURE");
+  console.log("C1_S3_PROTECTED_AI_CONTEXT_COMPOSITION_PASS");
+ }finally{
+  try{if(seeded){const batch=db.batch();for(const ref of new Map([...refs,flag,global].map(r=>[r.path,r])).values())batch.delete(ref);await batch.commit();}}
+  finally{await db.terminate();await deleteApp(actual);}
+ }
+});

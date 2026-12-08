@@ -1,9 +1,10 @@
 "use strict";
 // A2 isolated candidate, composed by the explicit in-process runtime profile.
-// No CLI/environment-only activation and no paid handler construction.
+// Hosted entry remains provider-free; explicit emulator composition is separate.
 // The caller supplies trusted SDK clients, not arbitrary route handlers.
 const {createAccountRuntimeTrust}=require("./accountRuntimeTrust.cjs");
-const {createRequestListener,createRuntimeDispatcher}=require("./index.cjs");
+const {createRequestListener,createRuntimeDispatcher,createRailwayReplyHandlers}=require("./index.cjs");
+const {createMemoryReplyHandler}=require("../ai/memoryReply.cjs");
 const {createProviderOwnerCheck}=require("../ai/hostedHandler.cjs");
 const {createAiTurnRecovery,validateStatusBody}=require("../ai/aiTurnRecovery.cjs");
 const {createContextConsentStore}=require("../privacy/contextConsent.cjs");
@@ -15,11 +16,11 @@ const {createSessionMemoryAdapter}=require("../ai/sessionMemory.cjs");
 const {createSessionMemoryPreviewHttpListener}=require("../ai/sessionMemoryPreviewHttp.cjs");
 const {createGoalAcceptanceComposition}=require("../ai/goalAcceptanceComposition.cjs");
 const {createSessionDeletionComposition}=require("../privacy/provenanceRetentionDeletionHttp.cjs");
-function createAccountRuntimeCandidate({locallyEnabled=false,projectId,appId,origin,db,auth,appCheck,deleteField,provenance,clock=Date.now}={}){
+function composeAccountRuntime({locallyEnabled=false,projectId,appId,origin,db,auth,appCheck,deleteField,provenance,clock=Date.now}={},fixture=null){
  if(typeof locallyEnabled!=="boolean")throw Error("unsafe-runtime-candidate");
  if(!locallyEnabled)return null;
- // A3 is not closed. This candidate deliberately cannot contact a provider,
- // even when a private runtime flag is enabled. No injected network callback.
+ // A3 remains open. Only the explicit emulator entry supplies a fixture;
+ // the hosted candidate never receives provider options.
  const trust=createAccountRuntimeTrust({locallyEnabled:true,projectId,appId,origin,db,auth,appCheck,clock});
  const shared={db,projectId,clock,accountFenceEnabled:true};
  const {verifyAuth,verifyAppCheck,authorizeAccount}=trust;
@@ -30,18 +31,39 @@ function createAccountRuntimeCandidate({locallyEnabled=false,projectId,appId,ori
  const memory=createSessionMemoryAdapter({...shared,consentStore});
  const bounded=createSessionContextPreview({...shared,consentStore});
  const recovery=createAiTurnRecovery({...shared,provenance});
- // No paid handler factory or secret/network callback is constructed. Keep
- // exact routes registered so callers receive the existing provider-disabled
- // response, not a silent fallback or ambiguous missing endpoint.
- const handleReply=denyProvider;
- const handleRecoveryReply=denyProvider;
- const handleContextReply=denyProvider;
+ // Reuse the protected factories only in the offline fixture branch.
+ const providerOptions=fixture?{...shared,appId,provenance,
+  readSecret:()=> "xai-"+"X".repeat(40),transport:fixture.transport}:null;
+ const handlers=providerOptions?createRailwayReplyHandlers({...providerOptions,
+  interactionEnabled:true,attemptRecoveryEnabled:true}):
+  {handleReply:denyProvider,handleRecoveryReply:denyProvider};
+ const handleContextReply=providerOptions?createMemoryReplyHandler({...providerOptions,consentStore}):denyProvider;
  const consentRoute=createConsentHttpListener({...aiTrust,execute:(command,principal)=>consentStore.execute(command,principal),list:principal=>consentStore.list(principal)});
  const previewRoute=createPreviewHttpListener({...aiTrust,rateLimit:uid=>quota.consume(uid),preview:args=>bounded.preview(args)});
  const memoryPreviewRoute=createSessionMemoryPreviewHttpListener({...aiTrust,rateLimit:uid=>quota.consume(uid),preview:args=>memory.preview(args)});
  const goalRoute=createGoalAcceptanceComposition({...shared,...aiTrust,locallyEnabled:true,provenance});
  const deletionRoute=createSessionDeletionComposition({...shared,locallyEnabled:true,isolateDerivedMemory:true,deleteField,verifyAuth,verifyAppCheck,authorizeAccount:trust.authorizePrivacyAccount});
- const aiRoute=createRequestListener({...aiTrust,requireDeliveryActive:createProviderOwnerCheck(shared),ready:()=>true,allowProvider:()=>false,checkRuntime:async()=>false,checkProvider:async()=>"provider-disabled",handleReply,handleRecoveryReply,handleContextReply,contextReplyEnabled:true,attemptRecoveryEnabled:true,handleAttemptStatus:(data,uid)=>recovery.status({...validateStatusBody(data),uid})});
+ const aiRoute=createRequestListener({...aiTrust,requireDeliveryActive:createProviderOwnerCheck(shared),ready:()=>true,allowProvider:()=>fixture!==null,checkRuntime:async()=>fixture!==null&&(await db.doc("_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai").get()).data()?.enabled===true,checkProvider:async()=>"provider-disabled",...handlers,handleContextReply,contextReplyEnabled:true,attemptRecoveryEnabled:true,handleAttemptStatus:(data,uid)=>recovery.status({...validateStatusBody(data),uid})});
  return createRuntimeDispatcher({aiRoute,consentRoute,previewRoute,memoryPreviewRoute,goalRoute,deletionRoute});
 }
-module.exports={createAccountRuntimeCandidate};
+function createAccountRuntimeCandidate(options){
+ return composeAccountRuntime(options);
+}
+// Explicit in-process emulator harness only. Not reachable from CLI or
+// createRuntime(prototypeOptions). Never reads a real provider credential.
+function createAccountRuntimeOfflineCandidate({emulatorDb,fixtureTransport,...options}={}){
+ if(process.env.GCLOUD_PROJECT!=="demo-reflect-r139"||
+    process.env.FIRESTORE_EMULATOR_HOST!=="127.0.0.1:19381"||
+    process.env.REFLECT_R139_EMULATOR!=="1"||
+    process.env.GOOGLE_APPLICATION_CREDENTIALS!==undefined||
+    process.env.REFLECT_XAI_KEY!==undefined||
+    emulatorDb?.projectId!=="demo-reflect-r139"||
+    typeof fixtureTransport!=="function"||
+    Object.hasOwn(options,"db")||options.locallyEnabled!==true)
+  throw Error("unsafe-offline-runtime-candidate");
+ const db={projectId:options.projectId,doc:p=>emulatorDb.doc(p),
+  collection:p=>emulatorDb.collection(p),batch:()=>emulatorDb.batch(),
+  runTransaction:(...args)=>emulatorDb.runTransaction(...args)};
+ return composeAccountRuntime({...options,db},{transport:fixtureTransport});
+}
+module.exports={createAccountRuntimeCandidate,createAccountRuntimeOfflineCandidate};
