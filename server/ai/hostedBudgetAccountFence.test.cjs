@@ -1,24 +1,30 @@
 "use strict";
 const test=require("node:test");
 const assert=require("node:assert/strict");
-const {createHostedBudget}=require("./hostedBudget.cjs");
+const {createHostedBudget,ordinaryMoneyLimits,ORDINARY_ACCOUNTING_VERSION}=require("./hostedBudget.cjs");
+const {estimateReservationTicks}=require("./xaiCost.cjs");
 const projectId="reflect-ai-staging",uid="alice",nowMs=1795900000000;
 const marker="_reflectAiPrivate/reflect-8fdc8/accountRevocations/"+uid;
 const flag="_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai";
 const input={uid,requestId:"request-fixture-0001",message:"synthetic",nowMs};
 function fixture(enabled=true){
  const docs=new Map([[flag,{enabled:true}]]),reads=[];
+ let tail=Promise.resolve(),failCommit=false;
  const db={projectId,doc:path=>({path}),collection(path){
    return {doc(id){return {path:path+"/"+id,collection(name){return db.collection(path+"/"+id+"/"+name);}};}};
- },async runTransaction(fn){
+ },runTransaction(fn){
+   const execute=async()=>{
    const writes=[];
    const result=await fn({async get(ref){reads.push(ref.path);return {exists:docs.has(ref.path),data:()=>docs.get(ref.path)};},
     set(ref,data,opts){writes.push(()=>docs.set(ref.path,opts?.merge?{...docs.get(ref.path),...data}:data));},
     create(ref,data){writes.push(()=>{assert.equal(docs.has(ref.path),false);docs.set(ref.path,data);});},
     update(ref,data){writes.push(()=>{assert.equal(docs.has(ref.path),true);docs.set(ref.path,{...docs.get(ref.path),...data});});}});
+   if(failCommit){failCommit=false;throw Error("synthetic-commit-failure");}
    writes.forEach(write=>write());return result;
+   };
+   const next=tail.then(execute,execute);tail=next.catch(()=>{});return next;
  }};
- return {docs,reads,api:createHostedBudget(db,projectId,{accountFenceEnabled:enabled})};
+ return {docs,reads,failNextCommit(){failCommit=true;},api:createHostedBudget(db,projectId,{accountFenceEnabled:enabled})};
 }
 test("revoked account cannot reserve new budget",async()=>{
  const f=fixture();f.docs.set(marker,{});const before=structuredClone(f.docs);
@@ -47,14 +53,15 @@ test("default off retains compatibility and foreign owner marker does not block 
  await active.api.reserve(input);assert.equal(active.reads[0],marker);
 });
 
-test("ordinary assembled footprint reserves full estimated tokens and retains provisional money reserve",async()=>{
+test("ordinary assembled footprint reserves full estimated tokens and estimated cost",async()=>{
  const f=fixture(), footprint={estimator:"wire-utf8-div2-v1",serializedBytes:3201,
   estimatedInputTokens:1601,maxOutputTokens:1024,estimatedTotalTokens:2625};
  await f.api.reserve({...input,structured:true,trustedContextBytes:10,assembledRequestFootprint:footprint});
  const key=[...f.docs.keys()].find(k=>k.includes("/requestLedger/"));
  assert.deepEqual(f.docs.get(key).assembledRequestFootprint,footprint);
  assert.equal(f.docs.get(key).reservedTokens,2625);
- assert.equal(f.docs.get(key).reservedUsdTicks,100000000);
+ assert.equal(f.docs.get(key).reservedUsdTicks,45612500);
+ assert.equal(f.docs.get(key).accountingVersion,ORDINARY_ACCOUNTING_VERSION);
  const other=fixture();
  const bad=[{...footprint,body:"private"},{...footprint,estimatedInputTokens:1},{...footprint,maxOutputTokens:512}];
  for(const value of bad)await assert.rejects(other.api.reserve({...input,structured:true,trustedContextBytes:10,
@@ -81,4 +88,112 @@ test("A3 ordinary budget accepts larger authorized excerpts while legacy stays b
  const legacy=fixture();
  await assert.rejects(legacy.api.reserve({...input,structured:true,trustedContextBytes:5000}),{code:"invalid-argument"});
  assert.equal(legacy.reads.length,0);
+});
+
+const ordinaryFootprint=Object.freeze({estimator:"wire-utf8-div2-v1",serializedBytes:3201,
+ estimatedInputTokens:1601,maxOutputTokens:1024,estimatedTotalTokens:2625});
+const ordinaryInput={...input,structured:true,trustedContextBytes:10,assembledRequestFootprint:ordinaryFootprint};
+const records=f=>({
+ ledger:[...f.docs.keys()].find(k=>k.includes("/requestLedger/")),
+ owner:[...f.docs.keys()].find(k=>k.includes("/ownerDays/")),
+ global:[...f.docs.keys()].find(k=>k.includes("/globalDays/"))
+});
+const receipt=(patch={})=>({uid,requestId:input.requestId,status:"completed",nowMs,
+ actualUsdTicks:195000,actualUsage:{inputTokens:200,outputTokens:100},...patch});
+test("A4 ordinary known lower/equal/higher actual cost and usage reconcile atomically",async()=>{
+ for(const [cost,tokens,state] of [[195000,300,"actual-settled"],[45612500,2625,"actual-settled"],
+  [600000000,30000,"actual-exceeds-reserve"]]){
+  const f=fixture();await f.api.reserve(ordinaryInput);const k=records(f);
+  const x=receipt({actualUsdTicks:cost,actualUsage:{inputTokens:tokens-100,outputTokens:100}});
+  await f.api.finish(x);
+  for(const key of [k.owner,k.global]){
+   assert.equal(f.docs.get(key).moneyTicks,cost);
+   assert.equal(f.docs.get(key).reservedTokens,tokens);
+  }
+  const entry=f.docs.get(k.ledger);
+  assert.equal(entry.reservedUsdTicks,45612500);assert.equal(entry.reservedTokens,2625);
+  assert.equal(entry.actualUsdTicks,cost);assert.equal(entry.settlementState,state);
+  assert.equal(entry.overReserved,cost>45612500);assert.equal(entry.overReservedTokens,tokens>2625);
+  assert.deepEqual(f.docs.get(flag),{enabled:true});
+  assert.equal(f.docs.get(k.owner).count,1);
+  const settled=structuredClone(f.docs);
+  await f.api.finish(x);assert.deepEqual(f.docs,settled);
+  await assert.rejects(f.api.finish({...x,actualUsdTicks:cost+1}),{code:"already-exists"});
+  await assert.rejects(f.api.finish({...x,actualUsage:{...x.actualUsage,outputTokens:101}}),{code:"already-exists"});
+  await assert.rejects(f.api.finish({...x,status:"failed"}),{code:"already-exists"});
+  assert.deepEqual(f.docs,settled);
+  if(state==="actual-exceeds-reserve")await assert.rejects(f.api.reserve({...ordinaryInput,
+   requestId:"request-fixture-0002",nowMs:nowMs+61000}),{code:"resource-exhausted"});
+ }
+});
+test("A4 unknown cost holds both aggregates, known cost without usage keeps token hold",async()=>{
+ for(const cost of [null,0]){
+  const f=fixture();await f.api.reserve(ordinaryInput);const k=records(f);
+  await f.api.finish(receipt({status:"failed",actualUsdTicks:cost,actualUsage:cost===null?{inputTokens:200,outputTokens:100}:null}));
+  for(const key of [k.owner,k.global]){
+   assert.equal(f.docs.get(key).moneyTicks,cost===null?45612500:0);
+   assert.equal(f.docs.get(key).reservedTokens,2625);
+  }
+  assert.equal(f.docs.get(k.ledger).settlementState,cost===null?"unknown-hold":"actual-settled");
+  assert.equal(f.docs.get(k.owner).count,1);
+ }
+});
+test("A4 settlement uses reservation day, survives revocation, preserves another day's counters",async()=>{
+ const f=fixture();await f.api.reserve(ordinaryInput);const k=records(f);
+ const nextDay=nowMs+86400000;
+ await f.api.reserve({...ordinaryInput,requestId:"request-fixture-0002",nowMs:nextDay});
+ const oldDay=f.docs.get(k.ledger).day;
+ const other=[...f.docs.entries()].filter(([key,value])=>key!==flag&&value.day!==oldDay);
+ f.docs.set(marker,{});
+ await f.api.finish(receipt({nowMs:nextDay}));
+ assert.equal(f.docs.get(k.owner).moneyTicks,195000);
+ assert.equal(f.docs.get(k.global).reservedTokens,300);
+ for(const [key,value] of other)assert.deepEqual(f.docs.get(key),value);
+ assert.equal(f.docs.get(k.ledger).day,oldDay);
+ await assert.rejects(f.api.reserve({...ordinaryInput,requestId:"request-fixture-0003",nowMs:nextDay}),/account-revoked/);
+});
+test("A4 concurrent reserves and settlement preserve other holds and replay fence",async()=>{
+ const f=fixture();const second={...ordinaryInput,requestId:"request-fixture-0002"};
+ const result=await Promise.allSettled([f.api.reserve(ordinaryInput),f.api.reserve(second),f.api.reserve(ordinaryInput)]);
+ assert.equal(result.filter(x=>x.status==="fulfilled").length,2);
+ assert.equal(result[2].reason.code,"already-exists");
+ const k=records(f);assert.equal(f.docs.get(k.owner).moneyTicks,91225000);
+ await Promise.all([f.api.finish(receipt()),f.api.finish(receipt())]);
+ assert.equal(f.docs.get(k.owner).moneyTicks,45612500+195000);
+ assert.equal(f.docs.get(k.global).reservedTokens,2625+300);
+ assert.equal(f.docs.get(k.owner).count,2);
+ await assert.rejects(f.api.reserve({...ordinaryInput,nowMs:nowMs+86400000}),{code:"already-exists"});
+});
+test("A4 failed settlement transaction leaves all holds, retry applies once; corrupted day fails closed",async()=>{
+ const f=fixture();await f.api.reserve(ordinaryInput);const k=records(f);
+ const initial=structuredClone(f.docs);f.failNextCommit();
+ await assert.rejects(f.api.finish(receipt()),/synthetic-commit-failure/);
+ assert.deepEqual(f.docs,initial);
+ f.docs.set(k.owner,{...f.docs.get(k.owner),moneyTicks:1});
+ const corrupt=structuredClone(f.docs);
+ await assert.rejects(f.api.finish(receipt()),{code:"invalid-budget-state"});
+ assert.deepEqual(f.docs,corrupt);
+ f.docs.set(k.owner,initial.get(k.owner));
+ await f.api.finish(receipt());assert.equal(f.docs.get(k.global).moneyTicks,195000);
+ const other=fixture();await other.api.reserve(ordinaryInput);const o=records(other);
+ other.docs.set(o.owner,{...other.docs.get(o.owner),day:"2026-01-01"});
+ const mismatched=structuredClone(other.docs);
+ await assert.rejects(other.api.reserve({...ordinaryInput,requestId:"request-fixture-0002"}),{code:"invalid-budget-state"});
+ assert.deepEqual(other.docs,mismatched);
+});
+test("A4 historical unversioned ordinary ledger is not retroactively refunded",async()=>{
+ const f=fixture();await f.api.reserve(ordinaryInput);const k=records(f);
+ const {accountingVersion,...old}=f.docs.get(k.ledger);
+ f.docs.set(k.ledger,old);
+ const before=structuredClone(f.docs);
+ await f.api.finish(receipt());
+ assert.equal(f.docs.get(k.ledger).actualUsdTicks,195000);
+ for(const key of [k.owner,k.global,flag])assert.deepEqual(f.docs.get(key),before.get(key));
+});
+test("A4 ordinary money limits are server-configured with bounded ordering",()=>{
+ assert.deepEqual(ordinaryMoneyLimits({}),{maxPerRequestTicks:237800000,maxOwnerDayTicks:500000000,maxGlobalDayTicks:2000000000});
+ assert.deepEqual(ordinaryMoneyLimits({REFLECT_AI_MAX_REQUEST_TICKS:"50000000",REFLECT_AI_MAX_OWNER_DAY_TICKS:"100000000",REFLECT_AI_MAX_PROJECT_DAY_TICKS:"200000000"}),
+  {maxPerRequestTicks:50000000,maxOwnerDayTicks:100000000,maxGlobalDayTicks:200000000});
+ for(const invalid of ["0","1e8","-1","1.5","9007199254740992","600000000"])
+  assert.throws(()=>ordinaryMoneyLimits({REFLECT_AI_MAX_REQUEST_TICKS:invalid}),{code:"unsafe-environment"});
 });

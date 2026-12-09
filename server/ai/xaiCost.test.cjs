@@ -132,3 +132,19 @@ test("a reservation is never released by this pure planner on failure", () => {
     }
   }), denied("resource-exhausted"));
 });
+
+test("A4 integer estimate and replacement primitives keep exact ticks and reject corruption",()=>{
+ const {estimateReservationTicks,normalizeObservedUsage,replaceReservation}=require("./xaiCost.cjs");
+ assert.equal(estimateReservationTicks(1601,1024),45612500);
+ assert.equal(estimateReservationTicks(16976,1024),237800000);
+ assert.equal(replaceReservation(91225000,45612500,195000),45807500);
+ assert.equal(replaceReservation(45612500,45612500,600000000),600000000);
+ assert.equal(replaceReservation(45612500,45612500,0),0);
+ assert.deepEqual(normalizeObservedUsage({inputTokens:0,outputTokens:0}),{inputTokens:0,outputTokens:0});
+ assert.equal(normalizeObservedUsage(null),null);
+ for(const invalid of [()=>estimateReservationTicks(0,1024),()=>estimateReservationTicks(1.5,1024),
+  ()=>replaceReservation(0,1,0),()=>replaceReservation(1,1,-1),
+  ()=>normalizeObservedUsage({inputTokens:1,outputTokens:2,body:"private"}),
+  ()=>normalizeObservedUsage({inputTokens:Number.MAX_SAFE_INTEGER,outputTokens:1})])
+   assert.throws(invalid,denied("invalid-budget-state"));
+});

@@ -79,6 +79,33 @@ function planMoneyReservation({
   });
 }
 
+// Full-wire estimates use uncached published rates; no discount assumed.
+// Integer ticks per token (USD 1 = 10^10 ticks). Not a provider-side cap.
+const { INPUT_USD_PER_MILLION, OUTPUT_USD_PER_MILLION } = require("./xaiContract.cjs");
+function estimateReservationTicks(inputTokens, outputTokens) {
+  if(!positiveTicks(inputTokens)||!positiveTicks(outputTokens))fail("invalid-budget-state");
+  const inputRate=INPUT_USD_PER_MILLION*TICKS_PER_USD/1000000;
+  const outputRate=OUTPUT_USD_PER_MILLION*TICKS_PER_USD/1000000;
+  const ticks=inputTokens*inputRate+outputTokens*outputRate;
+  if(!positiveTicks(inputRate)||!positiveTicks(outputRate)||!positiveTicks(ticks))
+    fail("invalid-budget-state");
+  return ticks;
+}
+function normalizeObservedUsage(usage) {
+  if(usage===null||usage===undefined)return null;
+  if(!plain(usage)||Object.keys(usage).sort().join(",")!=="inputTokens,outputTokens"||
+     !nonnegativeTicks(usage.inputTokens)||!nonnegativeTicks(usage.outputTokens)||
+     !nonnegativeTicks(usage.inputTokens+usage.outputTokens))fail("invalid-budget-state");
+  return Object.freeze({inputTokens:usage.inputTokens,outputTokens:usage.outputTokens});
+}
+// Replace exactly one known hold with the observed amount. Refuse corrupted
+// or missing aggregates rather than reset or clamp existing balances.
+function replaceReservation(total, reserved, actual) {
+  if(!nonnegativeTicks(total)||!positiveTicks(reserved)||!nonnegativeTicks(actual)||
+     total<reserved||!nonnegativeTicks(total-reserved+actual))fail("invalid-budget-state");
+  return total-reserved+actual;
+}
 module.exports = {
-  TICKS_PER_USD, readProviderCharge, planMoneyReservation
+  TICKS_PER_USD, readProviderCharge, planMoneyReservation,
+  estimateReservationTicks, normalizeObservedUsage, replaceReservation
 };

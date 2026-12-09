@@ -11,7 +11,7 @@ const { createHash } = require("node:crypto");
 const { PolicyError, LIMITS, planQuotaReservation, assertOrdinaryFootprint } = require("./policy.cjs");
 const { MAX_STRUCTURED_OUTPUT_TOKENS } = require("./xaiContract.cjs");
 const { MAX_ORDINARY_CONTEXT_BYTES } = require("./contextLevels.cjs");
-const { planMoneyReservation } = require("./xaiCost.cjs");
+const { planMoneyReservation, estimateReservationTicks, normalizeObservedUsage, replaceReservation } = require("./xaiCost.cjs");
 
 const ROOT = "_reflectAiPrivate";
 const NAMESPACE = "reflect-8fdc8";
@@ -22,6 +22,29 @@ const LIMITS_TICKS = Object.freeze({
   maxOwnerDayTicks: 500_000_000,   // $0.05 reserved / owner / UTC day
   maxGlobalDayTicks: 2_000_000_000 // $0.20 reserved / staging project / UTC day
 });
+// Ordinary full-wire reservation can legitimately exceed the former fixed
+// $0.01 hold. Defaults retain the existing owner/project daily ceilings;
+// the maximum per-request estimate follows the existing A3 ceiling.
+const ORDINARY_ACCOUNTING_VERSION="ordinary-actual-v1";
+function ordinaryMoneyLimits(env=process.env) {
+  const defaults={
+    maxPerRequestTicks:estimateReservationTicks(LIMITS.maxUserTokensPerUtcDay-MAX_STRUCTURED_OUTPUT_TOKENS,MAX_STRUCTURED_OUTPUT_TOKENS),
+    maxOwnerDayTicks:LIMITS_TICKS.maxOwnerDayTicks,
+    maxGlobalDayTicks:LIMITS_TICKS.maxGlobalDayTicks
+  };
+  const fields={maxPerRequestTicks:"REFLECT_AI_MAX_REQUEST_TICKS",
+    maxOwnerDayTicks:"REFLECT_AI_MAX_OWNER_DAY_TICKS",maxGlobalDayTicks:"REFLECT_AI_MAX_PROJECT_DAY_TICKS"};
+  const result={};
+  for(const [field,key] of Object.entries(fields)){
+    const value=env[key]===undefined?defaults[field]:
+      typeof env[key]==="string"&&/^[1-9][0-9]*$/.test(env[key])?Number(env[key]):NaN;
+    if(!Number.isSafeInteger(value)||value<1)fail("unsafe-environment");
+    result[field]=value;
+  }
+  if(result.maxPerRequestTicks>result.maxOwnerDayTicks||
+     result.maxOwnerDayTicks>result.maxGlobalDayTicks)fail("unsafe-environment");
+  return Object.freeze(result);
+}
 const STAGING_ID = /^(?:reflect-ai-staging|reflect-ai-stage-[a-z0-9-]{4,30})$/;
 const fail = code => { throw new PolicyError(code); };
 const hash = value => createHash("sha256").update(value).digest("hex");
@@ -37,8 +60,10 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
   const flag = root.collection("runtimeFlags").doc("ai");
   const ledger = (uid, requestId) => root.collection("requestLedger")
     .doc(hash("request\0" + uid + "\0" + requestId));
-  const dayRefs = (uid, now) => {
-    const day = new Date(now).toISOString().slice(0, 10);
+  const dayRefsForDay = (uid, day) => {
+    if(typeof day!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(day)||
+       !Number.isFinite(Date.parse(day+"T00:00:00.000Z"))||
+       new Date(day+"T00:00:00.000Z").toISOString().slice(0,10)!==day)fail("invalid-budget-state");
     return {
       day,
       owner: root.collection("ownerDays")
@@ -46,6 +71,7 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
       global: root.collection("globalDays").doc(day)
     };
   };
+  const dayRefs=(uid,now)=>dayRefsForDay(uid,new Date(now).toISOString().slice(0,10));
   async function reserve({ uid, requestId, message, nowMs, structured = false, trustedContextBytes = 0,
     assembledRequestFootprint = null }) {
     if (!Number.isSafeInteger(nowMs) || nowMs < 0 ||
@@ -63,6 +89,8 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
     if(assembledRequestFootprint!==null&&(!structured||!trustedContextBytes))fail("invalid-argument");
     const footprint=assembledRequestFootprint===null?null:assertOrdinaryFootprint(assembledRequestFootprint);
     if(footprint&&trustedContextBytes>footprint.serializedBytes)fail("invalid-argument");
+    const moneyLimits=footprint?ordinaryMoneyLimits():LIMITS_TICKS;
+    const reserveTicks=footprint?estimateReservationTicks(footprint.estimatedInputTokens,footprint.maxOutputTokens):LIMITS_TICKS.maxPerRequestTicks;
     const keys = dayRefs(uid, nowMs);
     const req = ledger(uid, requestId);
     // Context bytes are SERVER-owned output of memory.authorize(), never
@@ -88,6 +116,10 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
       if (ledgerSnap.exists) fail("already-exists");
       const owner = ownerSnap.exists ? ownerSnap.data() : null;
       const global = globalSnap.exists ? globalSnap.data() : null;
+      // These documents are keyed by the exact UTC day. A mismatched
+      // existing day is corruption, not permission to reset prior totals.
+      if((ownerSnap.exists&&owner?.day!==keys.day)||(globalSnap.exists&&global?.day!==keys.day))
+        fail("invalid-budget-state");
       const globalTokens = global?.reservedTokens ?? 0;
       if (!int(globalTokens)) fail("invalid-quota-state");
       const tokens = planQuotaReservation(owner && {
@@ -101,8 +133,8 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
         ...(footprint?{assembledRequestFootprint:footprint}:{})
       });
       const spend = planMoneyReservation({
-        nowMs, reserveTicks: LIMITS_TICKS.maxPerRequestTicks,
-        limits: LIMITS_TICKS,
+        nowMs, reserveTicks,
+        limits: moneyLimits,
         counters: {
           day: keys.day,
           ownerCommittedAndReservedTicks: owner?.moneyTicks ?? 0,
@@ -124,24 +156,67 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
         status: "reserved", day: keys.day,
         reservedUsdTicks: spend.reserveTicks,
         reservedTokens: tokens.reservationTokens,
-        ...(footprint?{assembledRequestFootprint:footprint}:{}),
+        ...(footprint?{assembledRequestFootprint:footprint,accountingVersion:ORDINARY_ACCOUNTING_VERSION}:{}),
         createdAt: new Date(nowMs)
       });
       return Object.freeze({ reservedUsdTicks: spend.reserveTicks });
     });
   }
 
-  // Settlement of existing hashed ledger entries must remain possible after revocation.
-  // Never creates a new reservation or refunds reserved money.
-  async function finish({ uid, requestId, status, nowMs, actualUsdTicks = null }) {
+  // Settlement remains available after revocation. Only new versioned
+  // ordinary entries reconcile aggregates; historical entries retain their
+  // previous conservative accounting, with no migration or retroactive refund.
+  async function finish({ uid, requestId, status, nowMs, actualUsdTicks = null, actualUsage = null }) {
     if (!["completed", "failed"].includes(status) ||
         (actualUsdTicks !== null && !int(actualUsdTicks)) ||
-        !Number.isSafeInteger(nowMs) || nowMs < 0) fail("invalid-argument");
+        !Number.isSafeInteger(nowMs) || nowMs < 0 || nowMs>8640000000000000 ||
+        typeof uid!=="string"||uid.length<1||uid.length>128||
+        typeof requestId!=="string"||!/^[-A-Za-z0-9_]{12,80}$/.test(requestId))fail("invalid-argument");
+    const usage=normalizeObservedUsage(actualUsage);
     const ref = ledger(uid, requestId);
     return db.runTransaction(async tx => {
       const snap = await tx.get(ref);
       if (!snap.exists) fail("missing-reservation");
       const state = snap.data();
+      if(state?.accountingVersion===ORDINARY_ACCOUNTING_VERSION){
+        if(state.status===status){
+          if(state.actualUsdTicks!==actualUsdTicks||
+             JSON.stringify(normalizeObservedUsage(state.actualUsage))!==JSON.stringify(usage))
+            fail("already-exists");
+          return;
+        }
+        if(state.status!=="reserved")fail("already-exists");
+        if(!int(state.reservedUsdTicks)||state.reservedUsdTicks===0||
+           !int(state.reservedTokens)||state.reservedTokens===0)fail("invalid-budget-state");
+        const known=actualUsdTicks!==null;
+        const actualTokens=usage?usage.inputTokens+usage.outputTokens:null;
+        const overReserved=known&&actualUsdTicks>state.reservedUsdTicks;
+        const overReservedTokens=known&&actualTokens!==null&&actualTokens>state.reservedTokens;
+        if(known){
+          const keys=dayRefsForDay(uid,state.day);
+          const [ownerSnap,globalSnap]=await Promise.all([tx.get(keys.owner),tx.get(keys.global)]);
+          const owner=ownerSnap.data(),global=globalSnap.data();
+          if(!ownerSnap.exists||!globalSnap.exists||owner?.day!==keys.day||global?.day!==keys.day||
+             !int(owner.reservedTokens)||!int(global.reservedTokens)||
+             owner.reservedTokens<state.reservedTokens||global.reservedTokens<state.reservedTokens)
+            fail("invalid-budget-state");
+          const ownerPatch={moneyTicks:replaceReservation(owner.moneyTicks,state.reservedUsdTicks,actualUsdTicks)};
+          const globalPatch={moneyTicks:replaceReservation(global.moneyTicks,state.reservedUsdTicks,actualUsdTicks)};
+          if(actualTokens!==null){
+            ownerPatch.reservedTokens=replaceReservation(owner.reservedTokens,state.reservedTokens,actualTokens);
+            globalPatch.reservedTokens=replaceReservation(global.reservedTokens,state.reservedTokens,actualTokens);
+          }
+          tx.update(keys.owner,ownerPatch);
+          tx.update(keys.global,globalPatch);
+        }
+        tx.update(ref,{status,actualUsdTicks,actualUsage:usage,overReserved,overReservedTokens,
+          settlementState:!known?"unknown-hold":overReserved||overReservedTokens?"actual-exceeds-reserve":"actual-settled",
+          finishedAt:new Date(nowMs)});
+        // The aggregate limits govern subsequent admissions; an observed excess
+        // is recorded truthfully, never a routine global runtime flag mutation.
+        return;
+      }
+      if(state?.accountingVersion!==undefined)fail("invalid-budget-state");
       if (state.status === status) return;
       if (state.status !== "reserved") fail("already-exists");
       tx.update(ref, {
@@ -163,5 +238,5 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
 
 module.exports = {
   createHostedBudget, STAGING_ID, LIMITS_TICKS, MAX_MESSAGE_BYTES,
-  ROOT, NAMESPACE
+  ROOT, NAMESPACE, ordinaryMoneyLimits, ORDINARY_ACCOUNTING_VERSION
 };

@@ -150,7 +150,7 @@ function createMemoryReplyExecutor({
     }
 
     let reserved = false, providerAttempted = false, budgetClosed = false;
-    let observedCharge = null;
+    let observedCharge = null, observedUsage = null;
     try {
       // Ordinary continuation measures the complete wire envelope before reserve.
       // Explicit legacy preview retains its original reserve/settings order.
@@ -218,6 +218,7 @@ function createMemoryReplyExecutor({
       reauthorizeContext,...(prepared?[prepared.bodySha256]:[]));
       // A validated provider receipt is independent of local persistence or delivery.
       observedCharge=reply.actualUsdTicks ?? null;
+      observedUsage=reply.usage ?? null;
       if(!requireKnownSettlement)lifecycle?.markCompleted();
       // Reply and attempt receipt commit together BEFORE a public HTTP 200.
       const coverage=envelope.currentSessionContext===true
@@ -229,7 +230,8 @@ function createMemoryReplyExecutor({
       try {
         await budget.finish({
           uid, requestId: input.requestId, status: "completed",
-          nowMs: clock(), actualUsdTicks: observedCharge
+          nowMs: clock(), actualUsdTicks: observedCharge,
+          ...(prepared?{actualUsage:observedUsage}:{})
         });
         budgetClosed=true;
       } catch { /* Never grant another attempt on ambiguous closeout. */ }
@@ -261,7 +263,8 @@ function createMemoryReplyExecutor({
         try {
           await budget.finish({
             uid, requestId: input.requestId, status: "failed", nowMs: clock(),
-            actualUsdTicks: observedCharge
+            actualUsdTicks: observedCharge,
+            ...(envelope.currentSessionContext===true?{actualUsage:observedUsage}:{})
           });
           budgetClosed=true;
         } catch { /* Full reservation is retained. */ }
