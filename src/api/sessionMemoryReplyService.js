@@ -2,7 +2,8 @@
  * M3d.3 — one explicit, potentially billable history-assisted turn.
  * Independent from the existing one-message transport. No automatic fallback
  * or retry. All excerpts are re-read by the trusted Railway server; the
- * browser submits only a digest and a one-use, explicitly confirmed intent.
+ * browser submits only a one-use explicit intent: an ordinary same-session
+ * send or the legacy separately approved digest. No client transcript.
  */
 import { getLimitedUseToken } from 'firebase/app-check';
 import {
@@ -40,11 +41,16 @@ const SAFE_ERRORS = Object.freeze([
 ]);
 
 export function buildSessionMemoryReplyPayload({
-  sessionId, requestId, message, grantId, approvedDigest, confirmed, contextLevel
+  sessionId, requestId, message, grantId, approvedDigest, confirmed, contextLevel,
+  currentSessionContext
 }) {
-  if (!sessionMemoryReplyUiEnabled || confirmed !== true ||
+  const ordinary = currentSessionContext === true;
+  if (!sessionMemoryReplyUiEnabled ||
+      (currentSessionContext !== undefined && !ordinary) ||
+      (ordinary ? (grantId !== undefined || approvedDigest !== undefined ||
+        confirmed !== undefined || typeof contextLevel !== "string") :
+        (confirmed !== true || !GRANT.test(grantId || '') || !HASH.test(approvedDigest || ''))) ||
       !RESOURCE.test(sessionId || '') || !REQUEST.test(requestId || '') ||
-      !GRANT.test(grantId || '') || !HASH.test(approvedDigest || '') ||
       typeof message !== 'string' || !message.trim() ||
       message !== message.trim()) {
     throw new Error('history-send-disabled');
@@ -56,6 +62,7 @@ export function buildSessionMemoryReplyPayload({
   const base = createRequestBody(message, requestId, { sessionId, sourceTurnId });
   if (base.sessionId !== sessionId || base.sourceTurnId !== sourceTurnId ||
       base.retryConfirmed !== undefined) throw new Error('history-send-disabled');
+  if (ordinary) return Object.freeze({ ...base, currentSessionContext: true, contextLevel });
   return Object.freeze({
     ...base, grantId, approvedDigest, externalHistoryApproved: true,
     ...(contextLevel === undefined ? {} : { contextLevel })
@@ -63,10 +70,11 @@ export function buildSessionMemoryReplyPayload({
 }
 
 export async function sendSessionMemoryReply({ sessionId, requestId,
-  message, grantId, approvedDigest, confirmed, contextLevel
+  message, grantId, approvedDigest, confirmed, contextLevel, currentSessionContext
 }, {expectedOwner, assertCurrent = () => {}} = {}) {
   const payload = buildSessionMemoryReplyPayload({
-    sessionId, requestId, message, grantId, approvedDigest, confirmed, contextLevel
+    sessionId, requestId, message, grantId, approvedDigest, confirmed, contextLevel,
+    currentSessionContext
   });
   if (!appCheckClient || !auth.currentUser) throw new Error('unauthenticated');
   const principal = auth.currentUser;
