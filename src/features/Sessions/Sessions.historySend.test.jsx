@@ -24,7 +24,7 @@ vi.mock('../../api/sessionMemoryReplyService', () => ({
 }));
 vi.mock('../../api/ownerContextLevel', () => ({
   readOwnerContextLevel: mocks.context,
-  readOwnerSessionContext: async()=>({contextLevel:await mocks.context(),sessionContextEnabled:true}),
+  readOwnerSessionContext: async()=>{const value=await mocks.context();return typeof value==='string'?{contextLevel:value,sessionContextEnabled:true}:value;},
   readOwnerInteractionMode: vi.fn().mockResolvedValue('reflection')
 }));
 vi.mock('./sessionModePersistence', () => ({
@@ -222,18 +222,25 @@ test('UX R1: automatic mode save blocks history send until server readback', asy
   expect(mocks.history.mock.calls[0][0]).not.toHaveProperty('interactionMode');
 });
 
-test('P0: in-flight reply renders processing only, no premature missing-answer warning', async () => {
+test.each([true, false])('P0: in-flight reply renders processing only, no premature missing-answer warning (context=%s)', async contextual => {
   let finishProvider;
-  mocks.regular.mockImplementationOnce(() => new Promise(resolve => {
+  // The ordinary composer now uses history by default; explicitly exercise
+  // both the new contextual route and the owner opt-out route.
+  const provider = contextual ? mocks.history : mocks.regular;
+  const other = contextual ? mocks.regular : mocks.history;
+  mocks.context.mockResolvedValue({contextLevel:'optimal',sessionContextEnabled:contextual});
+  provider.mockImplementationOnce(() => new Promise(resolve => {
     finishProvider = resolve;
   }));
   const {rerender} = render(<Sessions {...base}/>);
   fireEvent.change(screen.getByRole('textbox', {name:'Сообщение для сеанса'}),
     {target:{value:'Вопрос для проверки ожидающего ответа'}});
   fireEvent.click(screen.getByRole('button', {name:'Отправить сообщение'}));
-  await waitFor(() => expect(mocks.regular).toHaveBeenCalledOnce());
+  await waitFor(() => expect(provider).toHaveBeenCalledOnce());
+  expect(other).not.toHaveBeenCalled();
   const savedTurn = mocks.append.mock.calls.find(([, , turn]) => turn?.role === 'user')?.[2];
   expect(savedTurn).toBeDefined();
+  expect(savedTurn.contextMode).toBe(contextual ? 'current-session' : undefined);
   // Simulate Firestore subscription readback while the provider is still busy.
   rerender(<Sessions {...base} sessions={[{
     ...base.sessions[0], chatHistory:[...base.sessions[0].chatHistory, savedTurn]
