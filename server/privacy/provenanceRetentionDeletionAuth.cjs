@@ -2,6 +2,7 @@
 // No initialization, credentials, route registration or AI entitlement.
 const {APP_ID,createSessionDeletionComposition}=require("./provenanceRetentionDeletionHttp.cjs");
 const {createAppCheckReplayGuard}=require("../railway/appCheckReplayGuard.cjs");
+const {PolicyError}=require("../ai/policy.cjs");
 const UID=/^[A-Za-z0-9_-]{1,128}$/;
 function createPrivacyAuthAdapters({db,projectId,auth,appCheck,clock=Date.now}={}){
   if(projectId!=="reflect-ai-staging"||db?.projectId!==projectId||
@@ -15,8 +16,8 @@ function createPrivacyAuthAdapters({db,projectId,auth,appCheck,clock=Date.now}={
   async function verifyAppCheck(token){
     const result=await appCheck.verifyToken(token,{consume:true});
     if(result?.appId!==APP_ID||result?.alreadyConsumed!==false)
-      throw Error("invalid-privacy-app-check");
-    if(await replay.consume(token,result)!==true) throw Error("replayed-privacy-app-check");
+      throw new PolicyError("unauthenticated");
+    if(await replay.consume(token,result)!==true) throw new PolicyError("unauthenticated");
     return result;
   }
   async function authorizeAccount(principal){
