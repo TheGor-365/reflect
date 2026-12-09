@@ -23,7 +23,8 @@ function composeAccountRuntime({locallyEnabled=false,projectId,appId,origin,db,a
  const trust=createAccountRuntimeTrust({locallyEnabled:true,projectId,appId,origin,db,auth,appCheck,clock});
  const shared={db,projectId,clock,accountFenceEnabled:true};
  const {verifyAuth,verifyAppCheck,authorizeAccount}=trust;
- const fixtureUid=fixture?.syntheticScope?.uid;
+ const fixtureUid=fixture?.syntheticScope?.uid??fixture?.ownerUid;
+ const providerAvailable=()=>fixture!==null&&(fixture.syntheticScope?clock()<fixture.syntheticScope.expiresAtMs:typeof fixture.ownerUid==="string");
  const aiTrust={verifyAuth,verifyAppCheck,authorizeAccount:fixture?
   principal=>principal?.uid===fixtureUid?authorizeAccount(principal):false:authorizeAccount};
  const denyProvider=()=>{throw Error("candidate-provider-disabled");};
@@ -34,7 +35,7 @@ function composeAccountRuntime({locallyEnabled=false,projectId,appId,origin,db,a
  const recovery=createAiTurnRecovery({...shared,provenance});
  // Both explicit scoped entries reuse the protected factories.
  const providerOptions=fixture?{...shared,appId,provenance,
-  readSecret:fixture.readSecret,transport:fixture.transport,syntheticScope:fixture.syntheticScope}:null;
+  readSecret:fixture.readSecret,transport:fixture.transport,syntheticScope:fixture.syntheticScope??null,requireKnownSettlement:true}:null;
  const handlers=providerOptions?createRailwayReplyHandlers({...providerOptions,
   interactionEnabled:true,attemptRecoveryEnabled:true}):
   {handleReply:denyProvider,handleRecoveryReply:denyProvider};
@@ -44,7 +45,7 @@ function composeAccountRuntime({locallyEnabled=false,projectId,appId,origin,db,a
  const memoryPreviewRoute=createSessionMemoryPreviewHttpListener({...aiTrust,rateLimit:uid=>quota.consume(uid),preview:args=>memory.preview(args)});
  const goalRoute=createGoalAcceptanceComposition({...shared,...aiTrust,locallyEnabled:true,provenance});
  const deletionRoute=createSessionDeletionComposition({...shared,locallyEnabled:true,isolateDerivedMemory:true,deleteField,verifyAuth,verifyAppCheck,authorizeAccount:trust.authorizePrivacyAccount});
- const aiRoute=createRequestListener({...aiTrust,requireDeliveryActive:createProviderOwnerCheck(shared),ready:()=>true,allowProvider:()=>fixture!==null&&clock()<fixture.syntheticScope.expiresAtMs,checkRuntime:async()=>fixture!==null&&clock()<fixture.syntheticScope.expiresAtMs&&(await db.doc("_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai").get()).data()?.enabled===true,checkProvider:async()=>"provider-disabled",...handlers,handleContextReply,contextReplyEnabled:true,attemptRecoveryEnabled:true,handleAttemptStatus:(data,uid)=>recovery.status({...validateStatusBody(data),uid})});
+ const aiRoute=createRequestListener({...aiTrust,requireDeliveryActive:createProviderOwnerCheck(shared),ready:()=>true,allowProvider:providerAvailable,checkRuntime:async()=>providerAvailable()&&(await db.doc("_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai").get()).data()?.enabled===true,checkProvider:async()=>"provider-disabled",...handlers,handleContextReply,contextReplyEnabled:true,attemptRecoveryEnabled:true,handleAttemptStatus:(data,uid)=>recovery.status({...validateStatusBody(data),uid})});
  return createRuntimeDispatcher({aiRoute,consentRoute,previewRoute,memoryPreviewRoute,goalRoute,deletionRoute});
 }
 function createAccountRuntimeCandidate(options){
@@ -74,23 +75,25 @@ function createAccountRuntimeHostedCandidate(options,approval){
     Object.keys(options).some(k=>!["locallyEnabled","projectId","appId","origin","db","auth","appCheck","deleteField","provenance"].includes(k)))
    throw Error("unsafe-hosted-runtime-candidate");
  const scope=approval.scope;
+ const onDemand=scope.mode==="owner-on-demand-v1";
+ const withinScope=()=>onDemand||Date.now()<scope.expiresAtMs;
  const enabled=async()=>{
-   if(Date.now()>=scope.expiresAtMs)return false;
+   if(!withinScope())return false;
    return (await options.db.doc("_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai").get()).data()?.enabled===true;
  };
  const readSecret=async()=>{
-   if(!await enabled()||Date.now()>=scope.expiresAtMs)throw Error("provider-disabled");
+   if(!await enabled()||!withinScope())throw Error("provider-disabled");
    return process.env.REFLECT_SYNTHETIC_AI_XAI_KEY;
  };
  const transport=async(url,request)=>{
    if(url!==require("../ai/xaiContract.cjs").ENDPOINT||request?.method!=="POST"||request.redirect!=="error"||
-      typeof request.body!=="string"||!scope.bodySha256.includes(require("node:crypto").createHash("sha256").update(request.body,"utf8").digest("hex"))||
-      !await enabled()||Date.now()>=scope.expiresAtMs||request.signal?.aborted!==false)
+      typeof request.body!=="string"||(!onDemand&&!scope.bodySha256.includes(require("node:crypto").createHash("sha256").update(request.body,"utf8").digest("hex")))||
+      !await enabled()||!withinScope()||request.signal?.aborted!==false)
       throw Error("provider-disabled");
    // Fixed upstream, no redirect/fallback. Last observed flag is not atomic
    // with remote receipt; an ambiguous attempt retains the durable ticket.
    return fetch(url,request);
  };
- return composeAccountRuntime(options,{readSecret,transport,syntheticScope:scope});
+ return composeAccountRuntime(options,{readSecret,transport,...(onDemand?{ownerUid:scope.uid}:{syntheticScope:scope})});
 }
 module.exports={createAccountRuntimeCandidate,createAccountRuntimeOfflineCandidate,createAccountRuntimeHostedCandidate};
