@@ -279,3 +279,94 @@ test("A3.7 final delivery check fails closed on storage error and permits active
   assert.deepEqual(res.body,broken?{error:"unavailable"}:{text:"Synthetic reply"});
  }
 });
+
+test("protected local exact-scope rejection is not a potentially billed provider call",async()=>{
+ const {opts,uid,records,now}=fixture();
+ const {createHostedHandler,CONSENT_VERSION}=require("../ai/hostedHandler.cjs");
+ const root="_reflectAiPrivate/reflect-8fdc8/",sessionId="session-fixture",requestId="request-fixture-0001",sourceTurnId="user-"+requestId,message="Different synthetic question";
+ const session="artifacts/reflect-8fdc8/users/"+uid+"/sessions/"+sessionId;
+ records.set(session,{ownerUid:uid,chatHistory:[{id:sourceTurnId,role:"user",content:message}]});
+ records.set(root+"runtimeFlags/ai",{enabled:true});
+ const handle=createHostedHandler({...opts,accountFenceEnabled:true,interactionEnabled:true,attemptRecoveryEnabled:true,
+  syntheticScope:{uid,expiresAtMs:now+60000,bodySha256:["f".repeat(64)]},
+  readSecret:()=>assert.fail("secret must not be read"),transport:()=>assert.fail("transport must not be called")});
+ await assert.rejects(()=>handle({auth:{uid},app:{appId,alreadyConsumed:false},data:{requestId,message,sessionId,sourceTurnId,consent:{granted:true,version:CONSENT_VERSION,scope:"one-message"}}}),{code:"permission-denied"});
+ const receipt=records.get(root+"attemptOwners/"+uid+"/sessions/"+sessionId+"/turns/"+sourceTurnId);
+ assert.equal(receipt.status,"failed_before_provider");
+ assert.equal(receipt.billedPossible,false);
+ assert.equal(receipt.errorCode,"permission-denied");
+ assert.equal(records.get(root+"providerAdmissions/"+uid).active.length,0);
+ assert.equal(records.get(session).chatHistory.length,1);
+});
+test("owner on-demand hosted scope accepts distinct consented messages without a pilot digest; retains guards",async t=>{
+ const {opts,uid,records}=fixture();
+ const {verifySyntheticAiLaunch,createSyntheticAiHostedListener}=require("./index.cjs");
+ const {createAccountRuntimeHostedCandidate}=require("./accountRuntimeCandidate.cjs");
+ const {CONSENT_VERSION}=require("../ai/policy.cjs");
+ const {SYNTHETIC_AI_FLAGS}=require("../../scripts/staging-release-guard.cjs");
+ const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
+ const hash=data=>crypto.createHash("sha256").update(data).digest("hex");
+ const repo=path.resolve(__dirname,"../.."),source="a".repeat(40);
+ const rules="tests/staging/firestore.prototype-isolation.candidate.rules";
+ const manifest={profile:"synthetic-ai-qa-v1",deployable:false,sourceHead:source,
+  publicConfigKind:"owner-public-config",publicConfigSha256:"b".repeat(64),distSha256:"c".repeat(64),distFiles:5,
+  toolchain:{node:"v22.23.5",npm:"10.9.9"},flags:SYNTHETIC_AI_FLAGS,rulesPath:rules,rulesConfigPath:"firebase.prototype-rules.json"};
+ for(const [field,file] of Object.entries({rulesSha256:rules,rulesConfigSha256:"firebase.prototype-rules.json",
+  hostingConfigSha256:"firebase.staging.json",railwayEntrySha256:"server/railway/index.cjs",
+  railwayCandidateSha256:"server/railway/accountRuntimeCandidate.cjs",lockSha256:"package-lock.json",
+  serverPackageSha256:"server/package.json",serverLockSha256:"server/package-lock.json"}))
+  manifest[field]=hash(fs.readFileSync(path.join(repo,file)));
+ const raw=JSON.stringify(manifest),manifestSha256=hash(raw);
+ const scope=JSON.stringify({sourceHead:source,manifestSha256,uid,mode:"owner-on-demand-v1"});
+ const key="REFLECT_SYNTHETIC_AI_XAI_KEY",old=process.env[key],fakeKey="xai-"+"X".repeat(40);
+ process.env[key]=fakeKey;
+ try{
+ const approval=verifySyntheticAiLaunch({RAILWAY_GIT_COMMIT_SHA:source,
+  REFLECT_SYNTHETIC_AI_RELEASE_APPROVED_SHA:source,REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST:raw,
+  REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256:manifestSha256,REFLECT_SYNTHETIC_AI_LAUNCH_SCOPE:scope,
+  REFLECT_SYNTHETIC_AI_APPROVED_SCOPE_SHA256:hash(scope),[key]:fakeKey,
+  REFLECT_AI_APPROVED_PROJECT:projectId,REFLECT_AI_APP_CHECK_APP_ID:appId,REFLECT_AI_ALLOWED_ORIGIN:origin},"v22.23.5");
+ const {clock,...hosted}=opts;
+ const root="_reflectAiPrivate/reflect-8fdc8/",foreign="foreign-fixture";
+ const entitlement={enabled:true,role:"staging_tester",model:"grok-4.3",expiresAt:{toMillis:()=>Date.now()+60000}};
+ records.set(root+"entitlements/"+uid,entitlement);
+ records.set(root+"entitlements/"+foreign,entitlement);
+ let principal=uid;
+ hosted.auth={...opts.auth,verifyIdToken:async()=>({uid:principal}),getUser:async id=>({uid:id,disabled:false,emailVerified:true,email:"fixture@example.invalid"})};
+ hosted.appCheck={...opts.appCheck,verifyToken:async()=>({appId,alreadyConsumed:false,token:{exp:Math.floor(Date.now()/1000)+60}})};
+ let calls=0;
+ const messages=["First synthetic question","Second distinct synthetic question"];
+ const interaction={version:"reflect.interaction.v1",answer:"Synthetic answer",intent:"understand",stage:"synthesize",clarifyingQuestion:"",insights:[],recommendationCandidates:[],goalCandidates:[],sourceRefs:["current-message"],unknowns:[],safetyFlags:[]};
+ t.mock.method(globalThis,"fetch",async(url,request)=>{
+  assert.equal(url,"https://api.x.ai/v1/responses");
+  const body=JSON.parse(request.body);
+  assert.equal(body.store,false);assert.equal(body.input.length,2);
+  assert.equal(body.input.at(-1).content,messages[calls++]);
+  return new Response(JSON.stringify({model:"grok-4.3",status:"completed",output:[{type:"message",role:"assistant",content:[{type:"output_text",text:JSON.stringify(interaction)}]}],usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:195000}}),{status:200,headers:{"content-type":"application/json"}});
+ });
+ const make=()=>createSyntheticAiHostedListener(createAccountRuntimeHostedCandidate(hosted,approval));
+ let dispatch=make(),seq=0;
+ const post=(url,body)=>request(dispatch,url,{method:"POST",body,token:"on-demand-fixture-token-"+(++seq)});
+ assert.equal((await post("/v1/ai/diagnostics",{})).body.status,"runtime-disabled");
+ records.set(root+"runtimeFlags/ai",{enabled:true});
+ assert.equal((await post("/v1/ai/diagnostics",{})).body.status,"ready");
+ principal=foreign;
+ assert.equal((await post("/v1/ai/diagnostics",{})).status,403);
+ principal=uid;
+ for(const [i,message] of messages.entries()){
+  const requestId="request-fixture-000"+(i+1),sourceTurnId="user-"+requestId,sessionId="fixture-session-"+i;
+  const session="artifacts/reflect-8fdc8/users/"+uid+"/sessions/"+sessionId;
+  records.set(session,{ownerUid:uid,chatHistory:[{id:sourceTurnId,role:"user",content:message}]});
+  const result=await post("/v1/ai/reply-recovery",{requestId,message,sessionId,sourceTurnId,consent:{granted:true,version:CONSENT_VERSION,scope:"one-message"}});
+  assert.equal(result.status,200,JSON.stringify(result.body));
+  assert.equal(result.body.actualUsdTicks,195000);
+  assert.equal(records.get(session).chatHistory.length,2);
+  assert.equal(records.get(root+"providerAdmissions/"+uid).active.length,0);
+  dispatch=make();
+ }
+ assert.equal(calls,2);
+ records.set(root+"accountRevocations/"+uid,{});
+ assert.equal((await post("/v1/ai/diagnostics",{})).status,403);
+ assert.equal(calls,2);
+ }finally{if(old===undefined)delete process.env[key];else process.env[key]=old;}
+});
