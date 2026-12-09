@@ -24,6 +24,7 @@ vi.mock('../../api/sessionMemoryReplyService', () => ({
 }));
 vi.mock('../../api/ownerContextLevel', () => ({
   readOwnerContextLevel: mocks.context,
+  readOwnerSessionContext: async()=>({contextLevel:await mocks.context(),sessionContextEnabled:true}),
   readOwnerInteractionMode: vi.fn().mockResolvedValue('reflection')
 }));
 vi.mock('./sessionModePersistence', () => ({
