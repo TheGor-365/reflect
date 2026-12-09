@@ -553,3 +553,17 @@ test("AD3 default off preserves original recovery behavior",async()=>{
  assert.equal((await store.status(statusInput)).status,"persisted_reply");
  assert.equal(db.reads.includes(accountMarker(UID)),false);
 });
+
+ test("C1 ordinary contextual attempts cannot use the single-message or legacy grant route",async()=>{
+ const {store,db}=setup();
+ const data=db.docs.get(sessionPath(UID));
+ data.chatHistory[0].contextMode="current-session";
+ for(const expectedContextMode of ["single-message","consented-session"]){
+  await forbid(()=>store.claim({...params(),expectedContextMode}),"permission-denied");
+  assert.equal(db.docs.has(receiptPath(UID)),false);
+ }
+ const attempt=await store.claim({...params(),expectedContextMode:"current-session"});
+ await store.finishFailed(attempt,{beforeProvider:true,error:{code:"unavailable"}});
+ await forbid(()=>store.claim({...params(ID2,true),expectedContextMode:"single-message"}),"permission-denied");
+ assert.equal(db.docs.get(receiptPath(UID)).requestId,ID1);
+});
