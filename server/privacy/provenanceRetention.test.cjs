@@ -538,15 +538,19 @@ test("trusted privacy adapters require revoked-token check, consumed App Check a
   const token="synthetic-limited-use-token-001";
   const concurrent=await Promise.allSettled([a.verifyAppCheck(token),createPrivacyAuthAdapters(options).verifyAppCheck(token)]);
   assert.equal(concurrent.filter(x=>x.status==="fulfilled").length,1);
+  const denied=concurrent.filter(x=>x.status==="rejected");
+  assert.equal(denied.length,1);
+  assert.equal(denied[0].reason.name,"PolicyError");
+  assert.equal(denied[0].reason.code,"unauthenticated");
   assert.equal(records.size,1);
   const [key,value]=[...records][0];
   assert.match(key,/appCheckReplayTokens\/[a-f0-9]{64}$/);
   assert.deepEqual(Object.keys(value).sort(),["createdAt","expiresAt","schemaVersion"]);
   assert.ok(!JSON.stringify([...records]).includes(token));
   result={...result,appId:"wrong"};
-  await assert.rejects(a.verifyAppCheck("synthetic-limited-use-token-002"),/invalid-privacy-app-check/);
+  await assert.rejects(a.verifyAppCheck("synthetic-limited-use-token-002"),{name:"PolicyError",code:"unauthenticated"});
   result={...result,appId:DELETION_APP,alreadyConsumed:true};
-  await assert.rejects(a.verifyAppCheck("synthetic-limited-use-token-003"),/invalid-privacy-app-check/);
+  await assert.rejects(a.verifyAppCheck("synthetic-limited-use-token-003"),{name:"PolicyError",code:"unauthenticated"});
   assert.equal(records.size,1);
 });
 
