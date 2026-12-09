@@ -48,7 +48,8 @@ test('defaults closed: never creates a doc or recommendation without an explicit
   });
   expect(privacy).toHaveAttribute('aria-expanded','false');
   fireEvent.click(privacy);
-  expect(screen.getByText(/не дают автоматического доступа/)).toBeInTheDocument();
+  expect(screen.getByText(/Другие сеансы, дневник, профиль и цели/)).toBeInTheDocument();
+  expect(screen.getByRole('checkbox',{name:/Контекст текущего сеанса/})).toBeChecked();
   expect(doc).toHaveBeenCalledWith(
     expect.anything(), 'artifacts/reflect-8fdc8/users/synthetic-owner/aiSettings/preferences'
   );
