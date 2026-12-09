@@ -24,7 +24,7 @@ test("shared trust verifies revoked auth and rejects repeated app check token",a
  const {opts,calls,uid}=fixture();const trust=createAccountRuntimeTrust(opts);
  assert.equal((await trust.verifyAuth("fixture")).uid,uid);assert.deepEqual(calls,[true]);
  const token="synthetic-app-check-token-0001";
- await trust.verifyAppCheck(token);await assert.rejects(trust.verifyAppCheck(token));
+ await trust.verifyAppCheck(token);await assert.rejects(trust.verifyAppCheck(token),{name:"PolicyError",code:"unauthenticated"});
 });
 test("AI entitlement is fenced while privacy authorization remains independent",async()=>{
  const {opts,uid,records,reads,now}=fixture();const trust=createAccountRuntimeTrust(opts);
@@ -36,4 +36,13 @@ test("AI entitlement is fenced while privacy authorization remains independent",
  assert.equal(await trust.authorizeAccount({uid}),false);
  assert.deepEqual(reads,[root+"accountRevocations/"+uid]);
  assert.equal(await trust.authorizePrivacyAccount({uid}),true);
+});
+
+test("SDK consumed marker is typed denial; SDK outage is not typed denial",async()=>{
+ const {opts}=fixture();
+ const token="synthetic-app-check-token-0002";
+ opts.appCheck.verifyToken=async()=>({appId,alreadyConsumed:true});
+ await assert.rejects(createAccountRuntimeTrust(opts).verifyAppCheck(token),{name:"PolicyError",code:"unauthenticated"});
+ opts.appCheck.verifyToken=async()=>{throw Error("synthetic-sdk-outage");};
+ await assert.rejects(createAccountRuntimeTrust(opts).verifyAppCheck(token),{message:"synthetic-sdk-outage"});
 });
