@@ -214,7 +214,8 @@ function createMemoryReplyExecutor({
         model: reply.model, actualUsdTicks: reply.actualUsdTicks,
         estimatedUsd: reply.estimatedUsdFromPublishedRates,
         persistedByServer: true, sourceTurnId: attempt.sourceTurnId,
-        historyUsed: true, excerptCount: checked.turns.length
+        historyUsed: true, excerptCount: checked.turns.length,
+        ...(envelope.currentSessionContext===true&&checked.coverage?{contextCoverage:checked.coverage}:{})
       });
     } catch (error) {
       // Even if the receipt was already marked as potentially billable,

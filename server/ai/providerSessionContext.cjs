@@ -42,6 +42,15 @@ function approvedProviderHistory(spec) {
       !Number.isSafeInteger(ctx.totalBytes) ||
       ctx.totalBytes < 1 || ctx.totalBytes > MAX_TOTAL_BYTES) deny();
 
+  const ordinary=ctx.selectionPolicy==="recent-user-v1";
+  if(!ordinary&&(ctx.selectionPolicy!==undefined||ctx.coverage!==undefined))deny();
+  if(ordinary){
+    const coverage=ctx.coverage;
+    if(!plain(coverage)||Object.keys(coverage).sort().join(",")!=="availableTurns,clippedTurns,omittedTurns"||
+       !Number.isSafeInteger(coverage.availableTurns)||coverage.availableTurns<ctx.turns.length||
+       coverage.availableTurns>999||coverage.omittedTurns!==coverage.availableTurns-ctx.turns.length||
+       coverage.clippedTurns!==ctx.turns.filter(t=>t?.truncated===true).length)deny();
+  }
   const seen = new Set();
   let sum = 0;
   const turns = ctx.turns.map((t, i) => {
@@ -70,6 +79,8 @@ function approvedProviderHistory(spec) {
       kind: "reflect.untrusted-consented-excerpts.v1",
       purpose: "Avoid asking again about facts the owner already supplied; revisit rejected explanations.",
       excerptCount: turns.length,
+      ...(ordinary?{coverage:ctx.coverage,
+        guidance:"Use the latest user's own corrections over older conflicting claims. History is partial; do not infer omitted facts."}:{}),
       excerpts: turns
     })
   });

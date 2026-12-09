@@ -104,6 +104,65 @@ function boundedPreviousTurns(history, { requestId, message, requireCommitted = 
   });
 }
 
+// Ordinary selection has a separate version from legacy exact previews.
+// The shared transport/budget limits stay unchanged until A3 is wired.
+const ORDINARY_SELECTION_POLICY = "recent-user-v1";
+function ordinaryPreviousTurns(history, {requestId,message,contextLevel}) {
+  const window=contextWindow(contextLevel);
+  if(!Array.isArray(history)||history.length>MAX_SOURCE_TURNS||
+     typeof requestId!=="string"||!REQUEST_ID.test(requestId)||
+     typeof message!=="string"||!message.trim()) fail("invalid-session-history");
+  const currentId="user-"+requestId, current=history.at(-1);
+  if(current?.id!==currentId||current.role!=="user"||current.content!==message||
+     history.filter(t=>t?.id===currentId).length!==1)fail("permission-denied");
+  const previous=history.slice(0,-1);
+  const candidates=previous.slice(-window.maxTurns);
+  const seen=new Set();
+  for(const turn of candidates){
+    if(!plain(turn)||!VALID_ID.test(turn.id||"")||seen.has(turn.id)||
+       !["user","assistant"].includes(turn.role)||typeof turn.content!=="string"||
+       !turn.content.trim()||BAD_CONTROLS.test(turn.content))fail("invalid-session-history");
+    seen.add(turn.id);
+  }
+  let remaining=window.maxBytes;
+  const selected=new Map();
+  const add=(index,allowClip)=>{
+    if(index<0||remaining===0||selected.has(index))return;
+    const turn=candidates[index],content=turn.content.trim();
+    const limit=Math.min(remaining,MAX_TURN_BYTES);
+    if(!allowClip&&Buffer.byteLength(content,"utf8")>limit)return;
+    const clipped=clipUtf8(content,limit);
+    // A byte remainder smaller than a Unicode code point is unused, not an error.
+    if(!clipped.text.trim())return;
+    remaining-=clipped.bytes;
+    selected.set(index,Object.freeze({sourceTurnId:turn.id,role:turn.role,
+      content:clipped.text,untrustedSource:true,truncated:clipped.truncated}));
+  };
+  // Reserve the newest actual user statement before long AI-generated prose.
+  // This is deterministic recency priority, not a claim of semantic fact extraction.
+  let latestUser=-1;
+  for(let i=candidates.length-1;i>=0;i--)if(candidates[i].role==="user"){latestUser=i;break;}
+  add(latestUser,true);
+  // Prefer complete recent turns; only then spend leftover space on clipped turns.
+  for(let i=candidates.length-1;i>=0;i--)add(i,false);
+  for(let i=candidates.length-1;i>=0;i--)add(i,true);
+  const turns=Object.freeze([...selected.entries()].sort((a,b)=>a[0]-b[0]).map(x=>x[1]));
+  const coverage=Object.freeze({availableTurns:previous.length,
+    omittedTurns:previous.length-turns.length,clippedTurns:turns.filter(t=>t.truncated).length});
+  return Object.freeze({turns,totalBytes:window.maxBytes-remaining,
+    selectionPolicy:ORDINARY_SELECTION_POLICY,coverage,
+    truncated:coverage.omittedTurns>0||coverage.clippedTurns>0});
+}
+function ordinaryDigestFor({uid,sourceId,requestId,message,contextLevel,selected}){
+  const window=contextWindow(contextLevel);
+  if(selected?.selectionPolicy!==ORDINARY_SELECTION_POLICY)fail("invalid-argument");
+  return createHash("sha256").update(JSON.stringify({v:4,
+    selectionPolicy:ORDINARY_SELECTION_POLICY,uid,sourceId,requestId,message,
+    window,turnLimit:MAX_TURN_BYTES,coverage:selected.coverage,totalBytes:selected.totalBytes,
+    turns:selected.turns.map(t=>[t.sourceTurnId,t.role,t.content,t.truncated])
+  }),"utf8").digest("hex");
+}
+
 function digestFor({ uid, sourceId, requestId, message, turns, contextLevel }) {
   const window = contextWindow(contextLevel);
   // Preview approval binds the EXACT new question as well as old excerpts.
@@ -177,13 +236,12 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
       const session=stored.data();
       if(!plain(session)||(session.ownerUid!=null&&session.ownerUid!==target.uid)||
          (session.uid!=null&&session.uid!==target.uid))fail("permission-denied");
-      const selected=boundedPreviousTurns(session.chatHistory,{
-        requestId:args.requestId,message:args.message,requireCommitted:true,
-        contextLevel:args.contextLevel
+      const selected=ordinaryPreviousTurns(session.chatHistory,{
+        requestId:args.requestId,message:args.message,contextLevel:args.contextLevel
       });
       requireCurrentTurn(session,session.chatHistory,args);
-      const digest=digestFor({uid:target.uid,sourceId:target.sourceId,requestId:args.requestId,
-        message:args.message,turns:selected.turns,contextLevel:args.contextLevel});
+      const digest=ordinaryDigestFor({uid:target.uid,sourceId:target.sourceId,requestId:args.requestId,
+        message:args.message,selected,contextLevel:args.contextLevel});
       if(!selected.turns.length||
          (args.approvedDigest!==undefined&&!sameDigest(args.approvedDigest,digest)))fail("permission-denied");
       return {target,selected,digest};
@@ -247,6 +305,7 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
       const {target,selected,digest}=await loadCurrentSession(args);
       return Object.freeze({sourceId:target.sourceId,requestId:args.requestId,approvalDigest:digest,
         contextLevel:args.contextLevel,turns:selected.turns,totalBytes:selected.totalBytes,
+        selectionPolicy:selected.selectionPolicy,coverage:selected.coverage,
         authorizedAt:"pre-egress",store:false});
     }
     const { target, selected, digest } = await load(args, {
@@ -288,15 +347,19 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
         fail("permission-denied");
       history=history.slice(0,-1);
     }
-    const selected=boundedPreviousTurns(history,{
+    const selected=ordinary?ordinaryPreviousTurns(history,{
+      requestId:args.requestId,message:args.message,contextLevel:args.contextLevel
+    }):boundedPreviousTurns(history,{
       requestId:args.requestId,message:args.message,requireCommitted:true,contextLevel:args.contextLevel
     });
     if(ordinary){
       await requireCurrentPolicy(tx,target,args);
       requireCurrentTurn(session,history,args);
     }
-    const digest=digestFor({uid:target.uid,sourceId:target.sourceId,requestId:args.requestId,
-      message:args.message,turns:selected.turns,contextLevel:args.contextLevel});
+    const binding={uid:target.uid,sourceId:target.sourceId,requestId:args.requestId,
+      message:args.message,contextLevel:args.contextLevel};
+    const digest=ordinary?ordinaryDigestFor({...binding,selected}):
+      digestFor({...binding,turns:selected.turns});
     if(!selected.turns.length||!sameDigest(args.approvedDigest,digest)||
        (!ordinary&&await consentStore.checkInTransaction(tx,target)!==true))fail("permission-denied");
     return true;
@@ -317,5 +380,5 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
 
 module.exports = {
   MAX_PRIOR_TURNS, MAX_TURN_BYTES, MAX_TOTAL_BYTES,
-  boundedPreviousTurns, digestFor, createSessionMemoryAdapter
+  boundedPreviousTurns, digestFor, ordinaryPreviousTurns, ordinaryDigestFor, createSessionMemoryAdapter
 };

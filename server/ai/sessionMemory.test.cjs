@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  boundedPreviousTurns, digestFor, createSessionMemoryAdapter,
+  boundedPreviousTurns, digestFor, ordinaryPreviousTurns, ordinaryDigestFor, createSessionMemoryAdapter,
   MAX_PRIOR_TURNS, MAX_TOTAL_BYTES
 } = require("./sessionMemory.cjs");
 
@@ -290,4 +290,44 @@ test("C1 default continuation: committed same-session intent, private scope, int
   docs.set(source,{ownerUid:principal.uid,chatHistory:history});
   await denied(()=>adapter.authorize({...ordinary,grantId:args.grantId}));
   await denied(()=>adapter.authorize({...ordinary,contextLevel:"optimal"}));
+});
+
+
+test("C1 A1/A2 ordinary selection preserves recent user correction and legacy exact preview",()=>{
+  const history=[userTurn("old","Срок 6 часов"),userTurn("correction","Теперь 4 часа, форма не работает."),
+    assistantTurn("verbose","А".repeat(1000)),current()];
+  const input={requestId:args.requestId,message:args.message,contextLevel:"optimal"};
+  const selected=ordinaryPreviousTurns(history,input);
+  assert.equal(selected.turns[0].content,"Теперь 4 часа, форма не работает.");
+  assert.deepEqual(selected.coverage,{availableTurns:3,omittedTurns:1,clippedTurns:1});
+  assert.equal(selected.selectionPolicy,"recent-user-v1");
+  assert(selected.totalBytes<=400);
+  const legacy=boundedPreviousTurns(history,{...input,requireCommitted:true});
+  const binding={uid:principal.uid,sourceId:args.sourceId,...input};
+  assert.notEqual(ordinaryDigestFor({...binding,selected}),digestFor({...binding,turns:legacy.turns}));
+  assert.equal(digestFor({...binding,turns:legacy.turns}),digestFor({...binding,turns:legacy.turns}));
+  const next=ordinaryPreviousTurns([history[0],userTurn("correction","Теперь 2 часа."),history[2],current()],input);
+  assert.notEqual(ordinaryDigestFor({...binding,selected}),ordinaryDigestFor({...binding,selected:next}));
+  const {approvedProviderHistory}=require("./providerSessionContext.cjs");
+  const ctx={sourceId:args.sourceId,requestId:args.requestId,approvalDigest:ordinaryDigestFor({...binding,selected}),
+    authorizedAt:"pre-egress",store:false,...selected};
+  const quote=JSON.parse(approvedProviderHistory({sourceId:args.sourceId,requestId:args.requestId,authorizedContext:ctx}).content);
+  assert.deepEqual(quote.coverage,selected.coverage);
+  assert.equal(quote.excerpts[0].quote,selected.turns[0].content);
+  assert.throws(()=>approvedProviderHistory({sourceId:args.sourceId,requestId:args.requestId,
+    authorizedContext:{...ctx,coverage:{...ctx.coverage,omittedTurns:0}}}),{code:"permission-denied"});
+});
+test("C1 A2 ordinary UTF-8 remainder, chronological complete turns and empty history",()=>{
+  const input={requestId:args.requestId,message:args.message,contextLevel:"optimal"};
+  const selected=ordinaryPreviousTurns([assistantTurn("wide","😀".repeat(200)),
+    userTurn("latest","x".repeat(299)),current()],input);
+  assert.equal(selected.turns.length,2);
+  assert.equal(selected.turns[0].content,"😀".repeat(25));
+  assert.equal(selected.totalBytes,399);
+  assert.equal(selected.turns[1].content.length,299);
+  assert.equal(selected.coverage.clippedTurns,1);
+  const empty=ordinaryPreviousTurns([current()],input);
+  assert.deepEqual(empty.coverage,{availableTurns:0,omittedTurns:0,clippedTurns:0});
+  assert.equal(empty.totalBytes,0);
+  assert.throws(()=>ordinaryPreviousTurns([current(),current()],input),{code:"permission-denied"});
 });
