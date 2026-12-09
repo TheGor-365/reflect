@@ -81,7 +81,7 @@ function planMoneyReservation({
 
 // Full-wire estimates use uncached published rates; no discount assumed.
 // Integer ticks per token (USD 1 = 10^10 ticks). Not a provider-side cap.
-const { INPUT_USD_PER_MILLION, OUTPUT_USD_PER_MILLION } = require("./xaiContract.cjs");
+const { MODEL, INPUT_USD_PER_MILLION, OUTPUT_USD_PER_MILLION } = require("./xaiContract.cjs");
 function estimateReservationTicks(inputTokens, outputTokens) {
   if(!positiveTicks(inputTokens)||!positiveTicks(outputTokens))fail("invalid-budget-state");
   const inputRate=INPUT_USD_PER_MILLION*TICKS_PER_USD/1000000;
@@ -98,6 +98,21 @@ function normalizeObservedUsage(usage) {
      !nonnegativeTicks(usage.inputTokens+usage.outputTokens))fail("invalid-budget-state");
   return Object.freeze({inputTokens:usage.inputTokens,outputTokens:usage.outputTokens});
 }
+// A terminal response's numeric receipt is independent of answer validity.
+// Called only after bounded JSON reading on the locked provider HTTP 200 path.
+// Never infer settlement from HTTP errors, cancellation, other models, or
+// nonterminal/malformed envelopes. Missing/invalid charge remains unknown.
+function readTerminalReceipt(payload) {
+  if(!plain(payload)||payload.model!==MODEL||
+     !["completed","incomplete"].includes(payload.status)||!plain(payload.usage))return null;
+  let actualUsdTicks=null, actualUsage=null;
+  try{actualUsdTicks=readProviderCharge(payload.usage).actualUsdTicks;}catch{}
+  try{actualUsage=normalizeObservedUsage({inputTokens:payload.usage.input_tokens,
+    outputTokens:payload.usage.output_tokens});}catch{}
+  return Object.freeze({actualUsdTicks,actualUsage});
+}
+const NO_DISPATCH_SETTLEMENT=Object.freeze({actualUsdTicks:0,
+  actualUsage:Object.freeze({inputTokens:0,outputTokens:0}),certifiedNoDispatch:true});
 // Replace exactly one known hold with the observed amount. Refuse corrupted
 // or missing aggregates rather than reset or clamp existing balances.
 function replaceReservation(total, reserved, actual) {
@@ -107,5 +122,5 @@ function replaceReservation(total, reserved, actual) {
 }
 module.exports = {
   TICKS_PER_USD, readProviderCharge, planMoneyReservation,
-  estimateReservationTicks, normalizeObservedUsage, replaceReservation
+  estimateReservationTicks, normalizeObservedUsage, replaceReservation, readTerminalReceipt, NO_DISPATCH_SETTLEMENT
 };

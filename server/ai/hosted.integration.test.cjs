@@ -235,6 +235,24 @@ test("wrong project fails closed before contacting Firestore", () => {
   }), denied("unsafe-environment"));
 });
 
+test("A4 single-message pre-dispatch refusal and rejected terminal answer reconcile on exact day",async()=>{
+ const time=NOW+3*86400000;
+ for(const mode of ["no-dispatch","rejected"]){
+  let calls=0;const id=unique();
+  const handler=create({clock:()=>time,secret:()=>mode==="no-dispatch"?"invalid":KEY,
+   transport:async()=>{calls++;return new Response(JSON.stringify({model:"grok-4.3",status:"completed",output:[],
+    usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:195000}}),{status:200,headers:{"content-type":"application/json"}});}});
+  await assert.rejects(handler(ctx(id)),denied(mode==="no-dispatch"?"unavailable":"invalid-provider-response"));
+  const entry=(await root.collection("requestLedger").doc(hash("request\0"+UID+"\0"+id)).get()).data();
+  assert.equal(entry.status,"failed");assert.equal(entry.actualUsdTicks,mode==="no-dispatch"?0:195000);
+  assert.equal(entry.settlementState,mode==="no-dispatch"?"not-dispatched":"actual-settled");
+  assert.equal(calls,mode==="no-dispatch"?0:1);
+  const owner=(await root.collection("ownerDays").doc(hash("owner\0"+UID+"\0"+entry.day)).get()).data();
+  assert.equal(owner.moneyTicks,mode==="no-dispatch"?0:195000);
+  assert.equal(owner.reservedTokens,mode==="no-dispatch"?0:148);
+ }
+});
+
 // M3d.1: signed owner-only preview, explicit grant and no-provider fixtures.
 require("./sessionMemoryPreviewHttp.test.cjs");
 

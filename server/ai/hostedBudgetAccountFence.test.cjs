@@ -301,3 +301,28 @@ test("A4 invalid server rate configuration fails before transactional writes",as
  await assert.rejects(f.api.reserve(ordinaryInput),{code:"unsafe-environment"});
  assert.deepEqual(f.reads,[]);assert.equal(f.docs.size,1);
 });
+
+test("A4 certified no-dispatch releases exactly one hold without releasing request rate",async()=>{
+ const {NO_DISPATCH_SETTLEMENT}=require("./xaiCost.cjs");
+ const f=fixture();await f.api.reserve(ordinaryInput);const k=records(f);
+ const zero=receipt({status:"failed",...NO_DISPATCH_SETTLEMENT});
+ await f.api.finish(zero);
+ assert.equal(f.docs.get(k.ledger).settlementState,"not-dispatched");
+ assert.equal(f.docs.get(k.ledger).certifiedNoDispatch,true);
+ for(const key of [k.owner,k.global]){
+  assert.equal(f.docs.get(key).moneyTicks,0);assert.equal(f.docs.get(key).reservedTokens,0);
+ }
+ assert.equal(f.docs.get(k.owner).count,1);assert.equal(f.docs.get(k.global).rateTrackedCount,1);
+ const after=structuredClone(f.docs);
+ await f.api.finish(zero);assert.deepEqual(f.docs,after);
+ await assert.rejects(f.api.finish({...zero,certifiedNoDispatch:false}),{code:"already-exists"});
+ await assert.rejects(f.api.reserve(ordinaryInput),{code:"already-exists"});
+ assert.deepEqual(f.docs,after);
+ const other=fixture();await other.api.reserve(ordinaryInput);const before=structuredClone(other.docs);
+ for(const invalid of [{...zero,status:"completed"},{...zero,actualUsdTicks:1},{...zero,actualUsage:null},
+  {...zero,actualUsage:{inputTokens:1,outputTokens:0}},{...zero,certifiedNoDispatch:"yes"}])
+  await assert.rejects(other.api.finish(invalid),{code:"invalid-argument"});
+ assert.deepEqual(other.docs,before);
+ const old=fixture();await old.api.reserve(input);
+ await assert.rejects(old.api.finish(zero),{code:"invalid-budget-state"});
+});

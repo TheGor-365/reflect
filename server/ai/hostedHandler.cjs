@@ -7,6 +7,7 @@
  * Neither a transcript nor profile is loaded from Firestore.
  */
 const { PolicyError, validateRequest, CONSENT_VERSION } = require("./policy.cjs");
+const { NO_DISPATCH_SETTLEMENT } = require("./xaiCost.cjs");
 const { createXaiProviderAdapter, prepareXaiRequest } = require("./xaiProviderAdapter.cjs");
 const { createHostedBudget, MAX_MESSAGE_BYTES } = require("./hostedBudget.cjs");
 const { VERSION, normalizeSettings } = require("./interactionContract.cjs");
@@ -171,17 +172,22 @@ function createHostedHandler({
       }
       throw error;
     }
-    let observedCharge=null, observedUsage=null, budgetClosed=false, transportStarted=false;
+    let observedCharge=null, observedUsage=null, budgetClosed=false;
+    let providerAttempted=false;
     try {
       // If the private receipt cannot be marked "potentially billable",
       // fail BEFORE contacting xAI. No silent automatic provider retry.
       if (recovery) await recovery.providerStarted(attempt);
+      // This concrete adapter synchronously marks the transport boundary
+      // even in legacy unfenced mode; this does not grant owner authorization.
       const value = await adapter.invoke(input.message, settings, null,
         evidenceV2Enabled ? {
           sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
         } : null, accountFenceEnabled ? input.uid : undefined,
-        lifecycle ? ()=>{transportStarted=true;lifecycle.markDispatched();} : null,
-        null,prepared.bodySha256);
+        ()=>{providerAttempted=true;lifecycle?.markDispatched();},
+        null,prepared.bodySha256,receipt=>{
+          observedCharge=receipt.actualUsdTicks;observedUsage=receipt.actualUsage;
+        });
       // A validated upstream charge is independent of local persistence.
       observedCharge=value.actualUsdTicks ?? null;
       observedUsage=value.usage ?? null;
@@ -221,14 +227,15 @@ function createHostedHandler({
       // without that boundary remain conservative; a crash remains unknown.
       // No automatic second invocation.
       if (recovery) {
-        try { await recovery.finishFailed(attempt, { beforeProvider: Boolean(lifecycle)&&!transportStarted, error }); }
+        try { await recovery.finishFailed(attempt, { beforeProvider: !providerAttempted, error }); }
         catch { /* status endpoint reports stale/unknown without granting retries */ }
       }
       if(!budgetClosed){
         try {
           await budget.finish({
             uid: input.uid, requestId: input.requestId,
-            status: "failed", nowMs: clock(), actualUsdTicks: observedCharge,actualUsage:observedUsage
+            status: "failed", nowMs: clock(),
+            ...(!providerAttempted?NO_DISPATCH_SETTLEMENT:{actualUsdTicks:observedCharge,actualUsage:observedUsage})
           });
           budgetClosed=true;
         } catch { /* full reserve is retained; no retry budget is freed */ }

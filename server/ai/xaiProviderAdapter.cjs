@@ -22,7 +22,7 @@
 const { createHash } = require("node:crypto");
 const { PolicyError, LIMITS, assertAssembledFootprint, assertOrdinaryFootprint } = require("./policy.cjs");
 const { ORDINARY_SELECTION_POLICY } = require("./contextLevels.cjs");
-const { readProviderCharge } = require("./xaiCost.cjs");
+const { readProviderCharge, readTerminalReceipt } = require("./xaiCost.cjs");
 const { buildRequest, parseInteraction } = require("./interactionContract.cjs");
 const evidenceV2 = require("./interactionEvidenceV2.cjs");
 const { isEvidenceSnapshot } = require("./ownerEvidenceV2.cjs");
@@ -212,12 +212,13 @@ function createXaiProviderAdapter({
 
   async function invoke(message, interactionConfig = null, consentedContext = null,
     turnEvidence = null, ownerUid = undefined, onTransportStart = null,
-    reauthorizeContext = null, expectedBodySha256 = null) {
+    reauthorizeContext = null, expectedBodySha256 = null, onObservedReceipt = null) {
+    if(onObservedReceipt!==null&&typeof onObservedReceipt!=="function")fail("unsafe-environment");
     // Only a trusted server caller may supply this final authorization.
     // It does not constitute a lock across the external provider boundary.
     if(reauthorizeContext!==null&&(typeof reauthorizeContext!=="function"||consentedContext===null))
       fail("unsafe-environment");
-    if(onTransportStart!==null&&(typeof onTransportStart!=="function"||requireOwnerActive===null))
+    if(onTransportStart!==null&&typeof onTransportStart!=="function")
       fail("unsafe-environment");
     if(requireOwnerActive !== null && (typeof ownerUid!=="string" || !/^[A-Za-z0-9_-]{1,128}$/.test(ownerUid))) fail("permission-denied");
     if(requireOwnerActive === null && ownerUid !== undefined) fail("unsafe-environment");
@@ -372,6 +373,11 @@ function createXaiProviderAdapter({
       classifyInvalidProvider(error instanceof PolicyError
         ? error : new PolicyError("invalid-provider-response"), "transport-shape");
     }
+    // Copy only independently validated numeric billing metadata before
+    // semantic parsing or subsequent access checks can reject delivery.
+    // Do not read a body already discarded by a revocation/abort boundary.
+    const receipt=readTerminalReceipt(payload);
+    if(receipt!==null)onObservedReceipt?.(receipt);
     // An HTTP 200 with status=incomplete is not a completed model answer.
     // xAI explicitly documents this possible result under output limits.
     if (payload?.status === "incomplete") {

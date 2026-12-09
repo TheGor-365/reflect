@@ -441,10 +441,11 @@ async function integratedMemoryReply(){
     assert.deepEqual((await session.get()).data(),committed);
    }
    if(mode==="inflight")assert.equal(abortObserved,true);
-   assert.equal(entry.status,"failed");assert.equal(entry.actualUsdTicks,null);
+   assert.equal(entry.status,"failed");assert.equal(entry.actualUsdTicks,mode==="revoked"?0:null);
+   assert.equal(entry.settlementState,mode==="revoked"?"not-dispatched":"unknown-hold");
    // Revocation during secret resolution is before the trusted transport
    // boundary. In-flight revocation/deletion remain potentially billable
-   // and retain their admission ticket. All failed reserves stay held.
+   // and retain their admission ticket. Only certified pre-dispatch releases its hold.
    assert.equal(record.billedPossible,mode!=="revoked",mode);
    assert.equal(record.status,mode==="revoked"?"failed_before_provider":"failed_after_provider",mode);
   }

@@ -18,6 +18,7 @@
  * Unknown provider outcomes are potentially billable and NEVER auto-retried.
  */
 const { PolicyError, validateRequest, assertOrdinaryFootprint } = require("./policy.cjs");
+const { NO_DISPATCH_SETTLEMENT } = require("./xaiCost.cjs");
 const { createHostedBudget, MAX_MESSAGE_BYTES } = require("./hostedBudget.cjs");
 const { createAiTurnRecovery } = require("./aiTurnRecovery.cjs");
 const { createSessionMemoryAdapter } = require("./sessionMemory.cjs");
@@ -193,7 +194,7 @@ function createMemoryReplyExecutor({
       // Last privileged read immediately before adapter.invoke: session
       // content, current turn, source owner and grant must still match.
       checked = await memory.authorize(target);
-      const preciseDispatch=Boolean(lifecycle)&&hasTransportBoundary(adapter)&&requireOwnerActive!==null;
+      const preciseDispatch=hasTransportBoundary(adapter);
       providerAttempted = !preciseDispatch;
       // Unknown/injected adapters cannot certify that transport was never invoked.
       if(!preciseDispatch)lifecycle?.markDispatched();
@@ -213,8 +214,10 @@ function createMemoryReplyExecutor({
       }, evidenceV2Enabled ? {
         sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
       } : null, requireOwnerActive ? uid : undefined,
-      preciseDispatch ? ()=>{providerAttempted=true;lifecycle.markDispatched();} : null,
-      reauthorizeContext,prepared.bodySha256);
+      preciseDispatch ? ()=>{providerAttempted=true;lifecycle?.markDispatched();} : null,
+      reauthorizeContext,prepared.bodySha256,hasTransportBoundary(adapter)?receipt=>{
+        observedCharge=receipt.actualUsdTicks;observedUsage=receipt.actualUsage;
+      }:null);
       // A validated provider receipt is independent of local persistence or delivery.
       observedCharge=reply.actualUsdTicks ?? null;
       observedUsage=reply.usage ?? null;
@@ -262,8 +265,7 @@ function createMemoryReplyExecutor({
         try {
           await budget.finish({
             uid, requestId: input.requestId, status: "failed", nowMs: clock(),
-            actualUsdTicks: observedCharge,
-            actualUsage:observedUsage
+            ...(!providerAttempted?NO_DISPATCH_SETTLEMENT:{actualUsdTicks:observedCharge,actualUsage:observedUsage})
           });
           budgetClosed=true;
         } catch { /* Full reservation is retained. */ }

@@ -185,10 +185,10 @@ test("R2 real SDK shared budget and legacy/recovery cross-route replay",{timeout
   for(const ref of ledgerRefs){
    const entry=(await ref.get()).data();
    assert.equal(entry.status,"completed");assert.equal(entry.actualUsdTicks,195000);
-   assert.equal(entry.reservedUsdTicks,LIMITS_TICKS.maxPerRequestTicks);
+   assert.equal(entry.reservedUsdTicks,require("../ai/xaiCost.cjs").estimateReservationTicks(entry.assembledRequestFootprint.estimatedInputTokens,entry.assembledRequestFootprint.maxOutputTokens));
   }
   const ownerData=(await owner.get()).data(),globalData=(await global.get()).data();
-  assert.equal(ownerData.count,2);assert.equal(ownerData.moneyTicks,2*LIMITS_TICKS.maxPerRequestTicks);
+  assert.equal(ownerData.count,2);assert.equal(ownerData.moneyTicks,390000);assert.equal(ownerData.reservedTokens,296);
   assert.equal(globalData.moneyTicks,ownerData.moneyTicks);
   assert.equal(globalData.reservedTokens,ownerData.reservedTokens);
   assert.equal((await db.collection(root+"requestLedger").get()).size,2);
@@ -243,13 +243,13 @@ test("C1 S4 standard recovery preserves known cost after secure session deletion
   assert.equal((await guard.get()).data().provenanceRevoked,true);
   const row=(await ledger.get()).data();
   assert.equal(row.status,"failed");assert.equal(row.actualUsdTicks,charge);
-  assert.equal(row.reservedUsdTicks,LIMITS_TICKS.maxPerRequestTicks);assert.equal(row.overReserved,true);
-  assert.equal((await flag.get()).data().enabled,false);
-  assert.equal((await flag.get()).data().reason,"over-reservation");
+  assert.equal(row.reservedUsdTicks,require("../ai/xaiCost.cjs").estimateReservationTicks(row.assembledRequestFootprint.estimatedInputTokens,row.assembledRequestFootprint.maxOutputTokens));assert.equal(row.overReserved,true);
+  assert.equal((await flag.get()).data().enabled,true);
+  assert.equal(row.settlementState,"actual-exceeds-reserve");
   assert.equal((await receipt.get()).data().status,"failed_after_provider");
   assert.equal((await receipt.get()).data().billedPossible,true);
-  assert.equal((await owner.get()).data().moneyTicks,LIMITS_TICKS.maxPerRequestTicks);
-  assert.equal((await global.get()).data().moneyTicks,LIMITS_TICKS.maxPerRequestTicks);
+  assert.equal((await owner.get()).data().moneyTicks,charge);
+  assert.equal((await global.get()).data().moneyTicks,charge);
   await assert.rejects(()=>handler(request),{code:"permission-denied"});
   assert.equal(calls,1);assert.deepEqual((await ledger.get()).data(),row);
   assert.doesNotMatch(JSON.stringify(row),/Synthetic|xai-/);
@@ -386,7 +386,7 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
   assert.equal((await owner.get()).data().count,2);
   const ownerBudget=(await owner.get()).data(),globalBudget=(await global.get()).data();
   const {LIMITS_TICKS}=require("../ai/hostedBudget.cjs");
-  assert.equal(ownerBudget.moneyTicks,2*LIMITS_TICKS.maxPerRequestTicks);
+  assert.equal(ownerBudget.moneyTicks,390000);assert.equal(ownerBudget.reservedTokens,296);
   assert.equal(globalBudget.moneyTicks,ownerBudget.moneyTicks);
   assert.equal(globalBudget.reservedTokens,ownerBudget.reservedTokens);
   assert.deepEqual((await admission.get()).data().active,[]);
@@ -413,7 +413,7 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
   assert.equal((await receipts[3].get()).exists,false);
   assert.equal((await ledger[3].get()).exists,false);
   assert.equal((await owner.get()).data().count,3);
-  assert.equal((await global.get()).data().moneyTicks,3*LIMITS_TICKS.maxPerRequestTicks);
+  assert.equal((await global.get()).data().moneyTicks,390000+(await ledger[2].get()).data().reservedUsdTicks);
   console.log("C1_S3_SYNTHETIC_AI_HTTP_COMPOSITION_PASS");
   console.log("C1_S4_SCOPED_UNKNOWN_CHARGE_STOPS_DISPATCH_PASS");
   console.log("C1_S3_SYNTHETIC_EGRESS_SCOPE_PASS");

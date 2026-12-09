@@ -206,13 +206,16 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false, quotaEnv=
   // Settlement remains available after revocation. Only new versioned
   // ordinary entries reconcile aggregates; historical entries retain their
   // previous conservative accounting, with no migration or retroactive refund.
-  async function finish({ uid, requestId, status, nowMs, actualUsdTicks = null, actualUsage = null }) {
+  async function finish({ uid, requestId, status, nowMs, actualUsdTicks = null, actualUsage = null, certifiedNoDispatch = false }) {
     if (!["completed", "failed"].includes(status) ||
         (actualUsdTicks !== null && !int(actualUsdTicks)) ||
         !Number.isSafeInteger(nowMs) || nowMs < 0 || nowMs>8640000000000000 ||
         typeof uid!=="string"||uid.length<1||uid.length>128||
         typeof requestId!=="string"||!/^[-A-Za-z0-9_]{12,80}$/.test(requestId))fail("invalid-argument");
     const usage=normalizeObservedUsage(actualUsage);
+    if(typeof certifiedNoDispatch!=="boolean"||(certifiedNoDispatch&&
+      (status!=="failed"||actualUsdTicks!==0||usage?.inputTokens!==0||usage?.outputTokens!==0)))
+      fail("invalid-argument");
     const ref = ledger(uid, requestId);
     return db.runTransaction(async tx => {
       const snap = await tx.get(ref);
@@ -221,6 +224,7 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false, quotaEnv=
       if(state?.accountingVersion===ORDINARY_ACCOUNTING_VERSION){
         if(state.status===status){
           if(state.actualUsdTicks!==actualUsdTicks||
+             (state.certifiedNoDispatch===true)!==certifiedNoDispatch||
              JSON.stringify(normalizeObservedUsage(state.actualUsage))!==JSON.stringify(usage))
             fail("already-exists");
           return;
@@ -250,13 +254,14 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false, quotaEnv=
           tx.update(keys.global,globalPatch);
         }
         tx.update(ref,{status,actualUsdTicks,actualUsage:usage,overReserved,overReservedTokens,
-          settlementState:!known?"unknown-hold":overReserved||overReservedTokens?"actual-exceeds-reserve":"actual-settled",
+          certifiedNoDispatch,
+          settlementState:certifiedNoDispatch?"not-dispatched":!known?"unknown-hold":overReserved||overReservedTokens?"actual-exceeds-reserve":"actual-settled",
           finishedAt:new Date(nowMs)});
         // The aggregate limits govern subsequent admissions; an observed excess
         // is recorded truthfully, never a routine global runtime flag mutation.
         return;
       }
-      if(state?.accountingVersion!==undefined)fail("invalid-budget-state");
+      if(state?.accountingVersion!==undefined||certifiedNoDispatch)fail("invalid-budget-state");
       if (state.status === status) return;
       if (state.status !== "reserved") fail("already-exists");
       tx.update(ref, {

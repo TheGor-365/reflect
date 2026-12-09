@@ -597,3 +597,26 @@ test("adaptive A3 different assembled request fails before credentials or transp
  await adapter.invoke("Синтетическая цель",null,null,null,undefined,null,null,digest);
  assert.equal(keys,1);assert.equal(calls,1);
 });
+
+test("A4 validated terminal receipt reaches trusted accounting before answer rejection",async()=>{
+ for(const mode of ["incomplete","invalid-envelope","invalid-interaction","invalid-cost","foreign-model"]){
+  const usage={input_tokens:120,output_tokens:28,cost_in_usd_ticks:mode==="invalid-cost"?"bad":195000};
+  const payload=reply({usage,...(mode==="incomplete"?{status:"incomplete"}:{}),
+   ...(mode==="invalid-envelope"?{output:[]}:{}),...(mode==="foreign-model"?{model:"other"}:{})});
+  const receipts=[];let dispatches=0;
+  const adapter=createXaiProviderAdapter({readSecret:()=>FAKE_KEY,transport:async()=>success(payload)});
+  await assert.rejects(adapter.invoke("Synthetic",mode==="invalid-interaction"?{schemaVersion:1}:null,
+   null,null,undefined,()=>dispatches++,null,null,x=>receipts.push(x)),denied("invalid-provider-response"));
+  assert.equal(dispatches,1);
+  assert.deepEqual(receipts,mode==="foreign-model"?[]:[{
+   actualUsdTicks:mode==="invalid-cost"?null:195000,actualUsage:{inputTokens:120,outputTokens:28}}]);
+ }
+});
+test("A4 late owner denial retains only already-read receipt, never exposes answer",async()=>{
+ let checks=0,calls=0;
+ const receipts=[];
+ const adapter=createXaiProviderAdapter({readSecret:()=>FAKE_KEY,requireOwnerActive:async()=>++checks<4,
+  transport:async()=>{calls++;return success(reply({usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:195000}}));}});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"fixture-owner",null,null,null,x=>receipts.push(x)),denied("permission-denied"));
+ assert.equal(calls,1);assert.deepEqual(receipts,[{actualUsdTicks:195000,actualUsage:{inputTokens:120,outputTokens:28}}]);
+});

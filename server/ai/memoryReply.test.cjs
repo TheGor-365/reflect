@@ -444,3 +444,27 @@ test("A4 explicit memory keeps exact consented bytes and settles with observed u
  assert.equal(closeouts.length,1);assert.deepEqual(closeouts[0].actualUsage,usage);
  assert.equal(closeouts[0].actualUsdTicks,195000);
 });
+
+test("A4 memory failure closes proven local refusal and known rejected response, unknown stays held",async()=>{
+ const {createXaiProviderAdapter}=require("./xaiProviderAdapter.cjs");
+ for(const mode of ["no-dispatch","semantic","unknown","injected"]){
+  const closeouts=[];let calls=0;
+  const adapter=mode==="injected"?{invoke:async()=>{throw new PolicyError("unavailable");}}:
+   createXaiProviderAdapter({readSecret:()=>mode==="no-dispatch"?"invalid":"xai-"+"A".repeat(40),
+    transport:async()=>{
+     calls++;if(mode==="unknown")throw Error("synthetic transport failure");
+     return new Response(JSON.stringify({model:"grok-4.3",status:"completed",output:[],
+      usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:195000}}),
+      {status:200,headers:{"content-type":"application/json"}});
+    }});
+  const h=harness({overrides:{adapter,budget:{reserve:async()=>{},finish:async x=>closeouts.push(x)}}});
+  await assert.rejects(h.handler(req()),{code:mode==="semantic"?"invalid-provider-response":"unavailable"});
+  assert.equal(closeouts.length,1);assert.equal(closeouts[0].status,"failed");
+  assert.equal(closeouts[0].actualUsdTicks,mode==="no-dispatch"?0:mode==="semantic"?195000:null);
+  assert.equal(closeouts[0].certifiedNoDispatch===true,mode==="no-dispatch");
+  assert.deepEqual(closeouts[0].actualUsage,mode==="no-dispatch"?{inputTokens:0,outputTokens:0}:
+   mode==="semantic"?{inputTokens:120,outputTokens:28}:null);
+  assert.equal(calls,["semantic","unknown"].includes(mode)?1:0);
+  assert.ok(!h.events.includes("persistReply"));
+ }
+});
