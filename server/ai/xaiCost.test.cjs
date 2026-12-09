@@ -163,3 +163,9 @@ test("A4 terminal numeric receipt is independent of semantic answer, never infer
  for(const invalid of [null,{}, {...payload,status:"in_progress"},{...payload,model:"other"},{...payload,usage:null}])
   assert.equal(readTerminalReceipt(invalid),null);
 });
+
+test("A4 money admission reports a redacted budget category only",()=>{
+ const {capacityCode}=require("./policy.cjs");
+ assert.throws(()=>plan({reserveTicks:limits.maxPerRequestTicks+1}),
+  e=>denied("resource-exhausted")(e)&&capacityCode(e)==="reflect-budget-limit"&&!Object.keys(e).includes("capacityCategory"));
+});

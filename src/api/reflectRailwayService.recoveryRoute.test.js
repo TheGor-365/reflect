@@ -171,3 +171,14 @@ test('C1 status closure after dispatch discards receipt without retry',async()=>
   }})).rejects.toThrow('account-admission-blocked');
   expect(fetchMock).toHaveBeenCalledOnce();
 });
+
+test('A4 signed reply exposes only known capacity categories, never automatic retry',async()=>{
+ const {getRailwayAnalysis}=await import('./reflectRailwayService');
+ const {AI_CAPACITY_CODES}=await import('./aiCapacityErrors');
+ for(const code of [...AI_CAPACITY_CODES,'PRIVATE_BALANCE']){
+  const fetchMock=vi.fn().mockResolvedValue({status:429,json:async()=>({error:code,private:'never display'})});
+  vi.stubGlobal('fetch',fetchMock);
+  await expect(getRailwayAnalysis(ownerTurn)).rejects.toThrow(code==='PRIVATE_BALANCE'?'ai-request-not-completed':code);
+  expect(fetchMock).toHaveBeenCalledOnce();
+ }
+});

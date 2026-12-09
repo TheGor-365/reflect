@@ -7,7 +7,7 @@ const projectId="reflect-ai-staging",uid="alice",nowMs=1795900000000;
 const marker="_reflectAiPrivate/reflect-8fdc8/accountRevocations/"+uid;
 const flag="_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai";
 const input={uid,requestId:"request-fixture-0001",message:"synthetic",nowMs};
-function fixture(enabled=true,quotaEnv={}){
+function fixture(enabled=true,quotaEnv={},verifySettlementEvidence=null){
  const docs=new Map([[flag,{enabled:true}]]),reads=[];
  let tail=Promise.resolve(),failCommit=false;
  const db={projectId,doc:path=>({path}),collection(path){
@@ -24,7 +24,7 @@ function fixture(enabled=true,quotaEnv={}){
    };
    const next=tail.then(execute,execute);tail=next.catch(()=>{});return next;
  }};
- return {docs,reads,failNextCommit(){failCommit=true;},api:createHostedBudget(db,projectId,{accountFenceEnabled:enabled,quotaEnv})};
+ return {docs,reads,failNextCommit(){failCommit=true;},api:createHostedBudget(db,projectId,{accountFenceEnabled:enabled,quotaEnv,verifySettlementEvidence})};
 }
 test("revoked account cannot reserve new budget",async()=>{
  const f=fixture();f.docs.set(marker,{});const before=structuredClone(f.docs);
@@ -325,4 +325,87 @@ test("A4 certified no-dispatch releases exactly one hold without releasing reque
  assert.deepEqual(other.docs,before);
  const old=fixture();await old.api.reserve(input);
  await assert.rejects(old.api.finish(zero),{code:"invalid-budget-state"});
+});
+
+const reconcileInput={uid,requestId:input.requestId,nowMs:nowMs+86400000};
+const evidenceFor=(target,patch={})=>({requestKey:target.requestKey,day:target.day,evidenceHash:"a".repeat(64),
+ actualUsdTicks:195000,actualUsage:{inputTokens:200,outputTokens:100},...patch});
+async function unknown(f,patch={}){
+ await f.api.reserve(ordinaryInput);
+ await f.api.finish(receipt({status:"failed",actualUsdTicks:null,actualUsage:null,...patch}));
+ return records(f);
+}
+test("A4 unknown hold cannot be reconciled without a configured independent verifier",async()=>{
+ const f=fixture();await unknown(f);const before=structuredClone(f.docs);
+ await assert.rejects(f.api.reconcileUnknown(reconcileInput),{code:"unsafe-environment"});
+ assert.deepEqual(f.docs,before);
+});
+test("A4 verified late receipt reconciles original day once after revocation, no count refund",async()=>{
+ let reads=0;const f=fixture(true,{},async target=>{reads++;return evidenceFor(target);});
+ const k=await unknown(f);const later={...ordinaryInput,requestId:"request-fixture-0002",nowMs:reconcileInput.nowMs};
+ await f.api.reserve(later);const laterDay=new Date(later.nowMs).toISOString().slice(0,10);
+ const other=[...f.docs.entries()].filter(([key,value])=>key!==flag&&value.day===laterDay);
+ const original=f.docs.get(k.ledger);f.docs.set(marker,{});
+ const outcomes=await Promise.all([f.api.reconcileUnknown(reconcileInput),f.api.reconcileUnknown(reconcileInput)]);
+ assert.equal(outcomes.filter(x=>x.status==="reconciled").length,1);
+ assert.equal(outcomes.filter(x=>x.status==="already-reconciled").length,1);assert.equal(reads,2);
+ const row=f.docs.get(k.ledger);
+ assert.equal(row.status,"failed");assert.equal(row.day,original.day);assert.equal(row.actualUsdTicks,195000);
+ assert.equal(row.reservedUsdTicks,original.reservedUsdTicks);assert.deepEqual(row.finishedAt,original.finishedAt);
+ assert.equal(row.settlementState,"actual-settled");assert.equal(row.reconciledEvidenceHash,"a".repeat(64));
+ for(const key of [k.owner,k.global]){
+  assert.equal(f.docs.get(key).moneyTicks,195000);assert.equal(f.docs.get(key).reservedTokens,300);
+ }
+ assert.equal(f.docs.get(k.owner).count,1);assert.equal(f.docs.get(k.global).rateTrackedCount,1);
+ for(const [key,value] of other)assert.deepEqual(f.docs.get(key),value);
+ const after=structuredClone(f.docs);
+ await assert.rejects(f.api.finish(receipt({status:"failed",actualUsdTicks:null,actualUsage:null})),{code:"already-exists"});
+ assert.deepEqual(f.docs,after);
+});
+test("A4 missing, wrong request/day, invalid charge, and conflicting usage do not release unknown holds",async()=>{
+ for(const proof of [()=>null,t=>evidenceFor(t,{requestKey:"wrong"}),t=>evidenceFor(t,{day:"2020-01-01"}),
+  t=>evidenceFor(t,{actualUsdTicks:null}),t=>evidenceFor(t,{actualUsdTicks:-1}),t=>evidenceFor(t,{evidenceHash:"bad"}),
+  t=>evidenceFor(t,{extra:"private"})]){
+  const f=fixture(true,{},proof);await unknown(f);const before=structuredClone(f.docs);
+  await assert.rejects(f.api.reconcileUnknown(reconcileInput),{code:"permission-denied"});
+  assert.deepEqual(f.docs,before);
+ }
+ const f=fixture(true,{},evidenceFor);await unknown(f,{actualUsage:{inputTokens:1,outputTokens:2}});
+ const before=structuredClone(f.docs);
+ await assert.rejects(f.api.reconcileUnknown(reconcileInput),{code:"already-exists"});
+ assert.deepEqual(f.docs,before);
+});
+test("A4 late proof replay across distinct requests is blocked and failed transaction preserves hold",async()=>{
+ let f;let failCommit=true;let charge=195000;
+ f=fixture(true,{},target=>{if(failCommit){failCommit=false;f.failNextCommit();}return evidenceFor(target,{actualUsdTicks:charge});});
+ const k=await unknown(f);const before=structuredClone(f.docs);
+ await assert.rejects(f.api.reconcileUnknown(reconcileInput),/synthetic-commit-failure/);
+ assert.deepEqual(f.docs,before);
+ await f.api.reconcileUnknown(reconcileInput);
+ charge++;const settled=structuredClone(f.docs);
+ await assert.rejects(f.api.reconcileUnknown(reconcileInput),{code:"already-exists"});
+ assert.deepEqual(f.docs,settled);
+ const second={...ordinaryInput,uid:"bob",requestId:"request-fixture-0002"};
+ await f.api.reserve(second);
+ await f.api.finish(receipt({uid:second.uid,requestId:second.requestId,status:"failed",actualUsdTicks:null,actualUsage:null}));
+ const beforeReplay=structuredClone(f.docs);
+ await assert.rejects(f.api.reconcileUnknown({uid:second.uid,requestId:second.requestId,nowMs:nowMs+61000}),{code:"already-exists"});
+ assert.deepEqual(f.docs,beforeReplay);
+ assert.equal(f.docs.get(k.ledger).actualUsdTicks,195000);
+});
+test("A4 late known charge without token evidence preserves token hold and cannot refund historical/reserved entry",async()=>{
+ const f=fixture(true,{},target=>evidenceFor(target,{actualUsdTicks:600000000,actualUsage:null}));
+ const k=await unknown(f);
+ await f.api.reconcileUnknown(reconcileInput);
+ assert.equal(f.docs.get(k.ledger).settlementState,"actual-exceeds-reserve");
+ assert.equal(f.docs.get(k.global).moneyTicks,600000000);
+ assert.equal(f.docs.get(k.global).reservedTokens,2625);
+ assert.equal(f.docs.get(flag).enabled,true);
+ for(const legacy of [true,false]){
+  const other=fixture(true,{},evidenceFor);
+  await other.api.reserve(legacy?input:ordinaryInput);
+  const before=structuredClone(other.docs);
+  await assert.rejects(other.api.reconcileUnknown(reconcileInput),{code:"invalid-budget-state"});
+  assert.deepEqual(other.docs,before);
+ }
 });

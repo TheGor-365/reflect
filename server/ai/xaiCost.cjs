@@ -10,7 +10,7 @@
  * independent provider-side controls. A failed/ambiguous provider request
  * must retain the reservation until reconciliation; never auto-retry.
  */
-const { PolicyError } = require("./policy.cjs");
+const { PolicyError, failCapacity } = require("./policy.cjs");
 
 const TICKS_PER_USD = 10_000_000_000;
 const fail = code => { throw new PolicyError(code); };
@@ -70,7 +70,7 @@ function planMoneyReservation({
   if (reserveTicks > limits.maxPerRequestTicks ||
       owner > limits.maxOwnerDayTicks - reserveTicks ||
       global > limits.maxGlobalDayTicks - reserveTicks) {
-    fail("resource-exhausted");
+    failCapacity("reflect-budget-limit");
   }
   return Object.freeze({
     day, reserveTicks,

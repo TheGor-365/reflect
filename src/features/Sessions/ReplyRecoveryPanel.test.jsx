@@ -217,3 +217,12 @@ test('C1 receipt from prior turn cannot authorize retry in a changed binding',as
   expect(screen.queryByRole('button',{name:'Сгенерировать ответ повторно'})).not.toBeInTheDocument();
   expect(retry).not.toHaveBeenCalled();
 });
+
+test('A4 free recovery diagnosis shows local financial constraint without sending again',async()=>{
+ mocks.status.mockResolvedValueOnce({status:'failed_before_provider',billedPossible:false,
+   canRetry:false,errorCode:'reflect-budget-limit'});
+ const retry=vi.fn();renderPanel(retry);
+ fireEvent.click(screen.getByRole('button',{name:'Проверить статус бесплатно'}));
+ await waitFor(()=>expect(screen.getByRole('note')).toHaveTextContent('Финансовый лимит Reflect'));
+ expect(retry).not.toHaveBeenCalled();expect(mocks.status).toHaveBeenCalledOnce();
+});

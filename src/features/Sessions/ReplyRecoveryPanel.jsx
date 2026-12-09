@@ -3,6 +3,7 @@ import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
 import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import { AlertCircle, CheckCircle2, ChevronDown, RefreshCcw, ShieldCheck } from 'lucide-react';
 import { readRailwayTurnStatus } from '../../api/reflectRailwayService';
+import { AI_CAPACITY_EXPLANATIONS } from '../../api/aiCapacityErrors';
 
 /**
  * P0: A missing reply is never regenerated automatically.
@@ -22,6 +23,7 @@ const STATES = {
 // Server-signed, privacy-safe diagnosis. Never render provider bodies,
 // untrusted text, request IDs, Auth headers or hidden error stacks.
 const SAFE_ERROR_EXPLANATIONS = Object.freeze({
+  ...AI_CAPACITY_EXPLANATIONS,
   'invalid-provider-response': 'Ответ провайдера не прошёл проверку структуры Reflect.',
   'xai-invalid-request': 'xAI отклонил формат запроса.',
   'xai-unauthorized': 'xAI отклонил авторизацию сервера.',

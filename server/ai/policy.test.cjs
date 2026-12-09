@@ -242,3 +242,18 @@ test("A4 rolling rate counts preceding UTC day without resetting current daily u
  assert.throws(()=>planRollingRequestRate({...opts,previousRecent:[nowMs+1]}),reason("invalid-quota-state"));
  assert.throws(()=>planRollingRequestRate({...opts,previousRecent:[],recent:[nowMs]}),reason("invalid-quota-state"));
 });
+
+test("A4 public capacity categories are fixed redacted metadata with legacy internal code",()=>{
+ const {capacityCode,failCapacity,aggregateQuotaPolicy}=require("./policy.cjs");
+ const expectCategory=category=>error=>reason("resource-exhausted")(error)&&capacityCode(error)===category&&
+   !Object.keys(error).includes("capacityCategory");
+ const state=reserve();
+ assert.throws(()=>reserve({requestId:"request-second-0001",quotaLimits:aggregateQuotaPolicy({REFLECT_AI_OWNER_RPM:"1"})},state),
+   expectCategory("reflect-rate-limited"));
+ assert.throws(()=>reserve({requestId:"request-second-0001",nowMs:NOW+61000,
+   quotaLimits:aggregateQuotaPolicy({REFLECT_AI_OWNER_REQUESTS_PER_DAY:"1"})},state),expectCategory("reflect-daily-request-limit"));
+ assert.throws(()=>reserve({quotaLimits:aggregateQuotaPolicy({REFLECT_AI_OWNER_TOKENS_PER_DAY:"1"})}),expectCategory("reflect-token-limit"));
+ assert.throws(()=>failCapacity("private-balance"),reason("unsafe-environment"));
+ assert.equal(capacityCode({code:"resource-exhausted",capacityCategory:"reflect-budget-limit"}),null);
+ assert.equal(capacityCode(new PolicyError("resource-exhausted")),null);
+});

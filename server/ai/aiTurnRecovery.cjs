@@ -8,7 +8,7 @@ const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.
  * Successful replies are stored only in the authenticated owner's existing
  * session, atomically with the metadata receipt BEFORE HTTP success.
  */
-const { PolicyError } = require("./policy.cjs");
+const { PolicyError, CAPACITY_CODES, capacityCode } = require("./policy.cjs");
 const { modePolicy } = require("./interactionModes.cjs");
 const { normalizeOrdinaryCoverage } = require("./contextLevels.cjs");
 const { evidenceSnapshot } = require("./ownerEvidenceV2.cjs");
@@ -23,6 +23,7 @@ const MAX_ATTEMPTS = 6;
 const SAFE_ERRORS = new Set([
   "invalid-argument", "permission-denied", "unauthenticated",
   "already-exists", "resource-exhausted", "context-capacity-exceeded", "unavailable",
+  ...CAPACITY_CODES,
   "invalid-provider-response", "xai-invalid-request",
   "xai-unauthorized", "xai-forbidden", "xai-endpoint-not-found",
   "xai-rate-limited", "xai-upstream-timeout", "xai-upstream-error",
@@ -38,6 +39,7 @@ const valid = (pattern, value) => typeof value === "string" && pattern.test(valu
 // code as non-enumerable trusted server metadata. Match the Railway gateway's
 // redacted categories on receipt; never store response content or headers.
 function codeOf(e) {
+  const capacity=capacityCode(e);if(capacity)return capacity;
   if (e?.code === "invalid-provider-response") {
     const trustedStages = Object.freeze({
       incomplete: "xai-response-incomplete",

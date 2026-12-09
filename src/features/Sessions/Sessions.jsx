@@ -4,6 +4,7 @@ import { db, appId } from '../../firebase/config';
 import { AI_SESSION_ENABLED, getAnalysisFromAI } from '../../api/reflectAssistantService';
 import { railwayAiRecoveryEnabled } from '../../api/reflectRailwayService';
 import ReplyRecoveryPanel from './ReplyRecoveryPanel';
+import { AI_CAPACITY_EXPLANATIONS } from '../../api/aiCapacityErrors';
 import SessionDeleteDialog from './SessionDeleteDialog';
 import { deleteOwnerSession } from './sessionDeletion';
 import { createDurableSession, appendDurableTurn } from './sessionPersistence';
@@ -340,7 +341,11 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       // and may be billed. Never silently resubmit the same message.
       if (!currentWriter()) return;
       const code = error?.message;
-      if (ordinaryContext && code === 'context-capacity-exceeded') {
+      if (Object.hasOwn(AI_CAPACITY_EXPLANATIONS, code)) {
+        setSendError(AI_CAPACITY_EXPLANATIONS[code] + ' Сообщение сохранено; новый запрос автоматически не отправляется.');
+        return;
+      }
+      if (code === 'context-capacity-exceeded') {
         setSendError('Контекст не помещается в лимит Reflect. Сообщение сохранено, запрос к Grok не отправлен. Проверьте статус ответа; глубину контекста можно уменьшить в настройках AI.');
         return;
       }
@@ -349,6 +354,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
         return;
       }
       const authErrors = {
+        'resource-exhausted': 'Сработало ограничение Reflect. Сообщение сохранено; проверьте статус ответа перед повторной отправкой.',
         'xai-invalid-request': 'xAI отклонил формат запроса (HTTP 400/422). Ошибка серверной интеграции, не вашего текста.',
         'xai-unauthorized': 'xAI отклонил API-ключ (HTTP 401). Проверьте права ключа Reflect-dev.',
         'xai-forbidden': 'xAI запретил генерацию (HTTP 403). Проверьте разрешение Chat и команды для Reflect-dev.',

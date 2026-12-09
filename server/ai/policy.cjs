@@ -42,6 +42,20 @@ class PolicyError extends Error {
   }
 }
 const fail = code => { throw new PolicyError(code); };
+// Keep legacy internal resource-exhausted semantics. Only a fixed category,
+// never scope, counters, limits or balances, crosses the public boundary.
+const CAPACITY_CODES=Object.freeze(["reflect-rate-limited","reflect-daily-request-limit",
+  "reflect-token-limit","reflect-budget-limit"]);
+function failCapacity(category){
+  if(!CAPACITY_CODES.includes(category))fail("unsafe-environment");
+  const error=new PolicyError("resource-exhausted");
+  Object.defineProperty(error,"capacityCategory",{value:category,enumerable:false});
+  throw error;
+}
+function capacityCode(error){
+  return error instanceof PolicyError&&error.code==="resource-exhausted"&&
+    CAPACITY_CODES.includes(error.capacityCategory)?error.capacityCategory:null;
+}
 
 // Reflect-owned estimate ceiling, NOT a tokenizer, model window or effective
 // key TPM. Default reuses the existing local owner/day token ceiling; operators
@@ -146,7 +160,8 @@ function planRollingRequestRate({nowMs,count,recent,previousRecent=[],maxPerMinu
     fail("invalid-quota-state");
   const active=recent.filter(t=>t>nowMs-60000);
   const carried=previousRecent.filter(t=>t>nowMs-60000);
-  if(active.length+carried.length>=maxPerMinute||count>=maxPerDay)fail("resource-exhausted");
+  if(active.length+carried.length>=maxPerMinute)failCapacity("reflect-rate-limited");
+  if(count>=maxPerDay)failCapacity("reflect-daily-request-limit");
   return Object.freeze({count:count+1,recent:[...active,nowMs]});
 }
 function safeState(input, nowMs) {
@@ -206,7 +221,7 @@ function planQuotaReservation(state, {
     fail("invalid-quota-state");
   if (prior.reservedTokens > quotaLimits.maxUserTokensPerUtcDay - tokens ||
       projectReservedTokens > quotaLimits.maxGlobalTokensPerUtcDay - tokens) {
-    fail("resource-exhausted");
+    failCapacity("reflect-token-limit");
   }
   return Object.freeze({
     day: prior.day,
@@ -222,5 +237,5 @@ function planQuotaReservation(state, {
 module.exports = {
   CONSENT_VERSION, LIMITS, PolicyError, validateRequest,
   validateAssistantReply, planQuotaReservation, ordinaryCapacityPolicy, assertOrdinaryFootprint, assertAssembledFootprint,
-  aggregateQuotaPolicy, planRollingRequestRate
+  aggregateQuotaPolicy, planRollingRequestRate, CAPACITY_CODES, failCapacity, capacityCode
 };

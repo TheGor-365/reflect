@@ -4,6 +4,7 @@
  * The browser NEVER sees the xAI key or Firebase Admin credential.
  */
 import { getLimitedUseToken } from "firebase/app-check";
+import { AI_CAPACITY_CODES } from "./aiCapacityErrors";
 import { auth, appCheckClient, stagingAppCheckEnabled, hostedAiEnabled } from "../firebase/config";
 
 const requested = import.meta.env.VITE_ENABLE_REFLECT_RAILWAY_AI === "true";
@@ -77,7 +78,8 @@ export async function getRailwayAnalysis(payload, {expectedOwner, assertCurrent 
         "xai-endpoint-not-found", "xai-upstream-timeout",
         "xai-request-too-large", "xai-rate-limited",
         "xai-upstream-error", "xai-unavailable",
-        "invalid-provider-response"
+        "invalid-provider-response", "resource-exhausted", "context-capacity-exceeded",
+        ...AI_CAPACITY_CODES
       ];
       throw new Error(safeCodes.includes(error?.error)
         ? error.error : "ai-request-not-completed");

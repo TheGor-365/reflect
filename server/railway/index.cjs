@@ -5,7 +5,7 @@
  * No private content, tokens, credentials or upstream error bodies are logged.
  */
 const http = require("node:http");
-const { PolicyError } = require("../ai/policy.cjs");
+const { PolicyError, CAPACITY_CODES, capacityCode } = require("../ai/policy.cjs");
 const { createHostedHandler } = require("../ai/hostedHandler.cjs");
 const { createStagingEntitlementVerifier } = require("../ai/stagingEntitlement.cjs");
 const { createXaiProviderProbe } = require("../ai/xaiProviderProbe.cjs");
@@ -21,6 +21,7 @@ const ERROR_STATUS = Object.freeze({
   "invalid-argument": 400, "permission-denied": 403,
   "unauthenticated": 401, "already-exists": 409,
   "resource-exhausted": 429, "context-capacity-exceeded": 413, "unavailable": 503,
+  ...Object.fromEntries(CAPACITY_CODES.map(code=>[code,429])),
   "reauthentication-required": 401, "auth-permission-missing": 503,
   "auth-verification-unavailable": 503,
   "attestation-unavailable": 503,
@@ -252,8 +253,8 @@ function createRequestListener({
           ? { upstreamStatus: upstream } : {};
         return respond(res, 502, { error: safe, ...requestStatus }, origin);
       }
-      const code = error instanceof PolicyError && ERROR_STATUS[error.code]
-        ? error.code : "internal";
+      const code = capacityCode(error) || (error instanceof PolicyError && Object.hasOwn(ERROR_STATUS,error.code)
+        ? error.code : "internal");
       return respond(res, ERROR_STATUS[code] || 500,
         { error: code === "internal" ? "request-failed" : code }, origin);
     }

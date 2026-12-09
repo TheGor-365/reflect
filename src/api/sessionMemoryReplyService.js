@@ -6,6 +6,7 @@
  * send or the legacy separately approved digest. No client transcript.
  */
 import { getLimitedUseToken } from 'firebase/app-check';
+import { AI_CAPACITY_CODES } from './aiCapacityErrors';
 import {
   auth, appCheckClient, hostedAiEnabled, stagingAppCheckEnabled
 } from '../firebase/config';
@@ -37,7 +38,7 @@ const SAFE_ERRORS = Object.freeze([
   'xai-invalid-request', 'xai-unauthorized', 'xai-forbidden',
   'xai-endpoint-not-found', 'xai-upstream-timeout', 'xai-request-too-large',
   'xai-rate-limited', 'xai-upstream-error', 'xai-unavailable',
-  'invalid-provider-response'
+  'invalid-provider-response', ...AI_CAPACITY_CODES
 ]);
 
 export function buildSessionMemoryReplyPayload({

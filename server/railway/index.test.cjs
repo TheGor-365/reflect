@@ -921,3 +921,13 @@ test("synthetic AI owner artifact identity binds distinct profile, exact source 
  console.log("C1_S3_OWNER_ON_DEMAND_LAUNCH_SCOPE_PASS");
  console.log("C1_S3_SYNTHETIC_AI_LAUNCH_SCOPE_PASS");
 });
+
+test("A4 gateway exposes only whitelisted local capacity category, no limits or balance",async()=>{
+ const {CAPACITY_CODES,failCapacity}=require("../ai/policy.cjs");
+ for(const category of CAPACITY_CODES){
+  await withServer(deps({handleReply:async()=>failCapacity(category)}),async url=>{
+   const response=await send(url);
+   assert.equal(response.status,429);assert.deepEqual(await response.json(),{error:category});
+  });
+ }
+});

@@ -601,3 +601,14 @@ test("A3 legacy or one-message replies cannot be labeled with ordinary coverage"
   assert.equal(db.docs.get(sessionPath(UID)).chatHistory.at(-1).contextCoverage,undefined);
   assert.equal(db.docs.get(receiptPath(UID)).contextCoverage,undefined);
 });
+
+test("A4 free status retains only safe capacity category for pre-provider refusal",async()=>{
+ const {failCapacity}=require("./policy.cjs");
+ const {store}=setup();
+ const attempt=await store.claim(params());
+ let error;try{failCapacity("reflect-budget-limit");}catch(e){error=e;}
+ await store.finishFailed(attempt,{beforeProvider:true,error});
+ const state=await store.status({uid:UID,sessionId:SID,sourceTurnId:USER_ID});
+ assert.equal(state.status,"failed_before_provider");assert.equal(state.billedPossible,false);
+ assert.equal(state.errorCode,"reflect-budget-limit");
+});

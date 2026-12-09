@@ -233,3 +233,16 @@ test('ordinary coverage must match the reported excerpts and cannot assert full 
   expect(fetchMock).toHaveBeenCalledOnce();
  }
 });
+
+test('A4 contextual route preserves safe capacity category without retries',async()=>{
+ const {sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+ const {AI_CAPACITY_CODES}=await import('./aiCapacityErrors');
+ const {grantId,approvedDigest,confirmed,...base}=input;
+ for(const code of [...AI_CAPACITY_CODES,'PRIVATE_BALANCE']){
+  const fetchMock=vi.fn().mockResolvedValue({status:429,json:async()=>({error:code})});
+  vi.stubGlobal('fetch',fetchMock);
+  await expect(sendSessionMemoryReply({...base,currentSessionContext:true,contextLevel:'optimal'}))
+   .rejects.toThrow(code==='PRIVATE_BALANCE'?'history-result-unknown':code);
+  expect(fetchMock).toHaveBeenCalledOnce();
+ }
+});

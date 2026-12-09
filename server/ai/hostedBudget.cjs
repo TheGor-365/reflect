@@ -8,7 +8,7 @@ const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.
  * An in-flight/failed call keeps its full money/token reservation.
  */
 const { createHash } = require("node:crypto");
-const { PolicyError, LIMITS, planQuotaReservation, assertAssembledFootprint, aggregateQuotaPolicy, planRollingRequestRate } = require("./policy.cjs");
+const { PolicyError, LIMITS, planQuotaReservation, assertAssembledFootprint, aggregateQuotaPolicy, planRollingRequestRate, failCapacity } = require("./policy.cjs");
 const { MAX_STRUCTURED_OUTPUT_TOKENS } = require("./xaiContract.cjs");
 const { MAX_ORDINARY_CONTEXT_BYTES } = require("./contextLevels.cjs");
 const { planMoneyReservation, estimateReservationTicks, normalizeObservedUsage, replaceReservation } = require("./xaiCost.cjs");
@@ -50,11 +50,12 @@ const fail = code => { throw new PolicyError(code); };
 const hash = value => createHash("sha256").update(value).digest("hex");
 const int = value => Number.isSafeInteger(value) && value >= 0;
 
-function createHostedBudget(db, projectId, {accountFenceEnabled=false, quotaEnv=process.env}={}) {
+function createHostedBudget(db, projectId, {accountFenceEnabled=false, quotaEnv=process.env, verifySettlementEvidence=null}={}) {
   if (!STAGING_ID.test(projectId || "") ||
       !db || db.projectId !== projectId ||
       typeof db.runTransaction !== "function" ||
       typeof db.collection !== "function") fail("unsafe-environment");
+  if(verifySettlementEvidence!==null&&typeof verifySettlementEvidence!=="function")fail("unsafe-environment");
   const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
   const root = db.collection(ROOT).doc(NAMESPACE);
   const flag = root.collection("runtimeFlags").doc("ai");
@@ -108,7 +109,7 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false, quotaEnv=
       (Buffer.byteLength(message, "utf8") + trustedContextBytes) / 2
     ) + 100;
     if (!footprint && trustedContextBytes && estimatedRaw > LIMITS.maxInputTokens) {
-      fail("resource-exhausted");
+      failCapacity("reflect-token-limit");
     }
     const estimated = footprint?footprint.estimatedInputTokens:Math.min(LIMITS.maxInputTokens, estimatedRaw);
     return db.runTransaction(async tx => {
@@ -203,6 +204,26 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false, quotaEnv=
     });
   }
 
+  // Shared original-day reconciliation: the caller must establish exactly
+  // one unsettled hold in the same transaction before invoking this helper.
+  async function settleKnown(tx,uid,state,actualUsdTicks,actualTokens){
+    const keys=dayRefsForDay(uid,state.day);
+    const [ownerSnap,globalSnap]=await Promise.all([tx.get(keys.owner),tx.get(keys.global)]);
+    const owner=ownerSnap.data(),global=globalSnap.data();
+    if(!ownerSnap.exists||!globalSnap.exists||owner?.day!==keys.day||global?.day!==keys.day||
+       !int(owner.reservedTokens)||!int(global.reservedTokens)||
+       owner.reservedTokens<state.reservedTokens||global.reservedTokens<state.reservedTokens)
+      fail("invalid-budget-state");
+    const ownerPatch={moneyTicks:replaceReservation(owner.moneyTicks,state.reservedUsdTicks,actualUsdTicks)};
+    const globalPatch={moneyTicks:replaceReservation(global.moneyTicks,state.reservedUsdTicks,actualUsdTicks)};
+    if(actualTokens!==null){
+      ownerPatch.reservedTokens=replaceReservation(owner.reservedTokens,state.reservedTokens,actualTokens);
+      globalPatch.reservedTokens=replaceReservation(global.reservedTokens,state.reservedTokens,actualTokens);
+    }
+    tx.update(keys.owner,ownerPatch);
+    tx.update(keys.global,globalPatch);
+  }
+
   // Settlement remains available after revocation. Only new versioned
   // ordinary entries reconcile aggregates; historical entries retain their
   // previous conservative accounting, with no migration or retroactive refund.
@@ -236,23 +257,7 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false, quotaEnv=
         const actualTokens=usage?usage.inputTokens+usage.outputTokens:null;
         const overReserved=known&&actualUsdTicks>state.reservedUsdTicks;
         const overReservedTokens=known&&actualTokens!==null&&actualTokens>state.reservedTokens;
-        if(known){
-          const keys=dayRefsForDay(uid,state.day);
-          const [ownerSnap,globalSnap]=await Promise.all([tx.get(keys.owner),tx.get(keys.global)]);
-          const owner=ownerSnap.data(),global=globalSnap.data();
-          if(!ownerSnap.exists||!globalSnap.exists||owner?.day!==keys.day||global?.day!==keys.day||
-             !int(owner.reservedTokens)||!int(global.reservedTokens)||
-             owner.reservedTokens<state.reservedTokens||global.reservedTokens<state.reservedTokens)
-            fail("invalid-budget-state");
-          const ownerPatch={moneyTicks:replaceReservation(owner.moneyTicks,state.reservedUsdTicks,actualUsdTicks)};
-          const globalPatch={moneyTicks:replaceReservation(global.moneyTicks,state.reservedUsdTicks,actualUsdTicks)};
-          if(actualTokens!==null){
-            ownerPatch.reservedTokens=replaceReservation(owner.reservedTokens,state.reservedTokens,actualTokens);
-            globalPatch.reservedTokens=replaceReservation(global.reservedTokens,state.reservedTokens,actualTokens);
-          }
-          tx.update(keys.owner,ownerPatch);
-          tx.update(keys.global,globalPatch);
-        }
+        if(known)await settleKnown(tx,uid,state,actualUsdTicks,actualTokens);
         tx.update(ref,{status,actualUsdTicks,actualUsage:usage,overReserved,overReservedTokens,
           certifiedNoDispatch,
           settlementState:certifiedNoDispatch?"not-dispatched":!known?"unknown-hold":overReserved||overReservedTokens?"actual-exceeds-reserve":"actual-settled",
@@ -278,7 +283,72 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false, quotaEnv=
       }
     });
   }
-  return Object.freeze({ reserve, finish });
+  // Trusted server-only reconciliation seam. Disabled by default and never
+  // wired to an HTTP route. The verifier must independently establish the
+  // exact original request association and actual terminal provider charge;
+  // a day total, estimate, operator-supplied number or elapsed time is NOT
+  // evidence. No provider API verifier is assumed or enabled here.
+  async function reconcileUnknown({uid,requestId,nowMs}={}){
+    if(verifySettlementEvidence===null)fail("unsafe-environment");
+    if(typeof uid!=="string"||uid.length<1||uid.length>128||
+       typeof requestId!=="string"||!/^[-A-Za-z0-9_]{12,80}$/.test(requestId)||
+       !int(nowMs)||nowMs>8640000000000000)fail("invalid-argument");
+    const ref=ledger(uid,requestId),requestKey=hash("request\0"+uid+"\0"+requestId);
+    function targetOf(state){
+      if(!state||state.accountingVersion!==ORDINARY_ACCOUNTING_VERSION||
+         !["completed","failed"].includes(state.status)||state.certifiedNoDispatch===true||
+         !int(state.reservedUsdTicks)||!state.reservedUsdTicks||
+         !int(state.reservedTokens)||!state.reservedTokens)fail("invalid-budget-state");
+      dayRefsForDay(uid,state.day);
+      if(state.settlementState!=="unknown-hold"&&!state.reconciledEvidenceHash)fail("already-exists");
+      return Object.freeze({requestKey,day:state.day,status:state.status,
+        reservedUsdTicks:state.reservedUsdTicks,reservedTokens:state.reservedTokens});
+    }
+    const original=await db.runTransaction(async tx=>{
+      const snap=await tx.get(ref);if(!snap.exists)fail("missing-reservation");
+      return targetOf(snap.data());
+    });
+    // No external calls in a retried transaction. The result is an internal
+    // verifier attestation, not a receipt accepted from a browser or operator.
+    const proof=await verifySettlementEvidence(original);
+    if(!proof||Object.getPrototypeOf(proof)!==Object.prototype||
+       Object.keys(proof).sort().join(",")!=="actualUsage,actualUsdTicks,day,evidenceHash,requestKey"||
+       proof.requestKey!==requestKey||proof.day!==original.day||
+       typeof proof.evidenceHash!=="string"||! /^[a-f0-9]{64}$/.test(proof.evidenceHash)||
+       !int(proof.actualUsdTicks))fail("permission-denied");
+    const usage=normalizeObservedUsage(proof.actualUsage);
+    const evidenceHash=proof.evidenceHash,actualUsdTicks=proof.actualUsdTicks;
+    // Separate private evidence index keeps request ledger rows homogeneous.
+    // It prevents one verified receipt being applied to two request IDs.
+    const evidenceRef=root.collection("settlementEvidence").doc(hash("settlement-evidence\0"+evidenceHash));
+    return db.runTransaction(async tx=>{
+      const [snap,evidenceSnap]=await Promise.all([tx.get(ref),tx.get(evidenceRef)]);
+      if(!snap.exists)fail("missing-reservation");
+      const state=snap.data();
+      if(JSON.stringify(targetOf(state))!==JSON.stringify(original))fail("permission-denied");
+      const savedUsage=normalizeObservedUsage(state.actualUsage);
+      if(savedUsage&&usage&&JSON.stringify(savedUsage)!==JSON.stringify(usage))fail("already-exists");
+      const finalUsage=usage||savedUsage;
+      if(state.reconciledEvidenceHash){
+        if(state.reconciledEvidenceHash!==evidenceHash||state.actualUsdTicks!==actualUsdTicks||
+           JSON.stringify(savedUsage)!==JSON.stringify(finalUsage)||
+           !evidenceSnap.exists||evidenceSnap.data()?.requestKey!==requestKey||
+           evidenceSnap.data()?.day!==state.day||evidenceSnap.data()?.kind!=="settlement-evidence-v1")fail("already-exists");
+        return Object.freeze({status:"already-reconciled"});
+      }
+      if(evidenceSnap.exists||state.actualUsdTicks!==null||state.settlementState!=="unknown-hold")fail("already-exists");
+      const actualTokens=finalUsage?finalUsage.inputTokens+finalUsage.outputTokens:null;
+      const overReserved=actualUsdTicks>state.reservedUsdTicks;
+      const overReservedTokens=actualTokens!==null&&actualTokens>state.reservedTokens;
+      await settleKnown(tx,uid,state,actualUsdTicks,actualTokens);
+      tx.create(evidenceRef,{kind:"settlement-evidence-v1",requestKey,day:state.day});
+      tx.update(ref,{actualUsdTicks,actualUsage:finalUsage,overReserved,overReservedTokens,
+        settlementState:overReserved||overReservedTokens?"actual-exceeds-reserve":"actual-settled",
+        reconciledEvidenceHash:evidenceHash,reconciledAt:new Date(nowMs)});
+      return Object.freeze({status:"reconciled"});
+    });
+  }
+  return Object.freeze({ reserve, finish, reconcileUnknown });
 }
 
 module.exports = {
