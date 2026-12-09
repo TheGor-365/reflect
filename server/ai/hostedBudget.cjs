@@ -8,7 +8,7 @@ const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.
  * An in-flight/failed call keeps its full money/token reservation.
  */
 const { createHash } = require("node:crypto");
-const { PolicyError, LIMITS, planQuotaReservation, assertAssembledFootprint } = require("./policy.cjs");
+const { PolicyError, LIMITS, planQuotaReservation, assertAssembledFootprint, aggregateQuotaPolicy, planRollingRequestRate } = require("./policy.cjs");
 const { MAX_STRUCTURED_OUTPUT_TOKENS } = require("./xaiContract.cjs");
 const { MAX_ORDINARY_CONTEXT_BYTES } = require("./contextLevels.cjs");
 const { planMoneyReservation, estimateReservationTicks, normalizeObservedUsage, replaceReservation } = require("./xaiCost.cjs");
@@ -50,7 +50,7 @@ const fail = code => { throw new PolicyError(code); };
 const hash = value => createHash("sha256").update(value).digest("hex");
 const int = value => Number.isSafeInteger(value) && value >= 0;
 
-function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
+function createHostedBudget(db, projectId, {accountFenceEnabled=false, quotaEnv=process.env}={}) {
   if (!STAGING_ID.test(projectId || "") ||
       !db || db.projectId !== projectId ||
       typeof db.runTransaction !== "function" ||
@@ -96,7 +96,10 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
     if(footprint&&trustedContextBytes>footprint.serializedBytes)fail("invalid-argument");
     const moneyLimits=footprint?ordinaryMoneyLimits():LIMITS_TICKS;
     const reserveTicks=footprint?estimateReservationTicks(footprint.estimatedInputTokens,footprint.maxOutputTokens):LIMITS_TICKS.maxPerRequestTicks;
+    const quotaLimits=aggregateQuotaPolicy(quotaEnv);
     const keys = dayRefs(uid, nowMs);
+    const dayStart=Date.parse(keys.day+"T00:00:00.000Z");
+    const previousKeys=dayStart>0&&nowMs-dayStart<60000?dayRefs(uid,dayStart-1):null;
     const req = ledger(uid, requestId);
     // Context bytes are SERVER-owned output of memory.authorize(), never
     // client budget parameters. Fail closed when estimated prompt grows
@@ -127,13 +130,43 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
         fail("invalid-budget-state");
       const globalTokens = global?.reservedTokens ?? 0;
       if (!int(globalTokens)) fail("invalid-quota-state");
+      // Historical project-day documents have no request count/window.
+      // Preserve money/token totals; track only newly observed admissions.
+      function projectRate(data,day){
+        if(data==null)return {count:0,recent:[],trackedSinceMs:null};
+        if(data.day!==day)fail("invalid-quota-state");
+        const fields=["rateTrackedCount","rateRecent","rateTrackedSinceMs"];
+        const present=fields.filter(k=>Object.hasOwn(data,k)).length;
+        if(present===0)return {count:0,recent:[],trackedSinceMs:null};
+        if(present!==fields.length||!int(data.rateTrackedCount)||!Array.isArray(data.rateRecent)||
+           data.rateRecent.length>100||data.rateRecent.length>data.rateTrackedCount||
+           !int(data.rateTrackedSinceMs)||data.rateTrackedSinceMs>nowMs||
+           new Date(data.rateTrackedSinceMs).toISOString().slice(0,10)!==day||
+           data.rateRecent.some(t=>!int(t)||t<data.rateTrackedSinceMs||t>nowMs||
+             new Date(t).toISOString().slice(0,10)!==day))fail("invalid-quota-state");
+        return {count:data.rateTrackedCount,recent:data.rateRecent,trackedSinceMs:data.rateTrackedSinceMs};
+      }
+      const currentProjectRate=projectRate(global,keys.day);
+      let previousOwnerRecent=[],previousProjectRecent=[];
+      if(previousKeys){
+        const [prevOwnerSnap,prevGlobalSnap]=await Promise.all([tx.get(previousKeys.owner),tx.get(previousKeys.global)]);
+        if(prevOwnerSnap.exists){
+          const previous=prevOwnerSnap.data();
+          if(previous?.day!==previousKeys.day||!Array.isArray(previous.recent))fail("invalid-quota-state");
+          previousOwnerRecent=previous.recent;
+        }
+        if(prevGlobalSnap.exists)previousProjectRecent=projectRate(prevGlobalSnap.data(),previousKeys.day).recent;
+      }
+      const projectRateAfter=planRollingRequestRate({nowMs,count:currentProjectRate.count,
+        recent:currentProjectRate.recent,previousRecent:previousProjectRecent,
+        maxPerMinute:quotaLimits.maxProjectPerMinute,maxPerDay:quotaLimits.maxProjectPerUtcDay});
       const tokens = planQuotaReservation(owner && {
         day: owner.day, count: owner.count,
         reservedTokens: owner.reservedTokens,
         recent: owner.recent, ids: []
       }, {
         nowMs, requestId, estimatedInputTokens: estimated,
-        projectReservedTokens: globalTokens,
+        projectReservedTokens: globalTokens,quotaLimits,previousRecent:previousOwnerRecent,
         maxOutputTokens: structured ? MAX_STRUCTURED_OUTPUT_TOKENS : LIMITS.maxOutputTokens,
         ...(footprint?{assembledRequestFootprint:footprint}:{})
       });
@@ -155,7 +188,9 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
       tx.set(keys.global, {
         day: keys.day,
         reservedTokens: tokens.projectReservedTokensAfter,
-        moneyTicks: spend.globalCommittedAndReservedTicksAfter
+        moneyTicks: spend.globalCommittedAndReservedTicksAfter,
+        rateTrackedCount:projectRateAfter.count,rateRecent:projectRateAfter.recent,
+        rateTrackedSinceMs:currentProjectRate.trackedSinceMs??nowMs
       });
       tx.create(req, {
         status: "reserved", day: keys.day,

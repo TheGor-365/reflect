@@ -7,7 +7,7 @@ const projectId="reflect-ai-staging",uid="alice",nowMs=1795900000000;
 const marker="_reflectAiPrivate/reflect-8fdc8/accountRevocations/"+uid;
 const flag="_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai";
 const input={uid,requestId:"request-fixture-0001",message:"synthetic",nowMs};
-function fixture(enabled=true){
+function fixture(enabled=true,quotaEnv={}){
  const docs=new Map([[flag,{enabled:true}]]),reads=[];
  let tail=Promise.resolve(),failCommit=false;
  const db={projectId,doc:path=>({path}),collection(path){
@@ -24,7 +24,7 @@ function fixture(enabled=true){
    };
    const next=tail.then(execute,execute);tail=next.catch(()=>{});return next;
  }};
- return {docs,reads,failNextCommit(){failCommit=true;},api:createHostedBudget(db,projectId,{accountFenceEnabled:enabled})};
+ return {docs,reads,failNextCommit(){failCommit=true;},api:createHostedBudget(db,projectId,{accountFenceEnabled:enabled,quotaEnv})};
 }
 test("revoked account cannot reserve new budget",async()=>{
  const f=fixture();f.docs.set(marker,{});const before=structuredClone(f.docs);
@@ -226,5 +226,78 @@ test("A4 all live route modes share one versioned reserve and settlement",async(
    {...cases[0],contextMode:"all-history"},{...cases[1],assembledRequestFootprint:null}]){
    await assert.rejects(f.api.reserve({...input,...invalid}),{code:"invalid-argument"});
  }
+ assert.deepEqual(f.reads,[]);assert.equal(f.docs.size,1);
+});
+
+test("A4 aggregate quota protects owner and shared project rolling rate under concurrent reservations",async()=>{
+ const f=fixture(true,{REFLECT_AI_OWNER_RPM:"1",REFLECT_AI_PROJECT_RPM:"2"});
+ const a={...ordinaryInput},b={...ordinaryInput,uid:"bob",requestId:"request-fixture-0002"};
+ const c={...ordinaryInput,uid:"carol",requestId:"request-fixture-0003"};
+ const results=await Promise.allSettled([f.api.reserve(a),f.api.reserve(b),f.api.reserve(c)]);
+ assert.equal(results.filter(x=>x.status==="fulfilled").length,2);
+ assert.equal(results[2].reason.code,"resource-exhausted");
+ const k=records(f),before=structuredClone(f.docs);
+ await assert.rejects(f.api.reserve({...a,requestId:"request-fixture-0004"}),{code:"resource-exhausted"});
+ assert.deepEqual(f.docs,before);
+ assert.equal(f.docs.get(k.global).rateTrackedCount,2);
+ await f.api.finish(receipt());
+ assert.equal(f.docs.get(k.global).rateTrackedCount,2);
+ assert.equal(f.docs.get(k.global).rateRecent.length,2);
+ await f.api.reserve({...c,nowMs:nowMs+60000});
+ assert.equal(f.docs.get(k.global).rateTrackedCount,3);
+ assert.equal(f.docs.get(k.global).rateRecent.length,1);
+});
+test("A4 rolling owner and project request windows cross midnight without moving daily aggregates",async()=>{
+ const midnight=Date.parse("2026-12-01T00:00:00Z");
+ for(const ownerBlocked of [true,false]){
+  const f=fixture(true,{REFLECT_AI_OWNER_RPM:"1",REFLECT_AI_PROJECT_RPM:ownerBlocked?"2":"1"});
+  const first={...ordinaryInput,nowMs:midnight-1000};
+  const second={...ordinaryInput,uid:ownerBlocked?uid:"bob",requestId:"request-fixture-0002",nowMs:midnight+1000};
+  await f.api.reserve(first);const k=records(f),before=structuredClone(f.docs);
+  await assert.rejects(f.api.reserve(second),{code:"resource-exhausted"});
+  assert.deepEqual(f.docs,before);
+  await f.api.reserve({...second,nowMs:midnight+59000});
+  for(const key of [k.owner,k.global,k.ledger])assert.deepEqual(f.docs.get(key),before.get(key));
+  const globalNew=[...f.docs.keys()].find(key=>key.includes("/globalDays/2026-12-01"));
+  assert.equal(f.docs.get(globalNew).rateTrackedCount,1);
+ }
+});
+test("A4 configurable daily request and token bounds are independent of minute limits",async()=>{
+ for(const [scope,env] of [
+  ["owner",{REFLECT_AI_OWNER_REQUESTS_PER_DAY:"1"}],
+  ["project",{REFLECT_AI_OWNER_REQUESTS_PER_DAY:"1",REFLECT_AI_PROJECT_REQUESTS_PER_DAY:"1"}],
+  ["owner",{REFLECT_AI_OWNER_TOKENS_PER_DAY:"2625"}],
+  ["project",{REFLECT_AI_OWNER_TOKENS_PER_DAY:"2625",REFLECT_AI_PROJECT_TOKENS_PER_DAY:"2625"}]
+ ]){
+  const f=fixture(true,env);
+  await f.api.reserve(ordinaryInput);const before=structuredClone(f.docs);
+  const next={...ordinaryInput,uid:scope==="project"?"bob":uid,requestId:"request-fixture-0002",nowMs:nowMs+61000};
+  await assert.rejects(f.api.reserve(next),{code:"resource-exhausted"});
+  assert.deepEqual(f.docs,before);
+ }
+});
+test("A4 historical project totals retained and new rate tracking explicitly starts at first new reservation",async()=>{
+ const f=fixture(true),day=new Date(nowMs).toISOString().slice(0,10);
+ const key=flag.replace("runtimeFlags/ai","globalDays/"+day);
+ f.docs.set(key,{day,reservedTokens:500,moneyTicks:200000});
+ await f.api.reserve(ordinaryInput);
+ const tracked=f.docs.get(key);
+ assert.equal(tracked.rateTrackedSinceMs,nowMs);
+ assert.equal(tracked.rateTrackedCount,1);
+ assert.deepEqual(tracked.rateRecent,[nowMs]);
+ assert.equal(tracked.reservedTokens,500+2625);
+ assert.equal(tracked.moneyTicks,200000+45612500);
+ await f.api.finish(receipt());
+ assert.equal(f.docs.get(key).reservedTokens,800);
+ assert.equal(f.docs.get(key).moneyTicks,395000);
+ assert.equal(f.docs.get(key).rateTrackedCount,1);
+ const {rateRecent,...corrupt}=f.docs.get(key);f.docs.set(key,corrupt);
+ const before=structuredClone(f.docs);
+ await assert.rejects(f.api.reserve({...ordinaryInput,requestId:"request-fixture-0002",nowMs:nowMs+61000}),{code:"invalid-quota-state"});
+ assert.deepEqual(f.docs,before);
+});
+test("A4 invalid server rate configuration fails before transactional writes",async()=>{
+ const f=fixture(true,{REFLECT_AI_OWNER_RPM:"101"});
+ await assert.rejects(f.api.reserve(ordinaryInput),{code:"unsafe-environment"});
  assert.deepEqual(f.reads,[]);assert.equal(f.docs.size,1);
 });

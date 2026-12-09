@@ -218,3 +218,27 @@ test("A4 plain and structured full-wire accounting uses exact output allowance",
  assert.throws(()=>assertAssembledFootprint(footprint,1024),reason("invalid-argument"));
  assert.equal(reserve({estimatedInputTokens:1601,assembledRequestFootprint:footprint}).reservationTokens,2113);
 });
+
+test("A4 server aggregate quota configuration is strict and preserves owner/token defaults",()=>{
+ const {aggregateQuotaPolicy}=require("./policy.cjs");
+ assert.deepEqual(aggregateQuotaPolicy({}),{maxPerMinute:2,maxPerUtcDay:10,maxUserTokensPerUtcDay:18000,
+  maxProjectPerMinute:20,maxProjectPerUtcDay:100,maxGlobalTokensPerUtcDay:120000});
+ assert.deepEqual(aggregateQuotaPolicy({REFLECT_AI_OWNER_RPM:"5",REFLECT_AI_OWNER_REQUESTS_PER_DAY:"40",
+  REFLECT_AI_OWNER_TOKENS_PER_DAY:"90000",REFLECT_AI_PROJECT_RPM:"25",REFLECT_AI_PROJECT_REQUESTS_PER_DAY:"200",
+  REFLECT_AI_PROJECT_TOKENS_PER_DAY:"300000"}),{maxPerMinute:5,maxPerUtcDay:40,maxUserTokensPerUtcDay:90000,
+  maxProjectPerMinute:25,maxProjectPerUtcDay:200,maxGlobalTokensPerUtcDay:300000});
+ for(const env of [{REFLECT_AI_OWNER_RPM:"0"},{REFLECT_AI_PROJECT_RPM:"101"},{REFLECT_AI_OWNER_RPM:"21"},
+  {REFLECT_AI_OWNER_REQUESTS_PER_DAY:"101"},{REFLECT_AI_OWNER_TOKENS_PER_DAY:"120001"},
+  {REFLECT_AI_PROJECT_TOKENS_PER_DAY:"1e6"},{REFLECT_AI_PROJECT_REQUESTS_PER_DAY:"1000001"},
+  {REFLECT_AI_OWNER_TOKENS_PER_DAY:"9007199254740992"}])
+  assert.throws(()=>aggregateQuotaPolicy(env),reason("unsafe-environment"));
+});
+test("A4 rolling rate counts preceding UTC day without resetting current daily usage",()=>{
+ const {planRollingRequestRate}=require("./policy.cjs");
+ const nowMs=Date.parse("2026-12-01T00:00:00Z");
+ const opts={nowMs,count:0,recent:[],previousRecent:[nowMs-1000,nowMs-2000],maxPerMinute:2,maxPerDay:10};
+ assert.throws(()=>planRollingRequestRate(opts),reason("resource-exhausted"));
+ assert.deepEqual(planRollingRequestRate({...opts,nowMs:nowMs+59000}),{count:1,recent:[nowMs+59000]});
+ assert.throws(()=>planRollingRequestRate({...opts,previousRecent:[nowMs+1]}),reason("invalid-quota-state"));
+ assert.throws(()=>planRollingRequestRate({...opts,previousRecent:[],recent:[nowMs]}),reason("invalid-quota-state"));
+});

@@ -317,7 +317,8 @@ async function integratedMemoryReply(){
  const {createRequestListener}=require("../../server/railway/index.cjs");
  const {CONSENT_VERSION:MESSAGE_CONSENT}=require("../../server/ai/policy.cjs");
  const {VERSION}=require("../../server/ai/interactionContract.cjs");
- const {LIMITS_TICKS}=require("../../server/ai/hostedBudget.cjs");
+ const {estimateReservationTicks}=require("../../server/ai/xaiCost.cjs");
+ const {ORDINARY_ACCOUNTING_VERSION}=require("../../server/ai/hostedBudget.cjs");
  const auth=getAuth(app),origin="https://reflect-ai-staging.web.app",root="_reflectAiPrivate/reflect-8fdc8/";
  const facade={projectId:PROJECT_ID,doc:p=>db.doc(p),collection:p=>db.collection(p),runTransaction:(...args)=>db.runTransaction(...args)};
  const common={db:facade,projectId:PROJECT_ID,clock:()=>nowMs,accountFenceEnabled:true};
@@ -367,7 +368,7 @@ async function integratedMemoryReply(){
   assert.equal((await post(previewRoute,previewPath,previewInput,foreign)).status,403);
   const committed={...initial,chatHistory:[...initial.chatHistory,{id:sourceTurnId,role:"user",content:message}]};
   await session.set(committed);
-  let revokeStatus=null,abortObserved=false,deleteResult=null;
+  let revokeStatus=null,abortObserved=false,deleteResult=null,wireBytes=null;
   const handler=createMemoryReplyHandler({...common,appId:APP_ID,consentStore:store,
    readSecret:async()=>{
     keys++;
@@ -381,6 +382,7 @@ async function integratedMemoryReply(){
    transport:async(url,options)=>{
     calls++;
     assert.notEqual(mode,"revoked");assert.equal(url,"https://api.x.ai/v1/responses");
+    wireBytes=Buffer.byteLength(options.body,"utf8");
     const body=JSON.parse(options.body);
     assert.equal(body.store,false);assert.equal(body.input.at(-1).content,message);
     assert.ok(JSON.stringify(body.input).includes(prior));
@@ -412,7 +414,14 @@ async function integratedMemoryReply(){
   const receipt=db.doc(root+"attemptOwners/"+identity.uid+"/sessions/"+sourceId+"/turns/"+sourceTurnId);
   const ledger=db.doc(root+"requestLedger/"+createHash("sha256").update("request\0"+identity.uid+"\0"+requestId).digest("hex"));
   const entry=(await ledger.get()).data(),record=(await receipt.get()).data();
-  assert.equal(entry.reservedUsdTicks,LIMITS_TICKS.maxPerRequestTicks);
+  const fp=entry.assembledRequestFootprint;
+  assert.equal(entry.accountingVersion,ORDINARY_ACCOUNTING_VERSION);
+  assert.equal(entry.contextMode,"consented-session");
+  assert.equal(fp.estimatedInputTokens,Math.ceil(fp.serializedBytes/2));
+  assert.equal(fp.maxOutputTokens,1024);
+  assert.equal(entry.reservedTokens,fp.estimatedInputTokens+fp.maxOutputTokens);
+  assert.equal(entry.reservedUsdTicks,estimateReservationTicks(fp.estimatedInputTokens,fp.maxOutputTokens));
+  if(wireBytes!==null)assert.equal(fp.serializedBytes,wireBytes);
   assert.equal((await db.doc(root+"providerAdmissions/"+identity.uid).get()).data().active.length,
    mode==="inflight"||mode==="deleted"?1:0);
   if(mode==="allowed"){

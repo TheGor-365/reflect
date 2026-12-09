@@ -112,6 +112,43 @@ function validateAssistantReply(value) {
   return Object.freeze({ text: value.text.trim() });
 }
 
+// Local admission controls, not the effective xAI key/model RPM or TPM.
+function aggregateQuotaPolicy(env=process.env) {
+  const fields={
+    maxPerMinute:["REFLECT_AI_OWNER_RPM",LIMITS.maxPerMinute,100],
+    maxPerUtcDay:["REFLECT_AI_OWNER_REQUESTS_PER_DAY",LIMITS.maxPerUtcDay,1000000],
+    maxUserTokensPerUtcDay:["REFLECT_AI_OWNER_TOKENS_PER_DAY",LIMITS.maxUserTokensPerUtcDay,1000000000],
+    maxProjectPerMinute:["REFLECT_AI_PROJECT_RPM",20,100],
+    maxProjectPerUtcDay:["REFLECT_AI_PROJECT_REQUESTS_PER_DAY",100,1000000],
+    maxGlobalTokensPerUtcDay:["REFLECT_AI_PROJECT_TOKENS_PER_DAY",LIMITS.maxGlobalTokensPerUtcDay,1000000000]
+  };
+  const policy={};
+  for(const [field,[key,defaultValue,max]] of Object.entries(fields)){
+    const raw=env[key];
+    const value=raw===undefined?defaultValue:typeof raw==="string"&&/^[1-9][0-9]*$/.test(raw)?Number(raw):NaN;
+    if(!Number.isSafeInteger(value)||value<1||value>max)fail("unsafe-environment");
+    policy[field]=value;
+  }
+  if(policy.maxPerMinute>policy.maxProjectPerMinute||
+     policy.maxPerUtcDay>policy.maxProjectPerUtcDay||
+     policy.maxUserTokensPerUtcDay>policy.maxGlobalTokensPerUtcDay)fail("unsafe-environment");
+  return Object.freeze(policy);
+}
+function planRollingRequestRate({nowMs,count,recent,previousRecent=[],maxPerMinute,maxPerDay}){
+  if(!validTime(nowMs)||!Number.isSafeInteger(count)||count<0||
+     !Number.isSafeInteger(maxPerMinute)||maxPerMinute<1||maxPerMinute>100||
+     !Number.isSafeInteger(maxPerDay)||maxPerDay<1||maxPerDay>1000000)fail("invalid-quota-state");
+  const day=dayUTC(nowMs),start=Date.parse(day+"T00:00:00.000Z");
+  const validRecent=(list,from,to)=>Array.isArray(list)&&list.length<=100&&
+    list.every(t=>validTime(t)&&t>=from&&t<=to);
+  if(!validRecent(recent,start,nowMs)||recent.length>count||
+     !validRecent(previousRecent,Math.max(0,start-86400000),start-1))
+    fail("invalid-quota-state");
+  const active=recent.filter(t=>t>nowMs-60000);
+  const carried=previousRecent.filter(t=>t>nowMs-60000);
+  if(active.length+carried.length>=maxPerMinute||count>=maxPerDay)fail("resource-exhausted");
+  return Object.freeze({count:count+1,recent:[...active,nowMs]});
+}
 function safeState(input, nowMs) {
   if (!validTime(nowMs)) fail("invalid-server-time");
   const day = dayUTC(nowMs);
@@ -147,7 +184,8 @@ function safeState(input, nowMs) {
  */
 function planQuotaReservation(state, {
   nowMs, requestId, estimatedInputTokens, projectReservedTokens = 0,
-  maxOutputTokens = LIMITS.maxOutputTokens, assembledRequestFootprint = null
+  maxOutputTokens = LIMITS.maxOutputTokens, assembledRequestFootprint = null,
+  quotaLimits = aggregateQuotaPolicy({}), previousRecent = []
 }) {
   const prior = safeState(state, nowMs);
   const ordinary=assembledRequestFootprint===null?null:assertAssembledFootprint(assembledRequestFootprint,maxOutputTokens);
@@ -160,19 +198,21 @@ function planQuotaReservation(state, {
       projectReservedTokens < 0 ||
       ![LIMITS.maxOutputTokens, 1024].includes(maxOutputTokens)) fail("invalid-argument");
   if (prior.ids.includes(requestId)) fail("already-exists");
-  const recent = prior.recent.filter(timestamp => timestamp > nowMs - 60000);
-  if (recent.length >= LIMITS.maxPerMinute) fail("resource-exhausted");
-  if (prior.count >= LIMITS.maxPerUtcDay) fail("resource-exhausted");
+  const rate=planRollingRequestRate({nowMs,count:prior.count,recent:prior.recent,previousRecent,
+    maxPerMinute:quotaLimits.maxPerMinute,maxPerDay:quotaLimits.maxPerUtcDay});
   const tokens = estimatedInputTokens + maxOutputTokens;
-  if (prior.reservedTokens + tokens > LIMITS.maxUserTokensPerUtcDay ||
-      projectReservedTokens + tokens > LIMITS.maxGlobalTokensPerUtcDay) {
+  if(!Number.isSafeInteger(quotaLimits.maxUserTokensPerUtcDay)||quotaLimits.maxUserTokensPerUtcDay<1||
+     !Number.isSafeInteger(quotaLimits.maxGlobalTokensPerUtcDay)||quotaLimits.maxGlobalTokensPerUtcDay<1)
+    fail("invalid-quota-state");
+  if (prior.reservedTokens > quotaLimits.maxUserTokensPerUtcDay - tokens ||
+      projectReservedTokens > quotaLimits.maxGlobalTokensPerUtcDay - tokens) {
     fail("resource-exhausted");
   }
   return Object.freeze({
     day: prior.day,
-    count: prior.count + 1,
+    count: rate.count,
     reservedTokens: prior.reservedTokens + tokens,
-    recent: [...recent, nowMs],
+    recent: rate.recent,
     ids: [...prior.ids, requestId],
     projectReservedTokensAfter: projectReservedTokens + tokens,
     reservationTokens: tokens
@@ -181,5 +221,6 @@ function planQuotaReservation(state, {
 
 module.exports = {
   CONSENT_VERSION, LIMITS, PolicyError, validateRequest,
-  validateAssistantReply, planQuotaReservation, ordinaryCapacityPolicy, assertOrdinaryFootprint, assertAssembledFootprint
+  validateAssistantReply, planQuotaReservation, ordinaryCapacityPolicy, assertOrdinaryFootprint, assertAssembledFootprint,
+  aggregateQuotaPolicy, planRollingRequestRate
 };
