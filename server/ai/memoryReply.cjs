@@ -152,15 +152,14 @@ function createMemoryReplyExecutor({
     let reserved = false, providerAttempted = false, budgetClosed = false;
     let observedCharge = null, observedUsage = null;
     try {
-      // Ordinary continuation measures the complete wire envelope before reserve.
-      // Explicit legacy preview retains its original reserve/settings order.
-      let settings, prepared=null;
+      // Both memory routes measure the complete request before reservation.
+      // Only ordinary context may adapt; explicit approval binds exact bytes.
+      const settings=settingsForCommittedTurn(await readSettings(uid),attempt);
+      const prepare=context=>prepareXaiRequest(input.message,settings,{
+        sourceId:envelope.sessionId,requestId:input.requestId,authorizedContext:context
+      },evidenceV2Enabled);
+      let prepared=prepare(checked);
       if(envelope.currentSessionContext===true){
-        settings=settingsForCommittedTurn(await readSettings(uid),attempt);
-        const prepare=context=>prepareXaiRequest(input.message,settings,{
-          sourceId:envelope.sessionId,requestId:input.requestId,authorizedContext:context
-        },evidenceV2Enabled);
-        prepared=prepare(checked);
         try{assertOrdinaryFootprint(prepared.footprint);}
         catch(error){
           if(!(error instanceof PolicyError)||error.code!=="context-capacity-exceeded")throw error;
@@ -183,10 +182,10 @@ function createMemoryReplyExecutor({
         uid, requestId: input.requestId, message: input.message,
         nowMs: clock(), structured: true,
         trustedContextBytes: checked.totalBytes,
-        ...(prepared?{assembledRequestFootprint:prepared.footprint}:{})
+        assembledRequestFootprint:prepared.footprint,
+        contextMode:envelope.currentSessionContext===true?"current-session":"consented-session"
       });
       reserved = true;
-      if(!prepared)settings=settingsForCommittedTurn(await readSettings(uid),attempt);
 
       // Reserve and receipt are owned by the server. Mark potentially billable
       // BEFORE egress, so a crash/timeout cannot authorize a silent retry.
@@ -215,7 +214,7 @@ function createMemoryReplyExecutor({
         sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
       } : null, requireOwnerActive ? uid : undefined,
       preciseDispatch ? ()=>{providerAttempted=true;lifecycle.markDispatched();} : null,
-      reauthorizeContext,...(prepared?[prepared.bodySha256]:[]));
+      reauthorizeContext,prepared.bodySha256);
       // A validated provider receipt is independent of local persistence or delivery.
       observedCharge=reply.actualUsdTicks ?? null;
       observedUsage=reply.usage ?? null;
@@ -231,7 +230,7 @@ function createMemoryReplyExecutor({
         await budget.finish({
           uid, requestId: input.requestId, status: "completed",
           nowMs: clock(), actualUsdTicks: observedCharge,
-          ...(prepared?{actualUsage:observedUsage}:{})
+          actualUsage:observedUsage
         });
         budgetClosed=true;
       } catch { /* Never grant another attempt on ambiguous closeout. */ }
@@ -264,7 +263,7 @@ function createMemoryReplyExecutor({
           await budget.finish({
             uid, requestId: input.requestId, status: "failed", nowMs: clock(),
             actualUsdTicks: observedCharge,
-            ...(envelope.currentSessionContext===true?{actualUsage:observedUsage}:{})
+            actualUsage:observedUsage
           });
           budgetClosed=true;
         } catch { /* Full reservation is retained. */ }

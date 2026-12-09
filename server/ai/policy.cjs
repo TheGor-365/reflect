@@ -56,12 +56,12 @@ function ordinaryCapacityPolicy(configured=process.env.REFLECT_ORDINARY_MAX_ESTI
     maxEstimatedTotalTokens});
 }
 
-function assertOrdinaryFootprint(f) {
+function assertAssembledFootprint(f, expectedOutputTokens) {
   const capacity=ordinaryCapacityPolicy();
-  if(!plain(f)||Object.keys(f).sort().join(",")!==
+  if(![LIMITS.maxOutputTokens,1024].includes(expectedOutputTokens)||!plain(f)||Object.keys(f).sort().join(",")!==
     "estimatedInputTokens,estimatedTotalTokens,estimator,maxOutputTokens,serializedBytes"||
     f.estimator!==capacity.estimator||!Number.isSafeInteger(f.serializedBytes)||f.serializedBytes<1||
-    f.estimatedInputTokens!==Math.ceil(f.serializedBytes/2)||f.maxOutputTokens!==1024||
+    f.estimatedInputTokens!==Math.ceil(f.serializedBytes/2)||f.maxOutputTokens!==expectedOutputTokens||
     !Number.isSafeInteger(f.estimatedTotalTokens)||
     f.estimatedTotalTokens!==f.estimatedInputTokens+f.maxOutputTokens)fail("invalid-argument");
   if(f.estimatedTotalTokens>capacity.maxEstimatedTotalTokens)fail("context-capacity-exceeded");
@@ -70,6 +70,8 @@ function assertOrdinaryFootprint(f) {
     estimatedInputTokens:f.estimatedInputTokens,maxOutputTokens:f.maxOutputTokens,
     estimatedTotalTokens:f.estimatedTotalTokens});
 }
+
+function assertOrdinaryFootprint(f) { return assertAssembledFootprint(f,1024); }
 
 function validateRequest(body, server) {
   if (!plain(server) || typeof server.uid !== "string" ||
@@ -148,7 +150,7 @@ function planQuotaReservation(state, {
   maxOutputTokens = LIMITS.maxOutputTokens, assembledRequestFootprint = null
 }) {
   const prior = safeState(state, nowMs);
-  const ordinary=assembledRequestFootprint===null?null:assertOrdinaryFootprint(assembledRequestFootprint);
+  const ordinary=assembledRequestFootprint===null?null:assertAssembledFootprint(assembledRequestFootprint,maxOutputTokens);
   if (typeof requestId !== "string" || !ID.test(requestId) ||
       !Number.isSafeInteger(estimatedInputTokens) ||
       estimatedInputTokens < 1 ||
@@ -179,5 +181,5 @@ function planQuotaReservation(state, {
 
 module.exports = {
   CONSENT_VERSION, LIMITS, PolicyError, validateRequest,
-  validateAssistantReply, planQuotaReservation, ordinaryCapacityPolicy, assertOrdinaryFootprint
+  validateAssistantReply, planQuotaReservation, ordinaryCapacityPolicy, assertOrdinaryFootprint, assertAssembledFootprint
 };

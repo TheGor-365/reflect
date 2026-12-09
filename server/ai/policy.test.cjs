@@ -208,3 +208,13 @@ test("adaptive A3 uses full wire estimate and keeps legacy quota boundary",()=>{
   for(const bad of [{...footprint,body:"private"}, {...footprint,estimatedTotalTokens:1},
     {...footprint,maxOutputTokens:512}])assert.throws(()=>assertOrdinaryFootprint(bad),reason("invalid-argument"));
 });
+
+test("A4 plain and structured full-wire accounting uses exact output allowance",()=>{
+ const {assertAssembledFootprint,assertOrdinaryFootprint}=require("./policy.cjs");
+ const footprint={estimator:"wire-utf8-div2-v1",serializedBytes:3201,estimatedInputTokens:1601,
+  maxOutputTokens:512,estimatedTotalTokens:2113};
+ assert.deepEqual(assertAssembledFootprint(footprint,512),footprint);
+ assert.throws(()=>assertOrdinaryFootprint(footprint),reason("invalid-argument"));
+ assert.throws(()=>assertAssembledFootprint(footprint,1024),reason("invalid-argument"));
+ assert.equal(reserve({estimatedInputTokens:1601,assembledRequestFootprint:footprint}).reservationTokens,2113);
+});

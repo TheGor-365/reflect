@@ -7,7 +7,7 @@
  * Neither a transcript nor profile is loaded from Firestore.
  */
 const { PolicyError, validateRequest, CONSENT_VERSION } = require("./policy.cjs");
-const { createXaiProviderAdapter } = require("./xaiProviderAdapter.cjs");
+const { createXaiProviderAdapter, prepareXaiRequest } = require("./xaiProviderAdapter.cjs");
 const { createHostedBudget, MAX_MESSAGE_BYTES } = require("./hostedBudget.cjs");
 const { VERSION, normalizeSettings } = require("./interactionContract.cjs");
 const { modePolicy } = require("./interactionModes.cjs");
@@ -153,10 +153,16 @@ function createHostedHandler({
       retryConfirmed: envelope.retryConfirmed,
       collectEvidence: evidenceV2Enabled, expectedContextMode: "single-message"
     }) : null;
+    let settings,prepared;
     try {
+      settings=interactionEnabled
+        ? settingsForCommittedTurn(await readOwnerSettings(db,input.uid,{projectId,accountFenceEnabled}),attempt)
+        : null;
+      prepared=prepareXaiRequest(input.message,settings,null,evidenceV2Enabled);
       await budget.reserve({
         uid: input.uid, requestId: input.requestId,
-        message: input.message, nowMs, structured: interactionEnabled
+        message: input.message, nowMs, structured: interactionEnabled,
+        assembledRequestFootprint:prepared.footprint,contextMode:"single-message"
       });
     } catch (error) {
       if (recovery) {
@@ -165,11 +171,8 @@ function createHostedHandler({
       }
       throw error;
     }
-    let observedCharge=null, budgetClosed=false, transportStarted=false;
+    let observedCharge=null, observedUsage=null, budgetClosed=false, transportStarted=false;
     try {
-      const settings = interactionEnabled
-        ? settingsForCommittedTurn(await readOwnerSettings(db, input.uid, {projectId,accountFenceEnabled}), attempt)
-        : null;
       // If the private receipt cannot be marked "potentially billable",
       // fail BEFORE contacting xAI. No silent automatic provider retry.
       if (recovery) await recovery.providerStarted(attempt);
@@ -177,9 +180,11 @@ function createHostedHandler({
         evidenceV2Enabled ? {
           sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
         } : null, accountFenceEnabled ? input.uid : undefined,
-        lifecycle ? ()=>{transportStarted=true;lifecycle.markDispatched();} : null);
+        lifecycle ? ()=>{transportStarted=true;lifecycle.markDispatched();} : null,
+        null,prepared.bodySha256);
       // A validated upstream charge is independent of local persistence.
       observedCharge=value.actualUsdTicks ?? null;
+      observedUsage=value.usage ?? null;
       if(!requireKnownSettlement)lifecycle?.markCompleted();
       if (recovery) {
         // Atomic server-owned answer + receipt BEFORE HTTP 200.
@@ -191,7 +196,7 @@ function createHostedHandler({
         await budget.finish({
           uid: input.uid, requestId: input.requestId,
           status: "completed", nowMs: clock(),
-          actualUsdTicks: observedCharge
+          actualUsdTicks: observedCharge,actualUsage:observedUsage
         });
         budgetClosed=true;
       } catch {
@@ -223,7 +228,7 @@ function createHostedHandler({
         try {
           await budget.finish({
             uid: input.uid, requestId: input.requestId,
-            status: "failed", nowMs: clock(), actualUsdTicks: observedCharge
+            status: "failed", nowMs: clock(), actualUsdTicks: observedCharge,actualUsage:observedUsage
           });
           budgetClosed=true;
         } catch { /* full reserve is retained; no retry budget is freed */ }

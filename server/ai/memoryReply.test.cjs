@@ -115,9 +115,12 @@ test("M3d signed explicit history path claims exactly one billable attempt", asy
   assert.equal(answer.historyUsed, true);
   assert.equal(answer.excerptCount, 1);
   assert.equal(answer.persistedByServer, true);
-  assert.deepEqual(h.footprints,[undefined]);
+  const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+  assert.deepEqual(h.footprints,[prepareXaiRequest(message,{schemaVersion:1},{
+    sourceId,requestId,authorizedContext:authorizeResult()
+  }).footprint]);
   assert.deepEqual(h.events, [
-    "authorize","claim","reserve","settings",
+    "authorize","claim","settings","reserve",
     "providerStarted","authorize","invoke","persistReply","finish:completed"
   ]);
 });
@@ -166,7 +169,7 @@ test("M3d grant revoked at final pre-egress check never invokes xAI", async () =
   const h = harness({ denyOnAuthorize: 2 });
   await assert.rejects(() => h.handler(req()), e => e.code === "permission-denied");
   assert.deepEqual(h.events, [
-    "authorize","claim","reserve","settings","providerStarted",
+    "authorize","claim","settings","reserve","providerStarted",
     "authorize","finishFailed:true","finish:failed"
   ]);
 });
@@ -175,7 +178,7 @@ test("M3d exhausted budget never invokes xAI or frees reservation", async () => 
   const h = harness({ failReserve: true });
   await assert.rejects(() => h.handler(req()), e => e.code === "resource-exhausted");
   assert.deepEqual(h.events, [
-    "authorize","claim","reserve","finishFailed:true"
+    "authorize","claim","settings","reserve","finishFailed:true"
   ]);
 });
 
@@ -189,7 +192,7 @@ test("M3d unknown provider outcome remains potentially billable: no retry", asyn
   const h = harness({ failProvider: true });
   await assert.rejects(() => h.handler(req()), e => e.code === "unavailable");
   assert.deepEqual(h.events, [
-    "authorize","claim","reserve","settings","providerStarted",
+    "authorize","claim","settings","reserve","providerStarted",
     "authorize","invoke","finishFailed:false","finish:failed"
   ]);
 });
@@ -418,4 +421,26 @@ test("A3 ordinary executor fits only after full estimate rejection and binds new
    await assert.rejects(h.handler({...req(),data:{...base,currentSessionContext:true,contextLevel:"deep"}}),{code:"unavailable"});
    assert.equal(checks,4);assert.equal(calls,1);assert.deepEqual(events,[sentBytes,"dispatch"]);
  }finally{if(previous===undefined)delete process.env[key];else process.env[key]=previous;}
+});
+
+test("A4 explicit memory keeps exact consented bytes and settles with observed usage",async()=>{
+ const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+ const selected=authorizeResult(),usage={inputTokens:120,outputTokens:28},closeouts=[];
+ const expected=prepareXaiRequest(message,{schemaVersion:1},{sourceId,requestId,authorizedContext:selected});
+ const h=harness({overrides:{
+  budget:{reserve:async x=>{
+   assert.equal(x.contextMode,"consented-session");assert.deepEqual(x.assembledRequestFootprint,expected.footprint);
+   assert.equal(x.trustedContextBytes,selected.totalBytes);
+  },finish:async x=>closeouts.push(x)},
+  adapter:{invoke:async(current,settings,context,_evidence,_uid,_start,_reauth,digest)=>{
+   assert.equal(current,message);assert.deepEqual(context.authorizedContext,selected);
+   assert.equal(digest,expected.bodySha256);
+   return {text:"Синтетический ответ.",model:"grok-4.3",actualUsdTicks:195000,usage};
+  }}
+ }});
+ const result=await h.handler(req());
+ assert.equal(result.actualUsdTicks,195000);assert.equal(result.excerptCount,1);
+ assert.equal(result.contextCoverage,undefined);
+ assert.equal(closeouts.length,1);assert.deepEqual(closeouts[0].actualUsage,usage);
+ assert.equal(closeouts[0].actualUsdTicks,195000);
 });

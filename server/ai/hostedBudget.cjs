@@ -8,7 +8,7 @@ const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.
  * An in-flight/failed call keeps its full money/token reservation.
  */
 const { createHash } = require("node:crypto");
-const { PolicyError, LIMITS, planQuotaReservation, assertOrdinaryFootprint } = require("./policy.cjs");
+const { PolicyError, LIMITS, planQuotaReservation, assertAssembledFootprint } = require("./policy.cjs");
 const { MAX_STRUCTURED_OUTPUT_TOKENS } = require("./xaiContract.cjs");
 const { MAX_ORDINARY_CONTEXT_BYTES } = require("./contextLevels.cjs");
 const { planMoneyReservation, estimateReservationTicks, normalizeObservedUsage, replaceReservation } = require("./xaiCost.cjs");
@@ -73,7 +73,7 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
   };
   const dayRefs=(uid,now)=>dayRefsForDay(uid,new Date(now).toISOString().slice(0,10));
   async function reserve({ uid, requestId, message, nowMs, structured = false, trustedContextBytes = 0,
-    assembledRequestFootprint = null }) {
+    assembledRequestFootprint = null, contextMode = assembledRequestFootprint===null?null:"current-session" }) {
     if (!Number.isSafeInteger(nowMs) || nowMs < 0 ||
         nowMs > 8640000000000000 ||
         typeof uid !== "string" || uid.length < 1 || uid.length > 128 ||
@@ -84,10 +84,15 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
         trustedContextBytes < 0 || trustedContextBytes > (assembledRequestFootprint===null?1200:MAX_ORDINARY_CONTEXT_BYTES)) {
       fail("invalid-argument");
     }
-    // Ordinary capacity uses the assembled wire estimate, not message/history
-    // bytes alone. Legacy admission retains its old contract.
-    if(assembledRequestFootprint!==null&&(!structured||!trustedContextBytes))fail("invalid-argument");
-    const footprint=assembledRequestFootprint===null?null:assertOrdinaryFootprint(assembledRequestFootprint);
+    // All live AI routes supply a server-built footprint. The route mode
+    // only constrains trusted excerpts; it cannot be chosen by HTTP input.
+    if(assembledRequestFootprint===null?contextMode!==null:
+      !["single-message","consented-session","current-session"].includes(contextMode)||
+      (contextMode==="single-message"?trustedContextBytes!==0:
+        !structured||trustedContextBytes<1||
+        (contextMode==="consented-session"&&trustedContextBytes>1200)))fail("invalid-argument");
+    const footprint=assembledRequestFootprint===null?null:
+      assertAssembledFootprint(assembledRequestFootprint,structured?MAX_STRUCTURED_OUTPUT_TOKENS:LIMITS.maxOutputTokens);
     if(footprint&&trustedContextBytes>footprint.serializedBytes)fail("invalid-argument");
     const moneyLimits=footprint?ordinaryMoneyLimits():LIMITS_TICKS;
     const reserveTicks=footprint?estimateReservationTicks(footprint.estimatedInputTokens,footprint.maxOutputTokens):LIMITS_TICKS.maxPerRequestTicks;
@@ -156,7 +161,7 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
         status: "reserved", day: keys.day,
         reservedUsdTicks: spend.reserveTicks,
         reservedTokens: tokens.reservationTokens,
-        ...(footprint?{assembledRequestFootprint:footprint,accountingVersion:ORDINARY_ACCOUNTING_VERSION}:{}),
+        ...(footprint?{assembledRequestFootprint:footprint,accountingVersion:ORDINARY_ACCOUNTING_VERSION,contextMode}:{}),
         createdAt: new Date(nowMs)
       });
       return Object.freeze({ reservedUsdTicks: spend.reserveTicks });

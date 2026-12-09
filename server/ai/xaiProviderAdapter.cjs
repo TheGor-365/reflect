@@ -20,7 +20,7 @@
  * Hosted/Railway live handlers currently call invoke() with two arguments.
  */
 const { createHash } = require("node:crypto");
-const { PolicyError, assertOrdinaryFootprint } = require("./policy.cjs");
+const { PolicyError, LIMITS, assertAssembledFootprint, assertOrdinaryFootprint } = require("./policy.cjs");
 const { ORDINARY_SELECTION_POLICY } = require("./contextLevels.cjs");
 const { readProviderCharge } = require("./xaiCost.cjs");
 const { buildRequest, parseInteraction } = require("./interactionContract.cjs");
@@ -249,9 +249,10 @@ function createXaiProviderAdapter({
       (typeof expectedBodySha256!=="string"||expectedBodySha256!==bodySha256))
       fail("permission-denied");
     // Recheck before credentials/transport; legacy request bytes unchanged.
-    if(consentedContext!==null&&(expectedBodySha256!==null||
-       consentedContext.authorizedContext?.selectionPolicy===ORDINARY_SELECTION_POLICY))
+    if(consentedContext?.authorizedContext?.selectionPolicy===ORDINARY_SELECTION_POLICY)
       assertOrdinaryFootprint(footprint);
+    else if(expectedBodySha256!==null)
+      assertAssembledFootprint(footprint,interactionConfig?1024:LIMITS.maxOutputTokens);
     requireSyntheticScope(ownerUid,body);
     const controller=new AbortController();
     const deadline=setTimeout(()=>controller.abort(),timeoutMs);

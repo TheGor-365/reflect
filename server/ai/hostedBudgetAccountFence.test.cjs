@@ -197,3 +197,34 @@ test("A4 ordinary money limits are server-configured with bounded ordering",()=>
  for(const invalid of ["0","1e8","-1","1.5","9007199254740992","600000000"])
   assert.throws(()=>ordinaryMoneyLimits({REFLECT_AI_MAX_REQUEST_TICKS:invalid}),{code:"unsafe-environment"});
 });
+
+test("A4 all live route modes share one versioned reserve and settlement",async()=>{
+ const plainFootprint={estimator:"wire-utf8-div2-v1",serializedBytes:1601,
+   estimatedInputTokens:801,maxOutputTokens:512,estimatedTotalTokens:1313};
+ const cases=[
+   {contextMode:"single-message",structured:false,trustedContextBytes:0,assembledRequestFootprint:plainFootprint},
+   {contextMode:"single-message",structured:true,trustedContextBytes:0,assembledRequestFootprint:ordinaryFootprint},
+   {contextMode:"consented-session",structured:true,trustedContextBytes:1200,assembledRequestFootprint:ordinaryFootprint},
+   {contextMode:"current-session",structured:true,trustedContextBytes:10,assembledRequestFootprint:ordinaryFootprint}
+ ];
+ for(const route of cases){
+   const f=fixture();await f.api.reserve({...input,...route});const k=records(f);
+   const entry=f.docs.get(k.ledger),fp=route.assembledRequestFootprint;
+   assert.equal(entry.accountingVersion,ORDINARY_ACCOUNTING_VERSION);
+   assert.equal(entry.contextMode,route.contextMode);
+   assert.equal(entry.reservedTokens,fp.estimatedTotalTokens);
+   assert.equal(entry.reservedUsdTicks,estimateReservationTicks(fp.estimatedInputTokens,fp.maxOutputTokens));
+   await f.api.finish(receipt());
+   assert.equal(f.docs.get(k.owner).moneyTicks,195000);
+   assert.equal(f.docs.get(k.global).reservedTokens,300);
+   assert.equal(f.docs.get(k.ledger).settlementState,"actual-settled");
+   assert.deepEqual(f.docs.get(flag),{enabled:true});
+ }
+ const f=fixture();
+ for(const invalid of [{...cases[0],trustedContextBytes:1},{...cases[1],structured:false},
+   {...cases[2],trustedContextBytes:1201},{...cases[3],trustedContextBytes:0},
+   {...cases[0],contextMode:"all-history"},{...cases[1],assembledRequestFootprint:null}]){
+   await assert.rejects(f.api.reserve({...input,...invalid}),{code:"invalid-argument"});
+ }
+ assert.deepEqual(f.reads,[]);assert.equal(f.docs.size,1);
+});
