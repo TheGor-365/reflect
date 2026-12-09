@@ -107,7 +107,8 @@ function createAdmittedExecution({db,projectId,accountFenceEnabled=false,clock=D
 function createHostedHandler({
   db, projectId, appId, readSecret, transport, clock = Date.now,
   interactionEnabled = false, attemptRecoveryEnabled = false,
-  evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null, syntheticScope = null
+  evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null, syntheticScope = null,
+  requireKnownSettlement = syntheticScope !== null
 }) {
   if (!appId || typeof appId !== "string" ||
       !/^1:[0-9]+:web:[A-Za-z0-9]+$/.test(appId) ||
@@ -127,7 +128,9 @@ function createHostedHandler({
   const adapter = createXaiProviderAdapter({
     readSecret, transport, timeoutMs: 20000, evidenceV2Enabled, requireOwnerActive, syntheticScope, clock
   });
-  const requireKnownSettlement=syntheticScope!==null;
+  if(typeof requireKnownSettlement!=="boolean" ||
+      (syntheticScope!==null&&!requireKnownSettlement) ||
+      (requireKnownSettlement&&!accountFenceEnabled)) fail("unsafe-environment");
   const admitted=createAdmittedExecution({db,projectId,accountFenceEnabled,clock,exclusive:requireKnownSettlement});
   async function execute(request,lifecycle) {
     if (!request?.auth?.uid ||
@@ -162,7 +165,7 @@ function createHostedHandler({
       }
       throw error;
     }
-    let observedCharge=null, budgetClosed=false;
+    let observedCharge=null, budgetClosed=false, transportStarted=false;
     try {
       const settings = interactionEnabled
         ? settingsForCommittedTurn(await readOwnerSettings(db, input.uid, {projectId,accountFenceEnabled}), attempt)
@@ -174,7 +177,7 @@ function createHostedHandler({
         evidenceV2Enabled ? {
           sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
         } : null, accountFenceEnabled ? input.uid : undefined,
-        lifecycle ? ()=>lifecycle.markDispatched() : null);
+        lifecycle ? ()=>{transportStarted=true;lifecycle.markDispatched();} : null);
       // A validated upstream charge is independent of local persistence.
       observedCharge=value.actualUsdTicks ?? null;
       if(!requireKnownSettlement)lifecycle?.markCompleted();
@@ -208,10 +211,12 @@ function createHostedHandler({
         } : {})
       });
     } catch (error) {
-      // Any provider or Firestore failure may be billable. No automatic
-      // second invocation; the owner must use the free status route first.
+      // The trusted adapter's synchronous transport boundary distinguishes
+      // a local refusal from an attempted provider operation. Legacy callers
+      // without that boundary remain conservative; a crash remains unknown.
+      // No automatic second invocation.
       if (recovery) {
-        try { await recovery.finishFailed(attempt, { beforeProvider: false, error }); }
+        try { await recovery.finishFailed(attempt, { beforeProvider: Boolean(lifecycle)&&!transportStarted, error }); }
         catch { /* status endpoint reports stale/unknown without granting retries */ }
       }
       if(!budgetClosed){
