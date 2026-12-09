@@ -433,9 +433,11 @@ async function integratedMemoryReply(){
    }
    if(mode==="inflight")assert.equal(abortObserved,true);
    assert.equal(entry.status,"failed");assert.equal(entry.actualUsdTicks,null);
-   // Receipt stays conservative after entering the adapter. A dispatched
-   // request without verified completion must retain its admission ticket.
-   assert.equal(record.billedPossible,true);assert.equal(record.status,"failed_after_provider");
+   // Revocation during secret resolution is before the trusted transport
+   // boundary. In-flight revocation/deletion remain potentially billable
+   // and retain their admission ticket. All failed reserves stay held.
+   assert.equal(record.billedPossible,mode!=="revoked",mode);
+   assert.equal(record.status,mode==="revoked"?"failed_before_provider":"failed_after_provider",mode);
   }
   assert.equal((await post(previewRoute,previewPath,previewInput,identity)).status,403);
   assert.equal((await post(listener,replyPath,reply,identity)).status,403);
