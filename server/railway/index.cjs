@@ -168,7 +168,12 @@ function createRequestListener({
       let app;
       try {
         app = await verifyAppCheck(appCheckToken);
-      } catch {
+      } catch (error) {
+        // A verified rejection (including a consumed token) is not an
+        // infrastructure outage. Unknown verification failures stay 503.
+        if (error instanceof PolicyError && error.code === "unauthenticated") {
+          throw new PolicyError("unauthenticated");
+        }
         throw new PolicyError("attestation-unavailable");
       }
       if (!auth?.uid || app?.appId !== STAGE_APP_ID || app?.alreadyConsumed !== false) {
