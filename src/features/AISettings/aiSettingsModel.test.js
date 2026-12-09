@@ -106,3 +106,15 @@ it('M4: five functional modes persist without granting history or auto-recommend
   expect(parseAiSettings(legacy).interactionMode).toBe('reflection');
   expect(settingsEqual(legacy, AI_SETTINGS_DEFAULTS)).toBe(true);
 });
+
+it('ordinary current-session context defaults on, persists opt-out and rejects malformed values', () => {
+  const { sessionContextEnabled, ...legacy } = AI_SETTINGS_DEFAULTS;
+  expect(sessionContextEnabled).toBe(true);
+  expect(parseAiSettings(legacy).sessionContextEnabled).toBe(true);
+  const off = updateAiPreference(AI_SETTINGS_DEFAULTS, 'sessionContextEnabled', false);
+  expect(parseAiSettings(off).sessionContextEnabled).toBe(false);
+  expect(settingsEqual(off, AI_SETTINGS_DEFAULTS)).toBe(false);
+  expect(parseAiSettings({...off, sessionContextEnabled: null})).toBeNull();
+  expect(parseAiSettings({...off, sessionContextEnabled: 'true'})).toBeNull();
+  expect(off).not.toHaveProperty('includeAllHistory');
+});
