@@ -33,6 +33,10 @@ function approvedProviderHistory(spec) {
       !REQUEST.test(spec.requestId || "")) deny();
   const ctx = spec.authorizedContext;
   const ordinary=ctx.selectionPolicy===ORDINARY_SELECTION_POLICY;
+  const retry=spec.sourceTurnId!==undefined;
+  if(retry&&(!ordinary||typeof spec.sourceTurnId!=="string"||
+    !/^user-[A-Za-z0-9_-]{12,80}$/.test(spec.sourceTurnId)||spec.sourceTurnId==="user-"+spec.requestId))deny();
+  if(ctx.sourceTurnId!==spec.sourceTurnId)deny();
   let window=null;
   if(ordinary){
     try{window=ordinaryContextWindow(ctx.contextLevel);}catch{deny();}
@@ -61,7 +65,7 @@ function approvedProviderHistory(spec) {
   let sum = 0;
   const turns = ctx.turns.map((t, i) => {
     if (!plain(t) || !SOURCE.test(t.sourceTurnId || "") ||
-        seen.has(t.sourceTurnId) || !["user", "assistant"].includes(t.role) ||
+        seen.has(t.sourceTurnId) || (retry&&t.sourceTurnId===spec.sourceTurnId) || !["user", "assistant"].includes(t.role) ||
         t.untrustedSource !== true ||
         typeof t.content !== "string" || !t.content.trim() ||
         BAD_CONTROLS.test(t.content) ||

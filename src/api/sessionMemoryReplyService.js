@@ -43,9 +43,13 @@ const SAFE_ERRORS = Object.freeze([
 
 export function buildSessionMemoryReplyPayload({
   sessionId, requestId, message, grantId, approvedDigest, confirmed, contextLevel,
-  currentSessionContext
+  currentSessionContext, sourceTurnId: originalSourceTurnId, retryConfirmed
 }) {
   const ordinary = currentSessionContext === true;
+  const retry = retryConfirmed === true;
+  if (retry ? (!ordinary || typeof originalSourceTurnId !== 'string' ||
+      !/^user-[A-Za-z0-9_-]{12,80}$/.test(originalSourceTurnId) || originalSourceTurnId === 'user-' + requestId)
+    : (retryConfirmed !== undefined || originalSourceTurnId !== undefined)) throw new Error('history-send-disabled');
   if (!sessionMemoryReplyUiEnabled ||
       (currentSessionContext !== undefined && !ordinary) ||
       (ordinary ? (grantId !== undefined || approvedDigest !== undefined ||
@@ -59,10 +63,10 @@ export function buildSessionMemoryReplyPayload({
   if (contextLevel !== undefined) contextLevelPolicy(contextLevel);
   // Existing producer owns exact one-message consent + durable turn IDs.
   // Its recovery mode MUST be enabled; never inject UID or client excerpts.
-  const sourceTurnId = 'user-' + requestId;
-  const base = createRequestBody(message, requestId, { sessionId, sourceTurnId });
+  const sourceTurnId = retry ? originalSourceTurnId : 'user-' + requestId;
+  const base = createRequestBody(message, requestId, { sessionId, sourceTurnId, ...(retry ? {retryConfirmed:true} : {}) });
   if (base.sessionId !== sessionId || base.sourceTurnId !== sourceTurnId ||
-      base.retryConfirmed !== undefined) throw new Error('history-send-disabled');
+      base.retryConfirmed !== (retry ? true : undefined)) throw new Error('history-send-disabled');
   if (ordinary) return Object.freeze({ ...base, currentSessionContext: true, contextLevel });
   return Object.freeze({
     ...base, grantId, approvedDigest, externalHistoryApproved: true,
@@ -71,11 +75,11 @@ export function buildSessionMemoryReplyPayload({
 }
 
 export async function sendSessionMemoryReply({ sessionId, requestId,
-  message, grantId, approvedDigest, confirmed, contextLevel, currentSessionContext
+  message, grantId, approvedDigest, confirmed, contextLevel, currentSessionContext, sourceTurnId, retryConfirmed
 }, {expectedOwner, assertCurrent = () => {}} = {}) {
   const payload = buildSessionMemoryReplyPayload({
     sessionId, requestId, message, grantId, approvedDigest, confirmed, contextLevel,
-    currentSessionContext
+    currentSessionContext, sourceTurnId, retryConfirmed
   });
   if (!appCheckClient || !auth.currentUser) throw new Error('unauthenticated');
   const principal = auth.currentUser;
@@ -119,6 +123,7 @@ export async function sendSessionMemoryReply({ sessionId, requestId,
     if (!data || data.model !== 'grok-4.3' ||
         data.persistedByServer !== true ||
         data.sourceTurnId !== payload.sourceTurnId ||
+        (payload.retryConfirmed === true && data.requestId !== payload.requestId) ||
         data.historyUsed !== true ||
         !Number.isSafeInteger(data.excerptCount) ||
         data.excerptCount < 1 || data.excerptCount >

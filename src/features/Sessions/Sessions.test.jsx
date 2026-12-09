@@ -11,13 +11,13 @@ import Sessions from './Sessions';
 const mocks = vi.hoisted(() => ({
   save: vi.fn(),
   clearFeedback: vi.fn(),
-  ai: vi.fn(), memory: vi.fn(), append:vi.fn(), create:vi.fn(), context:vi.fn(), enabled:false
+  ai: vi.fn(), memory: vi.fn(), append:vi.fn(), create:vi.fn(), context:vi.fn(), status:vi.fn(), enabled:false
 }));
 // This suite verifies local session persistence/reply behavior, not signed
 // Railway recovery. Transport authorization is exercised in dedicated tests.
 vi.mock('../../api/reflectRailwayService', () => ({
   get railwayAiRecoveryEnabled() { return mocks.enabled; },
-  readRailwayTurnStatus: vi.fn()
+  readRailwayTurnStatus: mocks.status
 }));
 vi.mock('../../firebase/config', () => ({ db: {}, appId: 'reflect-8fdc8' }));
 vi.mock('../../api/reflectAssistantService', () => ({
@@ -346,4 +346,26 @@ test('A3 ordinary signed result displays returned coverage before listener readb
  expect(await screen.findByText('Контекст: 2 из 2 предыдущих реплик · сокращено: 1 · пропущено: 0')).toBeInTheDocument();
  expect(mocks.append).toHaveBeenCalledOnce();
  expect(mocks.memory).toHaveBeenCalledOnce();
+});
+
+test('A5 ordinary recovery sends one explicitly confirmed same-mode attempt without appending user turn',async()=>{
+ mocks.enabled=true;
+ mocks.status.mockResolvedValueOnce({status:'failed_before_provider',canRetry:true,billedPossible:false,settlement:'not-dispatched'});
+ const source={id:'user-original-request-123456',role:'user',content:'Сохранённый вопрос',contextMode:'current-session'};
+ const session={id:'session-test',title:'Контекстный повтор',chatHistory:[{id:'user-prior',role:'user',content:'Старый факт'},source]};
+ const coverage={availableTurns:1,omittedTurns:0,clippedTurns:0};
+ mocks.memory.mockResolvedValueOnce({response:'Восстановленный ответ',persistedByServer:true,contextCoverage:coverage});
+ render(<Sessions {...defaults} sessions={[session]} currentSessionId={session.id}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Проверить статус бесплатно'}));
+ const generate=await screen.findByRole('button',{name:'Сгенерировать ответ повторно'});
+ expect(mocks.memory).not.toHaveBeenCalled();fireEvent.click(generate);
+ expect(mocks.memory).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'Подтверждаю новую генерацию'}));
+ await waitFor(()=>expect(mocks.memory).toHaveBeenCalledOnce());
+ const payload=mocks.memory.mock.calls[0][0];
+ expect(payload).toMatchObject({sessionId:session.id,sourceTurnId:source.id,message:source.content,retryConfirmed:true,currentSessionContext:true,contextLevel:'deep'});
+ expect(payload.requestId).not.toBe(source.id.slice(5));
+ expect(mocks.ai).not.toHaveBeenCalled();expect(mocks.append).not.toHaveBeenCalled();
+ expect(await screen.findByText('Восстановленный ответ')).toBeInTheDocument();
+ expect(screen.getByText('Контекст: 1 из 1 предыдущих реплик · сокращено: 0 · пропущено: 0')).toBeInTheDocument();
 });

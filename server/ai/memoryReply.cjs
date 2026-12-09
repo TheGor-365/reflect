@@ -44,16 +44,20 @@ const fail = code => { throw new PolicyError(code); };
 
 function validateMemoryReplyPayload(data, {allowCurrentSession=false}={}) {
   if(allowCurrentSession===true&&plain(data)&&data.currentSessionContext===true){
-    const keys="consent,contextLevel,currentSessionContext,message,requestId,sessionId,sourceTurnId";
+    const retry=data.retryConfirmed===true;
+    const keys=retry?"consent,contextLevel,currentSessionContext,message,requestId,retryConfirmed,sessionId,sourceTurnId":
+      "consent,contextLevel,currentSessionContext,message,requestId,sessionId,sourceTurnId";
     if(Object.keys(data).sort().join(",")!==keys||!REQUEST.test(data.requestId||"")||
-       !RESOURCE.test(data.sessionId||"")||data.sourceTurnId!=="user-"+data.requestId||
+       !RESOURCE.test(data.sessionId||"")||typeof data.sourceTurnId!=="string"||
+       (retry?(!/^user-[A-Za-z0-9_-]{12,80}$/.test(data.sourceTurnId)||data.sourceTurnId==="user-"+data.requestId):
+        data.sourceTurnId!=="user-"+data.requestId)||
        typeof data.message!=="string"||!data.message.trim()||data.message!==data.message.trim()||
        Buffer.byteLength(data.message,"utf8")>MAX_MESSAGE_BYTES||typeof data.contextLevel!=="string")
       fail("invalid-argument");
     contextWindow(data.contextLevel);
     return Object.freeze({base:{requestId:data.requestId,message:data.message,consent:data.consent},
       sessionId:data.sessionId,sourceTurnId:data.sourceTurnId,currentSessionContext:true,
-      contextLevel:data.contextLevel});
+      contextLevel:data.contextLevel,...(retry?{retryConfirmed:true}:{})});
   }
   if (!plain(data) || !(Object.keys(data).length === KEYS.length ||
       (Object.keys(data).length === KEYS.length + 1 &&
@@ -118,13 +122,15 @@ function createMemoryReplyExecutor({
       uid, appCheckVerified: true
     });
     // The client must have saved its exact user turn before this request.
-    // It cannot retry the provider automatically or reuse an old source turn.
+    // Explicit ordinary recovery may reuse only the latest committed source;
+    // the transactional recovery gate must authorize the fresh attempt.
     let target = Object.freeze({
       principal: { uid, projectId: PROJECT_ID, appCheckVerified: true },
       sourceId: envelope.sessionId, grantId: envelope.grantId,
       requestId: input.requestId, message: input.message,
       approvedDigest: envelope.approvedDigest,
       ...(envelope.currentSessionContext===true?{currentSessionContext:true}:{}),
+      ...(envelope.retryConfirmed===true?{sourceTurnId:envelope.sourceTurnId}:{}),
       ...(envelope.contextLevel === undefined ? {} : { contextLevel: envelope.contextLevel })
     });
 
@@ -143,7 +149,7 @@ function createMemoryReplyExecutor({
         uid, sessionId: envelope.sessionId,
         sourceTurnId: envelope.sourceTurnId,
         requestId: input.requestId, message: input.message,
-        retryConfirmed: false, collectEvidence: evidenceV2Enabled,
+        retryConfirmed: envelope.retryConfirmed===true, collectEvidence: evidenceV2Enabled,
         expectedContextMode: envelope.currentSessionContext===true?"current-session":"consented-session"
       });
     } catch (error) {
@@ -157,7 +163,8 @@ function createMemoryReplyExecutor({
       // Only ordinary context may adapt; explicit approval binds exact bytes.
       const settings=settingsForCommittedTurn(await readSettings(uid),attempt);
       const prepare=context=>prepareXaiRequest(input.message,settings,{
-        sourceId:envelope.sessionId,requestId:input.requestId,authorizedContext:context
+        sourceId:envelope.sessionId,requestId:input.requestId,authorizedContext:context,
+        ...(envelope.retryConfirmed===true?{sourceTurnId:envelope.sourceTurnId}:{})
       },evidenceV2Enabled);
       let prepared=prepare(checked);
       if(envelope.currentSessionContext===true){
@@ -203,14 +210,15 @@ function createMemoryReplyExecutor({
         // Never send a newly generated excerpt bundle in place of the exact
         // approved one. The existing digest covers the selected bytes.
         if(latest.approvalDigest!==checked.approvalDigest||
-           latest.sourceId!==checked.sourceId||latest.requestId!==checked.requestId||
+           latest.sourceId!==checked.sourceId||latest.requestId!==checked.requestId||latest.sourceTurnId!==checked.sourceTurnId||
            latest.totalBytes!==checked.totalBytes||
            JSON.stringify(latest.turns)!==JSON.stringify(checked.turns))fail("permission-denied");
         return true;
       }:null;
       const reply = await adapter.invoke(input.message, settings, {
         sourceId: envelope.sessionId, requestId: input.requestId,
-        authorizedContext: checked
+        authorizedContext: checked,
+        ...(envelope.retryConfirmed===true?{sourceTurnId:envelope.sourceTurnId}:{})
       }, evidenceV2Enabled ? {
         sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
       } : null, requireOwnerActive ? uid : undefined,
@@ -249,6 +257,7 @@ function createMemoryReplyExecutor({
         model: reply.model, actualUsdTicks: reply.actualUsdTicks,
         estimatedUsd: reply.estimatedUsdFromPublishedRates,
         persistedByServer: true, sourceTurnId: attempt.sourceTurnId,
+        ...(envelope.retryConfirmed===true?{requestId:input.requestId}:{}),
         historyUsed: true, excerptCount: checked.turns.length,
         ...(coverage?{contextCoverage:coverage}:{})
       });

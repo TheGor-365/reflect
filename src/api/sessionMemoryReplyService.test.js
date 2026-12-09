@@ -246,3 +246,22 @@ test('A4 contextual route preserves safe capacity category without retries',asyn
   expect(fetchMock).toHaveBeenCalledOnce();
  }
 });
+
+test('A5 ordinary recovery binds original source and fresh attempt, rejects mismatched response',async()=>{
+ const {buildSessionMemoryReplyPayload,sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+ const {grantId,approvedDigest,confirmed,...base}=input;
+ const retry={...base,requestId:'new-attempt-123456789',sourceTurnId:'user-'+base.requestId,
+   currentSessionContext:true,contextLevel:'optimal',retryConfirmed:true};
+ expect(buildSessionMemoryReplyPayload(retry)).toMatchObject({requestId:retry.requestId,sourceTurnId:retry.sourceTurnId,retryConfirmed:true,currentSessionContext:true});
+ for(const changed of [{retryConfirmed:false},{sourceTurnId:'user-'+retry.requestId},{sourceTurnId:undefined},{grantId},{approvedDigest},{currentSessionContext:false}]){
+  expect(()=>buildSessionMemoryReplyPayload({...retry,...changed})).toThrow();
+ }
+ const response={text:'Ответ',model:'grok-4.3',persistedByServer:true,sourceTurnId:retry.sourceTurnId,historyUsed:true,excerptCount:2,contextCoverage:{availableTurns:2,omittedTurns:0,clippedTurns:0}};
+ for(const id of [undefined,base.requestId,retry.requestId]){
+  const fetchMock=vi.fn().mockResolvedValue({status:200,json:async()=>({...response,requestId:id})});
+  vi.stubGlobal('fetch',fetchMock);
+  if(id===retry.requestId)expect((await sendSessionMemoryReply(retry)).sourceTurnId).toBe(retry.sourceTurnId);
+  else await expect(sendSessionMemoryReply(retry)).rejects.toThrow('history-result-unknown');
+  expect(fetchMock).toHaveBeenCalledOnce();
+ }
+});

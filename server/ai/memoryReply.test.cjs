@@ -468,3 +468,15 @@ test("A4 memory failure closes proven local refusal and known rejected response,
   assert.ok(!h.events.includes("persistReply"));
  }
 });
+
+test("A5 ordinary retry payload requires fresh ID and explicit confirmation, rejects legacy approval replay",()=>{
+ const {grantId,approvedDigest,externalHistoryApproved,...base}=data;
+ const retry={...base,requestId:"retry-request-123456789",retryConfirmed:true,currentSessionContext:true,contextLevel:"deep"};
+ const validated=validateMemoryReplyPayload(retry,{allowCurrentSession:true});
+ assert.equal(validated.sourceTurnId,data.sourceTurnId);assert.equal(validated.retryConfirmed,true);
+ assert.equal(validated.base.requestId,retry.requestId);
+ for(const patch of [{retryConfirmed:false},{retryConfirmed:undefined},{sourceTurnId:"user-"+retry.requestId},
+  {sourceTurnId:"user-short"},{grantId},{approvedDigest},{externalHistoryApproved},{history:[]}])
+  assert.throws(()=>validateMemoryReplyPayload({...retry,...patch},{allowCurrentSession:true}),{code:"invalid-argument"});
+ assert.throws(()=>validateMemoryReplyPayload({...data,requestId:retry.requestId,retryConfirmed:true},{allowCurrentSession:true}),{code:"invalid-argument"});
+});

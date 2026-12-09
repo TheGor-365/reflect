@@ -32,14 +32,17 @@ class MemoryDb {
       }
     };
   }
+  collection(path) {return {doc:id=>({...this.doc(path+"/"+id),collection:name=>this.collection(path+"/"+id+"/"+name)})};}
   runTransaction(work) {
     // Synchronous serial commit model: assertions for double-click locking.
     const execute = async () => {
       const writes = [];
+      const dbHas=path=>this.docs.has(path);
       const tx = {
         get: ref => ref.get(),
         set(ref, value) { writes.push(["set", ref.path, clone(value)]); },
-        update(ref, value) { writes.push(["update", ref.path, clone(value)]); }
+        update(ref, value) { writes.push(["update", ref.path, clone(value)]); },
+        create(ref,value) {if(dbHas(ref.path))throw Error("already exists");writes.push(["set",ref.path,clone(value)]);}
       };
       const result = await work(tx);
       for (const [kind, path, value] of writes) {
@@ -673,4 +676,76 @@ test("A5 settled retry still requires exact saved source and no duplicate concur
  const second=results.find(x=>x.status==="fulfilled").value;
  await store.providerStarted(second);await store.persistReply(second,{text:"Проверенный ответ"});
  assert.equal(db.docs.get(sessionPath(UID)).chatHistory.length,2);
+});
+
+test("A5 fresh attempt ID cannot recycle an earlier proven local refusal",async()=>{
+ const {store,db}=setup();
+ const first=await store.claim(params());
+ await store.finishFailed(first,{beforeProvider:true});
+ const second=await store.claim(params(ID2,true));
+ await store.finishFailed(second,{beforeProvider:true});
+ const third=await store.claim(params("request-retry-0000003",true));
+ await store.finishFailed(third,{beforeProvider:true});
+ await forbid(()=>store.claim(params(ID2,true)));
+ assert.equal(db.docs.get(receiptPath(UID)).requestId,third.requestId);
+});
+test("A5 ordinary recovery composes real selector, receipt, budget and adapter with injected transport",async()=>{
+ const {createHostedBudget}=require("./hostedBudget.cjs");
+ const {createSessionMemoryAdapter}=require("./sessionMemory.cjs");
+ const {createMemoryReplyExecutor,APP_ID}=require("./memoryReply.cjs");
+ const {createXaiProviderAdapter}=require("./xaiProviderAdapter.cjs");
+ const {CONSENT_VERSION}=require("./policy.cjs");
+ const question="Мне предложили работу в небольшой команде с большей зарплатой, но без чётких задач. На нынешней работе спокойно, зато почти не расту. Не могу решить, что важнее";
+ const prefs={schemaVersion:1,contextLevel:"deep",sessionContextEnabled:true,askClarifyingQuestions:true};
+ const replyText=JSON.stringify({version:"reflect.interaction.v1",answer:"Важно сравнить ваши критерии, не торопясь с решением.",intent:"decide",stage:"clarify",
+  clarifyingQuestion:"Какой уровень неопределённости допустим?",insights:[],recommendationCandidates:[],goalCandidates:[],sourceRefs:["current-message"],unknowns:["Обязанности на новой должности"],safetyFlags:[]});
+ for(const mode of ["no-dispatch","settled","unknown"]){
+  const {store,db}=setup(null,true);const clock=()=>Date.parse("2026-11-13T13:00:00Z");
+  const path=sessionPath(UID),history=[{id:"user-prior",role:"user",content:"Старый факт"},
+   {id:"assistant-prior",role:"assistant",content:"Старый ответ"},
+   {id:USER_ID,role:"user",content:question,contextMode:"current-session"}];
+  db.docs.set(path,{ownerUid:UID,chatHistory:history});
+  db.docs.set("artifacts/reflect-8fdc8/users/"+UID+"/aiSettings/preferences",prefs);
+  db.docs.set("_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai",{enabled:true});
+  const memory=createSessionMemoryAdapter({db,projectId:"reflect-ai-staging",allowCurrentSession:true,accountFenceEnabled:true,
+   consentStore:{check:async()=>{throw Error("legacy consent not allowed");}}});
+  const budget=createHostedBudget(db,"reflect-ai-staging",{accountFenceEnabled:true,quotaEnv:{}});
+  let phase=0,calls=0;
+  const adapter=createXaiProviderAdapter({readSecret:()=>mode==="no-dispatch"&&phase===0?"invalid":"xai-"+"A".repeat(40),
+   requireOwnerActive:async()=>true,transport:async(_url,options)=>{
+    calls++;
+    const wire=JSON.parse(options.body);
+    assert(!options.body.includes(USER_ID));assert(!options.body.includes(ID2));
+    assert(wire.input.some(x=>x.content.includes("Старый факт")));
+    if(phase===0&&mode==="unknown")throw Error("lost transport");
+    const payload={model:"grok-4.3",status:"completed",output:phase===0?[]:[{
+     type:"message",role:"assistant",content:[{type:"output_text",text:replyText}]}],
+     usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:195000}};
+    return new Response(JSON.stringify(payload),{status:200,headers:{"content-type":"application/json"}});
+   }});
+  const execute=createMemoryReplyExecutor({budget,recovery:store,memory,adapter,readSettings:async()=>prefs,clock,
+   allowCurrentSession:true,requireKnownSettlement:true,requireOwnerActive:async()=>true,
+   admitted:async(_uid,work)=>work({markDispatched(){},markCompleted(){}})});
+  const request=(id,retry=false)=>({auth:{uid:UID},app:{appId:APP_ID,alreadyConsumed:false},data:{
+   requestId:id,sourceTurnId:USER_ID,sessionId:SID,message:question,consent:{granted:true,scope:"one-message",version:CONSENT_VERSION},
+   contextLevel:"deep",currentSessionContext:true,...(retry?{retryConfirmed:true}:{})}});
+  await forbid(()=>execute(request(ID1)),mode==="settled"?"invalid-provider-response":"unavailable");
+  const status=await store.status(statusInput);
+  assert.equal(status.settlement,mode==="no-dispatch"?"not-dispatched":mode==="settled"?"settled":"unknown");
+  assert.equal(status.canRetry,mode!=="unknown");
+  phase=1;
+  if(mode==="unknown"){
+   await forbid(()=>execute(request(ID2,true)));
+   assert.equal(calls,1);assert.equal(db.docs.get(path).chatHistory.length,3);continue;
+  }
+  const result=await execute(request(ID2,true));
+  assert.equal(result.sourceTurnId,USER_ID);assert.equal(result.requestId,ID2);
+  assert.deepEqual(result.contextCoverage,{availableTurns:2,omittedTurns:0,clippedTurns:0});
+  const saved=db.docs.get(path).chatHistory;
+  assert.equal(saved.length,4);assert.equal(saved.filter(x=>x.id===USER_ID).length,1);
+  assert.equal(saved.at(-1).sourceTurnId,USER_ID);assert.equal(saved.at(-1).id,"assistant-"+ID2);
+  assert.equal((await store.status(statusInput)).status,"persisted_reply");
+  await forbid(()=>execute(request("request-retry-0000003",true)),"permission-denied");
+  assert.equal(calls,mode==="no-dispatch"?1:2);
+ }
 });

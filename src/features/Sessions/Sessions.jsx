@@ -481,15 +481,18 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
   };
 
   // Explicit, owner-confirmed NEW paid attempt for an existing saved user
-  // turn. No duplicate user turn, no silent retry, no history sent to Grok.
+  // turn. No duplicate user turn, no silent retry or context downgrade.
   const handleRetrySavedTurn = async turn => {
     if (isArchivedRecord(activeSession)) throw new Error('recovery-unavailable');
-    if (!railwayAiRecoveryEnabled || ['consented-session','current-session'].includes(turn?.contextMode) ||
+    const contextual = turn?.contextMode === 'current-session';
+    if (!railwayAiRecoveryEnabled || turn?.contextMode === 'consented-session' ||
+        (contextual && (!sessionMemoryReplyUiEnabled || activeSession?.sessionContextEnabled === false)) ||
         sendLock.current || isLoading ||
         !db || !userId || !activeSession || !currentWriter() ||
         !Array.isArray(activeSession.chatHistory) ||
+        activeSession.chatHistory.at(-1)?.id !== turn?.id ||
         !activeSession.chatHistory.some(t =>
-          t.id === turn?.id && t.role === 'user' && t.content === turn.content)) {
+          t.id === turn?.id && t.role === 'user' && t.content === turn.content && t.contextMode === turn.contextMode)) {
       throw new Error('recovery-unavailable');
     }
     const owner = userId, sessionId = activeSession.id;
@@ -498,16 +501,26 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     setIsLoading(true);
     setSendError('');
     try {
-      const value = await runSessionEffect(() => getAnalysisFromAI(turn.content, requestId, {
-        sessionId, sourceTurnId: turn.id, retryConfirmed: true
-      }, {expectedOwner:owner, assertCurrent:() => {
-        assertWriter(); requireSession(sessionId);
-      }}), () => requireSession(sessionId));
+      const assertDispatch=()=>{assertWriter();requireSession(sessionId);};
+      let contextLevel;
+      if(contextual){
+        const policy=await runSessionEffect(()=>readOwnerSessionContext(owner),assertDispatch);
+        assertDispatch();
+        if(!policy.sessionContextEnabled||!policy.contextLevel)throw new Error('recovery-unavailable');
+        contextLevel=policy.contextLevel;
+      }
+      const options={expectedOwner:owner,assertCurrent:assertDispatch};
+      const value=await runSessionEffect(()=>contextual
+        ? sendSessionMemoryReply({sessionId,requestId,message:turn.content,sourceTurnId:turn.id,
+          retryConfirmed:true,currentSessionContext:true,contextLevel},options)
+        : getAnalysisFromAI(turn.content,requestId,{sessionId,sourceTurnId:turn.id,retryConfirmed:true},options),
+        assertDispatch);
       assertWriter();
       if (currentWriter()) {
         const assistantTurn = {
           id: 'assistant-' + requestId, role: 'assistant',
           sourceTurnId: turn.id, content: value.response,
+          ...(contextual&&value.contextCoverage?{contextCoverage:value.contextCoverage}:{}),
           ...(value.interaction ? { interaction: value.interaction } : {}),
           timestamp: Timestamp.now()
         };
@@ -1004,7 +1017,9 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                     userId={userId} sessionId={activeSession.id} turn={msg}
                     onRetry={handleRetrySavedTurn} disabled={isLoading}
                     allowRetry={!isArchivedRecord(activeSession) &&
-                      !['consented-session','current-session'].includes(msg.contextMode)}/>
+                      savedHistory.at(-1)?.id===msg.id && msg.contextMode!=='consented-session' &&
+                      (msg.contextMode!=='current-session'||(sessionMemoryReplyUiEnabled&&
+                        ownerContext?.sessionContextEnabled===true&&activeSession.sessionContextEnabled!==false))}/>
                 )}
               </React.Fragment>
             ))}

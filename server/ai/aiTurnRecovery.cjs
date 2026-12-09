@@ -280,6 +280,10 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       }
       if (hasReply) fail("already-exists");
       const previous = prior.exists ? prior.data() : null;
+      const priorIds=previous?.attemptRequestIds??(previous?[previous.requestId]:[]);
+      if(!Array.isArray(priorIds)||priorIds.length>MAX_ATTEMPTS||
+         priorIds.some(id=>!valid(REQUEST,id))||new Set(priorIds).size!==priorIds.length||
+         (previous&&!priorIds.includes(previous.requestId)))fail("permission-denied");
       if (!previous && !first) fail("permission-denied");
       if (previous) {
         if(!sourceMatches(previous,source)||previous.contextMode!==routeMode||
@@ -287,7 +291,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
         const settlement=await readSettlement(tx,uid,previous);
         const state = publicState(previous, false, nowMs,settlement!=="unknown");
         if (!retryConfirmed || !state.canRetry ||
-            previous.requestId === requestId ||
+            priorIds.includes(requestId) ||
             !Number.isInteger(previous.attemptsCount) ||
             previous.attemptsCount >= MAX_ATTEMPTS) fail("already-exists");
       }
@@ -296,6 +300,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
         contextMode:routeMode,sourceFingerprint:sourceFingerprint(source),
         status: "provider_pending", billedPossible: false, errorCode: null,
         attemptsCount: previous ? previous.attemptsCount + 1 : 1,
+        attemptRequestIds:[...priorIds,requestId],
         leaseUntilMs: nowMs + LEASE_MS, updatedAt: new Date(nowMs),
         createdAt: previous?.createdAt ?? new Date(nowMs), assistantTurnId: null
       });

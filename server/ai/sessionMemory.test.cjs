@@ -304,6 +304,37 @@ test("C1 default continuation: committed same-session intent, private scope, int
   docs.set(source,{ownerUid:principal.uid,chatHistory:history});
   await denied(()=>adapter.authorize({...ordinary,grantId:args.grantId}));
   await denied(()=>adapter.authorize({...ordinary,contextLevel:"optimal"}));
+
+  // A5: a fresh attempt references the exact original committed source.
+  const retry={...ordinary,requestId:"retry-request-123456789",sourceTurnId:committed.id};
+  const recovered=await adapter.authorize(retry);
+  assert.equal(recovered.sourceTurnId,committed.id);
+  assert.equal(recovered.requestId,retry.requestId);
+  assert.notEqual(recovered.approvalDigest,authorized.approvalDigest);
+  assert.deepEqual(recovered.turns,authorized.turns);
+  assert.deepEqual(recovered.coverage,authorized.coverage);
+  const retryBound={...retry,approvedDigest:recovered.approvalDigest};
+  assert.equal(await adapter.authorizeCommit(tx,retryBound,snapshot(source)),true);
+  await denied(()=>adapter.authorize({...retryBound,requestId:"retry-request-987654321"}));
+  await denied(()=>adapter.authorize({...retryBound,sourceTurnId:"user-other-123456789"}));
+  await denied(()=>adapter.authorize({...retryBound,sourceTurnId:"user-"+retry.requestId}));
+  docs.set(source,{ownerUid:principal.uid,chatHistory:[...history.slice(0,-1),{...committed,interactionMode:"planning"}]});
+  await denied(()=>adapter.authorize(retryBound));
+  docs.set(source,{ownerUid:principal.uid,chatHistory:history});
+  docs.set(prefs,{schemaVersion:1,contextLevel:"optimal",sessionContextEnabled:true});
+  await denied(()=>adapter.authorize(retryBound));
+  docs.set(prefs,{schemaVersion:1,contextLevel:"deep",sessionContextEnabled:false});
+  await denied(()=>adapter.authorize(retryBound));
+  docs.set(prefs,{schemaVersion:1,contextLevel:"deep",sessionContextEnabled:true});
+  docs.set(guard,{provenanceRevoked:true});
+  await denied(()=>adapter.authorizeCommit(tx,retryBound,snapshot(source)));
+  docs.delete(guard);
+  const recoveredAnswer={...answer,id:"assistant-"+retry.requestId,sourceTurnId:committed.id,contextCoverage:recovered.coverage};
+  docs.set(source,{ownerUid:principal.uid,chatHistory:[...history,recoveredAnswer]});
+  assert.equal(await adapter.authorizeDelivery(retryBound,recoveredAnswer.content),true);
+  await denied(()=>adapter.authorize(retryBound));
+  docs.set(source,{ownerUid:principal.uid,chatHistory:[...history,{...recoveredAnswer,sourceTurnId:"user-"+retry.requestId}]});
+  await denied(()=>adapter.authorizeDelivery(retryBound,recoveredAnswer.content));
 });
 
 
@@ -387,4 +418,22 @@ test("A3 chooses a deterministic nonempty context under the measured full reques
  assert.deepEqual(fitOrdinarySelection(history,input,()=>true,full),full);
  const old=boundedPreviousTurns(history,{...input,requireCommitted:true});
  assert(old.totalBytes<=1100);assert(old.turns.every(t=>Buffer.byteLength(t.content)<=300));
+});
+
+test("A5 retry context wire binds original source and fresh attempt without leaking identifiers",()=>{
+ const {approvedProviderHistory}=require("./providerSessionContext.cjs");
+ const input={requestId:"retry-request-123456789",sourceTurnId:current().id,message:args.message,contextLevel:"optimal"};
+ const history=[userTurn("1","Старый факт"),assistantTurn("1","Уточнение"),current()];
+ const selected=ordinaryPreviousTurns(history,input);
+ const ctx={sourceId:args.sourceId,requestId:input.requestId,sourceTurnId:input.sourceTurnId,
+  contextLevel:input.contextLevel,approvalDigest:ordinaryDigestFor({uid:principal.uid,sourceId:args.sourceId,...input,selected}),
+  authorizedAt:"pre-egress",store:false,...selected};
+ const spec={sourceId:args.sourceId,requestId:input.requestId,sourceTurnId:input.sourceTurnId,authorizedContext:ctx};
+ const quote=approvedProviderHistory(spec);
+ assert.equal(JSON.parse(quote.content).excerptCount,2);
+ assert(!quote.content.includes(input.requestId));assert(!quote.content.includes(input.sourceTurnId));
+ assert.throws(()=>approvedProviderHistory({...spec,sourceTurnId:"user-other-123456789"}),{code:"permission-denied"});
+ assert.throws(()=>approvedProviderHistory({...spec,sourceTurnId:undefined}),{code:"permission-denied"});
+ assert.throws(()=>approvedProviderHistory({...spec,authorizedContext:{...ctx,turns:[{...ctx.turns[0],sourceTurnId:input.sourceTurnId},ctx.turns[1]]}}),{code:"permission-denied"});
+ assert.throws(()=>ordinaryPreviousTurns([...history,userTurn("next","Новая реплика")],input),{code:"permission-denied"});
 });

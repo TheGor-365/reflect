@@ -105,7 +105,7 @@ function boundedPreviousTurns(history, { requestId, message, requireCommitted = 
 }
 
 // Ordinary selection has a separate version from legacy exact previews.
-function ordinaryPreviousTurns(history, {requestId,message,contextLevel,byteLimit}) {
+function ordinaryPreviousTurns(history, {requestId,message,contextLevel,byteLimit,sourceTurnId}) {
   const window=ordinaryContextWindow(contextLevel);
   const limitBytes=byteLimit===undefined?window.maxBytes:byteLimit;
   if(!Number.isSafeInteger(limitBytes)||limitBytes<1||limitBytes>window.maxBytes)
@@ -113,7 +113,8 @@ function ordinaryPreviousTurns(history, {requestId,message,contextLevel,byteLimi
   if(!Array.isArray(history)||history.length>MAX_SOURCE_TURNS||
      typeof requestId!=="string"||!REQUEST_ID.test(requestId)||
      typeof message!=="string"||!message.trim()) fail("invalid-session-history");
-  const currentId="user-"+requestId, current=history.at(-1);
+  const currentId=sourceTurnId??"user-"+requestId, current=history.at(-1);
+  if(typeof currentId!=="string"||!/^user-[A-Za-z0-9_-]{12,80}$/.test(currentId))fail("permission-denied");
   if(current?.id!==currentId||current.role!=="user"||current.content!==message||
      history.filter(t=>t?.id===currentId).length!==1)fail("permission-denied");
   const previous=history.slice(0,-1);
@@ -175,10 +176,13 @@ function fitOrdinarySelection(history,input,fits,full=ordinaryPreviousTurns(hist
   if(!best)fail("context-capacity-exceeded");
   return best;
 }
-function ordinaryDigestFor({uid,sourceId,requestId,message,contextLevel,selected}){
+function ordinaryDigestFor({uid,sourceId,requestId,message,contextLevel,selected,sourceTurnId,sourceInteractionMode}){
   const window=ordinaryContextWindow(contextLevel);
   if(selected?.selectionPolicy!==ORDINARY_SELECTION_POLICY)fail("invalid-argument");
-  return createHash("sha256").update(JSON.stringify({v:6,
+  const retry=sourceTurnId!==undefined;
+  if(retry&&(!/^user-[A-Za-z0-9_-]{12,80}$/.test(sourceTurnId)||sourceTurnId==="user-"+requestId))fail("permission-denied");
+  return createHash("sha256").update(JSON.stringify({v:retry?7:6,
+    ...(retry?{sourceTurnId,sourceInteractionMode:sourceInteractionMode??null}:{}),
     selectionPolicy:ORDINARY_SELECTION_POLICY,capacity:ordinaryCapacityPolicy(),uid,sourceId,requestId,message,
     window,coverage:selected.coverage,totalBytes:selected.totalBytes,
     turns:selected.turns.map(t=>[t.sourceTurnId,t.role,t.content,t.truncated])
@@ -220,6 +224,8 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
   // browser never supplies excerpts or the internal consistency digest.
   function currentTarget(args) {
     if(!allowCurrentSession || args?.currentSessionContext!==true) fail("permission-denied");
+    if(args.sourceTurnId!==undefined&&(!/^user-[A-Za-z0-9_-]{12,80}$/.test(args.sourceTurnId)||
+       args.sourceTurnId==="user-"+args.requestId))fail("permission-denied");
     return safeSourcePrincipal(args.principal,args.grantId,args.sourceId,
       args.requestId,args.message,true);
   }
@@ -248,19 +254,23 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
     if(session.archivedAt!=null||
        (session.sessionContextEnabled!==undefined&&session.sessionContextEnabled!==true)||
        !Array.isArray(history)||history.at(-1)?.contextMode!=="current-session")fail("permission-denied");
+    if(args.sourceTurnId!==undefined&&history.some(t=>t?.role==="assistant"&&t.sourceTurnId===args.sourceTurnId))fail("permission-denied");
   }
   // The fit callback is provided only by the internal executor after it has
   // resolved the committed interaction settings. Bind both the initial
   // authorized snapshot and the reduced selection at every later boundary.
   function ordinaryAuthorization(target,args,selected,digest){
     return Object.freeze({sourceId:target.sourceId,requestId:args.requestId,approvalDigest:digest,
+      ...(args.sourceTurnId!==undefined?{sourceTurnId:args.sourceTurnId}:{}),
       contextLevel:args.contextLevel,turns:selected.turns,totalBytes:selected.totalBytes,
       selectionPolicy:selected.selectionPolicy,coverage:selected.coverage,
       authorizedAt:"pre-egress",store:false});
   }
   function selectCurrent(history,target,args){
-    const input={requestId:args.requestId,message:args.message,contextLevel:args.contextLevel};
-    const binding={uid:target.uid,sourceId:target.sourceId,...input};
+    const input={requestId:args.requestId,message:args.message,contextLevel:args.contextLevel,
+      ...(args.sourceTurnId!==undefined?{sourceTurnId:args.sourceTurnId}:{})};
+    const binding={uid:target.uid,sourceId:target.sourceId,...input,
+      ...(args.sourceTurnId!==undefined?{sourceInteractionMode:history.at(-1)?.interactionMode}:{})};
     const full=ordinaryPreviousTurns(history,input);
     const fullDigest=ordinaryDigestFor({...binding,selected:full});
     if(!full.turns.length)fail("permission-denied");
@@ -385,7 +395,7 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
          history.filter(t=>t?.id===answerId).length!==1)fail("permission-denied");
       const answer=history.at(-1);
       if(answer?.id!==answerId||answer.role!=="assistant"||
-         answer.sourceTurnId!=="user-"+args.requestId||answer.content!==replyText.trim())
+         answer.sourceTurnId!==(ordinary&&args.sourceTurnId!==undefined?args.sourceTurnId:"user-"+args.requestId)||answer.content!==replyText.trim())
         fail("permission-denied");
       deliveredCoverage=answer.contextCoverage;
       history=history.slice(0,-1);
