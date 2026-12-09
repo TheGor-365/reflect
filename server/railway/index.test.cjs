@@ -903,5 +903,21 @@ test("synthetic AI owner artifact identity binds distinct profile, exact source 
   launch({...scope,bodySha256:[]}),launch({...scope,bodySha256:["d".repeat(64),"d".repeat(64)]}),
   launch({...scope,unexpected:true})])
   assert.throws(()=>verifySyntheticAiLaunch(bad,"v22.23.5",now),/synthetic-ai-launch-refused/);
+ const persistent={sourceHead:source,manifestSha256:good.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256,
+  uid:"fixture-owner",mode:"owner-on-demand-v1"};
+ const verifiedPersistent=verifySyntheticAiLaunch(launch(persistent),"v22.23.5",now);
+ assert.deepEqual(verifiedPersistent.scope,{uid:"fixture-owner",mode:"owner-on-demand-v1"});
+ assert.ok(Object.isFrozen(verifiedPersistent.scope));
+ assert.equal(isSyntheticAiLaunchApproval(verifiedPersistent),true);
+ assert.equal(isSyntheticAiLaunchApproval({...verifiedPersistent}),false);
+ assert.deepEqual(verifySyntheticAiLaunch(launch(persistent),"v22.23.5",now+86400000).scope,verifiedPersistent.scope);
+ for(const bad of [launch({...persistent,uid:"*"}),launch({...persistent,mode:"unknown"}),
+  launch({...persistent,expiresAtMs:now+60000}),launch({...persistent,bodySha256:[]}),
+  launch({...persistent,sourceHead:"f".repeat(40)}),launch({...persistent,manifestSha256:"f".repeat(64)}),
+  {...launch(persistent),REFLECT_SYNTHETIC_AI_APPROVED_SCOPE_SHA256:"0".repeat(64)},
+  {...launch(persistent),FIREBASE_APPCHECK_DEBUG_TOKEN:""},
+  {...launch(persistent),REFLECT_XAI_KEY:""}])
+  assert.throws(()=>verifySyntheticAiLaunch(bad,"v22.23.5",now),/synthetic-ai-launch-refused/);
+ console.log("C1_S3_OWNER_ON_DEMAND_LAUNCH_SCOPE_PASS");
  console.log("C1_S3_SYNTHETIC_AI_LAUNCH_SCOPE_PASS");
 });
