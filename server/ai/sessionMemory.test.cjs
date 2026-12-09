@@ -270,10 +270,15 @@ test("C1 default continuation: committed same-session intent, private scope, int
   await denied(()=>adapter.authorize({...fitBound,initialDigest:"a".repeat(64)}));
   assert.equal(await adapter.authorizeCommit(tx,bound,snapshot(source)),true);
   const answer={id:"assistant-"+args.requestId,role:"assistant",
-    sourceTurnId:committed.id,content:"Проверенный ответ"};
+    sourceTurnId:committed.id,content:"Проверенный ответ",contextCoverage:authorized.coverage};
   docs.set(source,{ownerUid:principal.uid,chatHistory:[...history,answer]});
   assert.equal(await adapter.authorizeDelivery(bound,answer.content),true);
+  await denied(()=>adapter.authorizeDelivery(fitBound,answer.content));
+  docs.set(source,{ownerUid:principal.uid,chatHistory:[...history,{...answer,contextCoverage:fitted.coverage}]});
   assert.equal(await adapter.authorizeDelivery(fitBound,answer.content),true);
+  await denied(()=>adapter.authorizeDelivery(bound,answer.content));
+  docs.set(source,{ownerUid:principal.uid,chatHistory:[...history,{...answer,contextCoverage:undefined}]});
+  await denied(()=>adapter.authorizeDelivery(bound,answer.content));
   docs.set(source,{ownerUid:principal.uid,chatHistory:history});
   const denyAll=async()=>{
     for(const target of [bound,fitBound]){

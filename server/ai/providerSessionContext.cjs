@@ -11,7 +11,7 @@
  * signed runtime/feature flag/cost QA review.
  */
 const { PolicyError } = require("./policy.cjs");
-const { ordinaryContextWindow, ORDINARY_SELECTION_POLICY } = require("./contextLevels.cjs");
+const { ordinaryContextWindow, ORDINARY_SELECTION_POLICY, normalizeOrdinaryCoverage } = require("./contextLevels.cjs");
 // Constant bounds mirrored from the private sessionMemory adapter. They are
 // asserted equal in isolated tests; the separately packaged Functions runtime
 // must not import the Admin consent store or owner-session reader.
@@ -54,9 +54,7 @@ function approvedProviderHistory(spec) {
   if(!ordinary&&(ctx.selectionPolicy!==undefined||ctx.coverage!==undefined))deny();
   if(ordinary){
     const coverage=ctx.coverage;
-    if(!plain(coverage)||Object.keys(coverage).sort().join(",")!=="availableTurns,clippedTurns,omittedTurns"||
-       !Number.isSafeInteger(coverage.availableTurns)||coverage.availableTurns<ctx.turns.length||
-       coverage.availableTurns>999||coverage.omittedTurns!==coverage.availableTurns-ctx.turns.length||
+    if(!normalizeOrdinaryCoverage(coverage,ctx.turns.length)||
        coverage.clippedTurns!==ctx.turns.filter(t=>t?.truncated===true).length)deny();
   }
   const seen = new Set();

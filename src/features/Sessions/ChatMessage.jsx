@@ -3,10 +3,20 @@ import { Bot, Volume2, PauseCircle, UserRound } from 'lucide-react';
 import InteractionResult from './InteractionResult';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import { isSupportedInteraction } from './interactionVersions';
+import { normalizeContextCoverage } from '../../api/contextLevels';
 
 const ChatMessage = React.memo(({ message, onPlayAudio, isSpeaking, currentlySpeakingId, onCompose, onDecision, onOpenGoals, onOpenRecommendations, isSaved, decisions,
-  reviews = {}, onHypothesisReview, onFocusTurn, focused = false }) => {
+  reviews = {}, onHypothesisReview, onFocusTurn, focused = false, contextExpected = false }) => {
   const isUser = message.role === 'user';
+  const rawCoverage = message.contextCoverage;
+  const coverage = !isUser && normalizeContextCoverage(rawCoverage,
+    rawCoverage?.availableTurns - rawCoverage?.omittedTurns);
+  const coverageLabel = coverage
+    ? 'Контекст: ' + (coverage.availableTurns - coverage.omittedTurns) + ' из ' +
+      coverage.availableTurns + ' предыдущих реплик · сокращено: ' + coverage.clippedTurns +
+      ' · пропущено: ' + coverage.omittedTurns
+    : !isUser && (contextExpected || rawCoverage !== undefined)
+      ? 'Охват предыдущих реплик не зафиксирован' : null;
   const isThisMessageSpeaking = isSpeaking && currentlySpeakingId === message.id;
   // Old replies may contain a full copied question. Render it as a quiet,
   // reversible citation without mutating any owner-authored stored text.
@@ -26,6 +36,7 @@ const ChatMessage = React.memo(({ message, onPlayAudio, isSpeaking, currentlySpe
           <><UserRound size={14} aria-hidden="true"/><span className="sr-only">Моё сообщение</span></>
         ) : 'Reflect'}</p>
         <div className="reflect-chat-bubble">
+          {coverageLabel && <small className="reflect-ai-provisional-label">{coverageLabel}</small>}
           {!isUser && isSupportedInteraction(message.interaction) &&
             <small className="reflect-ai-provisional-label">
               Предварительный взгляд Reflect · возможна ошибка в объяснении

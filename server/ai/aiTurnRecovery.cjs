@@ -10,6 +10,7 @@ const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.
  */
 const { PolicyError } = require("./policy.cjs");
 const { modePolicy } = require("./interactionModes.cjs");
+const { normalizeOrdinaryCoverage } = require("./contextLevels.cjs");
 const { evidenceSnapshot } = require("./ownerEvidenceV2.cjs");
 const { createProvenanceKeyring } = require("./recommendationProvenanceKeyring.cjs");
 const PROJECT = "reflect-ai-staging";
@@ -291,8 +292,13 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
     });
   }
 
-  async function persistReply(attempt, reply, authorizeCommit = null) {
+  async function persistReply(attempt, reply, authorizeCommit = null, contextCoverage = null) {
     if(authorizeCommit!==null&&typeof authorizeCommit!=="function")fail("unsafe-environment");
+    // Descriptive counts supplied separately by the guarded ordinary executor,
+    // never by the model or the public request. Store no excerpts or digest.
+    const coverage=contextCoverage===null?null:normalizeOrdinaryCoverage(contextCoverage,
+      contextCoverage?.availableTurns-contextCoverage?.omittedTurns);
+    if(contextCoverage!==null&&(!coverage||authorizeCommit===null))fail("invalid-argument");
     const target = validateTurnTarget(attempt);
     if (!reply || typeof reply.text !== "string" || !reply.text.trim() ||
         reply.text.length > 2400) fail("invalid-provider-response");
@@ -304,7 +310,8 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       if(accountFence) await accountFence.requireActive(tx,target.uid);
       await requireUnrevoked(tx, guard);
       const [stored, snap] = await Promise.all([tx.get(session), tx.get(receipt)]);
-      const { history, hasReply } = checkSession(stored, target, sourceText);
+      const { history, hasReply, index } = checkSession(stored, target, sourceText);
+      if(coverage&&(history[index]?.contextMode!=="current-session"||coverage.availableTurns!==index))fail("permission-denied");
       const data = snap.exists && snap.data();
       if (!data || data.requestId !== attempt.requestId ||
           data.status !== "provider_pending") fail("already-exists");
@@ -316,6 +323,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       const assistantTurn = {
         id: answerId, role: "assistant", sourceTurnId: target.sourceTurnId,
         content: reply.text.trim(), timestamp: new Date(nowMs),
+        ...(coverage?{contextCoverage:coverage}:{}),
         ...(attempt.interactionMode
           ? { interactionMode: attempt.interactionMode } : {}),
         ...(reply.interaction?.version === "reflect.interaction.v1" ||
@@ -335,6 +343,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       tx.update(receipt, {
         status: "persisted_reply", billedPossible: true,
         assistantTurnId: answerId, errorCode: null, updatedAt: new Date(nowMs),
+        ...(coverage?{contextCoverage:coverage}:{}),
         ...(provenanceReceipt ? { provenance: provenanceReceipt } : {})
       });
     });

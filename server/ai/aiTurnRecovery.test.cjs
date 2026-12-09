@@ -567,3 +567,37 @@ test("AD3 default off preserves original recovery behavior",async()=>{
  await forbid(()=>store.claim({...params(ID2,true),expectedContextMode:"single-message"}),"permission-denied");
  assert.equal(db.docs.get(receiptPath(UID)).requestId,ID1);
 });
+
+test("A3 commits ordinary coverage atomically with the reply and private receipt",async()=>{
+  const {store,db}=setup(),path=sessionPath(UID);
+  const session=db.docs.get(path);
+  session.chatHistory=[{id:"user-prior",role:"user",content:"Старый факт"},
+    {id:"assistant-prior",role:"assistant",content:"Старый ответ"},
+    {...session.chatHistory[0],contextMode:"current-session"}];
+  const attempt=await store.claim({...params(),expectedContextMode:"current-session"});
+  await store.providerStarted(attempt);
+  const coverage={availableTurns:2,omittedTurns:0,clippedTurns:1};
+  const reply={text:"Новый проверенный ответ"};
+  const before=clone(db.docs.get(path)),receiptBefore=clone(db.docs.get(receiptPath(UID)));
+  await forbid(()=>store.persistReply(attempt,reply,null,coverage),"invalid-argument");
+  await forbid(()=>store.persistReply(attempt,reply,async()=>true,{...coverage,clippedTurns:3}),"invalid-argument");
+  await forbid(()=>store.persistReply(attempt,reply,async()=>true,{...coverage,availableTurns:3}),"permission-denied");
+  await forbid(()=>store.persistReply(attempt,reply,async()=>false,coverage),"permission-denied");
+  assert.deepEqual(db.docs.get(path),before);
+  assert.deepEqual(db.docs.get(receiptPath(UID)),receiptBefore);
+  await store.persistReply(attempt,reply,async()=>true,coverage);
+  assert.deepEqual(db.docs.get(path).chatHistory.at(-1).contextCoverage,coverage);
+  assert.deepEqual(db.docs.get(receiptPath(UID)).contextCoverage,coverage);
+  assert.equal(db.docs.get(path).chatHistory.length,4);
+  await forbid(()=>store.persistReply(attempt,reply,async()=>true,coverage));
+});
+test("A3 legacy or one-message replies cannot be labeled with ordinary coverage",async()=>{
+  const {store,db}=setup();
+  const attempt=await store.claim(params());
+  await store.providerStarted(attempt);
+  await forbid(()=>store.persistReply(attempt,{text:"Ответ"},async()=>true,
+    {availableTurns:1,omittedTurns:0,clippedTurns:0}),"permission-denied");
+  await store.persistReply(attempt,{text:"Ответ"});
+  assert.equal(db.docs.get(sessionPath(UID)).chatHistory.at(-1).contextCoverage,undefined);
+  assert.equal(db.docs.get(receiptPath(UID)).contextCoverage,undefined);
+});

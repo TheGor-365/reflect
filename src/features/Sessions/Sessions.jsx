@@ -311,6 +311,9 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       if (!currentWriter()) return;
       const assistantTurn = {
         role: 'assistant', content: aiResponse.response,
+        ...(ordinaryContext && aiResponse.contextCoverage ? {
+          contextCoverage: aiResponse.contextCoverage, sourceTurnId: userTurn.id
+        } : {}),
         ...(aiResponse.interaction ? { interaction: aiResponse.interaction } : {}),
         id: 'assistant-' + requestId, timestamp: Timestamp.now()
       };
@@ -961,6 +964,8 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
             {messagesToDisplay.map((msg, index) => (
               <React.Fragment key={msg.id || index}>
               <ChatMessage message={msg}
+                contextExpected={msg.role === 'assistant' && savedHistory.some(turn =>
+                  turn.id === msg.sourceTurnId && turn.role === 'user' && turn.contextMode === 'current-session')}
                 focused={Boolean(activeSession && msg.id && msg.id === focusTurnId)}
                 onPlayAudio={handlePlayAudio} isSpeaking={isSpeaking}
                 onCompose={text => {

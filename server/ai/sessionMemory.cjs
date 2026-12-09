@@ -19,7 +19,7 @@ const { createHash, timingSafeEqual } = require("node:crypto");
 const { PolicyError, ordinaryCapacityPolicy } = require("./policy.cjs");
 const { PROJECT_ID, NAMESPACE, SCOPE } = require("../privacy/contextConsent.cjs");
 const { clipUtf8 } = require("../privacy/sessionContextPreview.cjs");
-const { contextWindow, ordinaryContextWindow, ORDINARY_SELECTION_POLICY } = require("./contextLevels.cjs");
+const { contextWindow, ordinaryContextWindow, ORDINARY_SELECTION_POLICY, normalizeOrdinaryCoverage } = require("./contextLevels.cjs");
 
 const MAX_PRIOR_TURNS = 4;
 const MAX_TURN_BYTES = 300;
@@ -378,7 +378,7 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
     const session=stored.data();
     if(!plain(session)||(session.ownerUid!=null&&session.ownerUid!==target.uid)||
        (session.uid!=null&&session.uid!==target.uid))fail("permission-denied");
-    let history=session.chatHistory;
+    let history=session.chatHistory, deliveredCoverage=null;
     if(replyText!==null){
       const answerId="assistant-"+args.requestId;
       if(typeof replyText!=="string"||!replyText.trim()||!Array.isArray(history)||
@@ -387,6 +387,7 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
       if(answer?.id!==answerId||answer.role!=="assistant"||
          answer.sourceTurnId!=="user-"+args.requestId||answer.content!==replyText.trim())
         fail("permission-denied");
+      deliveredCoverage=answer.contextCoverage;
       history=history.slice(0,-1);
     }
     if(ordinary){
@@ -400,6 +401,11 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
       requestId:args.requestId,message:args.message,requireCommitted:true,contextLevel:args.contextLevel
     });
     const digest=result?result.digest:digestFor({...binding,turns:selected.turns});
+    if(ordinary&&replyText!==null){
+      const saved=normalizeOrdinaryCoverage(deliveredCoverage,selected.turns.length);
+      const expected=normalizeOrdinaryCoverage(selected.coverage,selected.turns.length);
+      if(!saved||!expected||JSON.stringify(saved)!==JSON.stringify(expected))fail("permission-denied");
+    }
     if(!selected.turns.length||!sameDigest(args.approvedDigest,digest)||
        (!ordinary&&await consentStore.checkInTransaction(tx,target)!==true))fail("permission-denied");
     return true;

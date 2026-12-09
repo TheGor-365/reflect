@@ -309,3 +309,41 @@ for(const scenario of ['default','opt-out','preference-error']){
   expect(mocks.append).toHaveBeenCalledOnce();
  });
 }
+
+test('A3 saved coverage is per reply, survives remount, and is not invented for older replies',()=>{
+ const session={id:'coverage-session',title:'Проверка охвата',chatHistory:[
+  {id:'user-old',role:'user',content:'Предыдущая реплика'},
+  {id:'assistant-old',role:'assistant',content:'Старый ответ'},
+  {id:'user-current',role:'user',content:'Новый вопрос',contextMode:'current-session'},
+  {id:'assistant-current',role:'assistant',sourceTurnId:'user-current',content:'Ответ с охватом',
+   contextCoverage:{availableTurns:2,omittedTurns:1,clippedTurns:1}},
+  {id:'user-legacy',role:'user',content:'Другой вопрос',contextMode:'current-session'},
+  {id:'assistant-legacy',role:'assistant',sourceTurnId:'user-legacy',content:'Ответ без метаданных'}]};
+ const other={id:'other-session',title:'Другая беседа',chatHistory:[{id:'assistant-other',role:'assistant',content:'Другой ответ'}]};
+ const props={...defaults,sessions:[session,other]};
+ const label='Контекст: 1 из 2 предыдущих реплик · сокращено: 1 · пропущено: 1';
+ const first=render(<Sessions {...props} currentSessionId={session.id}/>);
+ expect(screen.getByText(label)).toBeInTheDocument();
+ expect(screen.getByText('Охват предыдущих реплик не зафиксирован')).toBeInTheDocument();
+ first.unmount();
+ const second=render(<Sessions {...props} currentSessionId={session.id}/>);
+ expect(screen.getByText(label)).toBeInTheDocument();
+ second.rerender(<Sessions {...props} currentSessionId={other.id}/>);
+ expect(screen.queryByText(label)).not.toBeInTheDocument();
+ expect(screen.queryByText('Охват предыдущих реплик не зафиксирован')).not.toBeInTheDocument();
+ expect(mocks.memory).not.toHaveBeenCalled();
+});
+test('A3 ordinary signed result displays returned coverage before listener readback',async()=>{
+ mocks.enabled=true;
+ const coverage={availableTurns:2,omittedTurns:0,clippedTurns:1};
+ mocks.memory.mockResolvedValueOnce({response:'Ответ с охватом',persistedByServer:true,contextCoverage:coverage});
+ const session={id:'session-test',title:'Тестовая беседа',chatHistory:[
+  {id:'user-prior',role:'user',content:'Старый вопрос'},
+  {id:'assistant-prior',role:'assistant',content:'Старый ответ'}]};
+ render(<Sessions {...defaults} sessions={[session]} currentSessionId={session.id}/>);
+ fireEvent.change(screen.getByRole('textbox',{name:'Сообщение для сеанса'}),{target:{value:'Новые факты'}});
+ fireEvent.click(screen.getByRole('button',{name:'Отправить сообщение'}));
+ expect(await screen.findByText('Контекст: 2 из 2 предыдущих реплик · сокращено: 1 · пропущено: 0')).toBeInTheDocument();
+ expect(mocks.append).toHaveBeenCalledOnce();
+ expect(mocks.memory).toHaveBeenCalledOnce();
+});

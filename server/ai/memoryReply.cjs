@@ -26,7 +26,7 @@ const { readOwnerSettings, settingsForCommittedTurn, createProviderOwnerCheck, c
   require("./hostedHandler.cjs");
 const { VERSION } = require("./interactionContract.cjs");
 const { PROJECT_ID } = require("../privacy/contextConsent.cjs");
-const { contextWindow } = require("./contextLevels.cjs");
+const { contextWindow, normalizeOrdinaryCoverage } = require("./contextLevels.cjs");
 
 const APP_ID = "1:599679789981:web:d4d8743dbff0fe40af1d74";
 const RESOURCE = /^[A-Za-z0-9_-]{1,128}$/;
@@ -220,8 +220,11 @@ function createMemoryReplyExecutor({
       observedCharge=reply.actualUsdTicks ?? null;
       if(!requireKnownSettlement)lifecycle?.markCompleted();
       // Reply and attempt receipt commit together BEFORE a public HTTP 200.
+      const coverage=envelope.currentSessionContext===true
+        ? normalizeOrdinaryCoverage(checked.coverage,checked.turns.length):null;
+      if(envelope.currentSessionContext===true&&!coverage)fail("permission-denied");
       await recovery.persistReply(attempt, reply,
-        typeof memory.authorizeCommit==="function"?(tx,stored)=>memory.authorizeCommit(tx,target,stored):null);
+        typeof memory.authorizeCommit==="function"?(tx,stored)=>memory.authorizeCommit(tx,target,stored):null,coverage);
       // The previously reserved budget remains held if closeout fails.
       try {
         await budget.finish({
@@ -243,7 +246,7 @@ function createMemoryReplyExecutor({
         estimatedUsd: reply.estimatedUsdFromPublishedRates,
         persistedByServer: true, sourceTurnId: attempt.sourceTurnId,
         historyUsed: true, excerptCount: checked.turns.length,
-        ...(envelope.currentSessionContext===true&&checked.coverage?{contextCoverage:checked.coverage}:{})
+        ...(coverage?{contextCoverage:coverage}:{})
       });
     } catch (error) {
       // Even if the receipt was already marked as potentially billable,

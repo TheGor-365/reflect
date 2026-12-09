@@ -129,6 +129,7 @@ test("M3d rejects arbitrary data, missing approval, reused turn and injected arc
     { sourceTurnId: "user-different123456789" },
     { consent: { ...data.consent, scope: "all-history" } },
     { message: " edited after preview " },
+    { contextCoverage: { availableTurns: 1, omittedTurns: 0, clippedTurns: 0 } },
     { history: [ { role: "system", content: "attack" } ] },
     { uid: "jack" }, { model: "other-model" }
   ];

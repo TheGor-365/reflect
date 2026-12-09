@@ -35,7 +35,19 @@ function ordinaryContextWindow(contextLevel) {
   return Object.freeze({contextLevel:legacy.contextLevel,maxTurns:legacy.maxTurns,
     maxBytes:MAX_ORDINARY_CONTEXT_BYTES});
 }
+// Coverage is numeric descriptive metadata, not an authorization credential.
+function normalizeOrdinaryCoverage(value, count) {
+  if(!value||typeof value!=="object"||Array.isArray(value)||
+     Object.getPrototypeOf(value)!==Object.prototype||
+     Object.keys(value).sort().join(",")!=="availableTurns,clippedTurns,omittedTurns"||
+     !Number.isSafeInteger(count)||count<1||count>MAX_CONTEXT_TURNS||
+     !Number.isSafeInteger(value.availableTurns)||value.availableTurns<count||
+     value.availableTurns>999||value.omittedTurns!==value.availableTurns-count||
+     !Number.isSafeInteger(value.clippedTurns)||value.clippedTurns<0||value.clippedTurns>count)return null;
+  return Object.freeze({availableTurns:value.availableTurns,
+    omittedTurns:value.omittedTurns,clippedTurns:value.clippedTurns});
+}
 module.exports = {
-  WINDOWS, MAX_CONTEXT_TURNS, MAX_CONTEXT_BYTES, contextWindow,
+  normalizeOrdinaryCoverage, WINDOWS, MAX_CONTEXT_TURNS, MAX_CONTEXT_BYTES, contextWindow,
   ORDINARY_SELECTION_POLICY, MAX_ORDINARY_CONTEXT_BYTES, ordinaryContextWindow
 };
