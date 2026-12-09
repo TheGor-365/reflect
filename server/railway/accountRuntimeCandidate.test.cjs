@@ -335,12 +335,13 @@ test("owner on-demand hosted scope accepts distinct consented messages without a
  hosted.auth={...opts.auth,verifyIdToken:async()=>({uid:principal}),getUser:async id=>({uid:id,disabled:false,emailVerified:true,email:"fixture@example.invalid"})};
  hosted.appCheck={...opts.appCheck,verifyToken:async()=>({appId,alreadyConsumed:false,token:{exp:Math.floor(Date.now()/1000)+60}})};
  let calls=0;
- const messages=["First synthetic question","Second distinct synthetic question"];
+ const messages=["First synthetic question","Second distinct synthetic question","Corrected synthetic question"];
  const interaction={version:"reflect.interaction.v1",answer:"Synthetic answer",intent:"understand",stage:"synthesize",clarifyingQuestion:"",insights:[],recommendationCandidates:[],goalCandidates:[],sourceRefs:["current-message"],unknowns:[],safetyFlags:[]};
  t.mock.method(globalThis,"fetch",async(url,request)=>{
   assert.equal(url,"https://api.x.ai/v1/responses");
   const body=JSON.parse(request.body);
-  assert.equal(body.store,false);assert.equal(body.input.length,2);
+  assert.equal(body.store,false);assert.equal(body.input.length,calls===2?3:2);
+  if(calls===2){assert.match(body.input[1].content,/First synthetic question/);assert.doesNotMatch(body.input[1].content,/Second distinct synthetic question/);}
   assert.equal(body.input.at(-1).content,messages[calls++]);
   return new Response(JSON.stringify({model:"grok-4.3",status:"completed",output:[{type:"message",role:"assistant",content:[{type:"output_text",text:JSON.stringify(interaction)}]}],usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:195000}}),{status:200,headers:{"content-type":"application/json"}});
  });
@@ -353,7 +354,7 @@ test("owner on-demand hosted scope accepts distinct consented messages without a
  principal=foreign;
  assert.equal((await post("/v1/ai/diagnostics",{})).status,403);
  principal=uid;
- for(const [i,message] of messages.entries()){
+ for(const [i,message] of messages.slice(0,2).entries()){
   const requestId="request-fixture-000"+(i+1),sourceTurnId="user-"+requestId,sessionId="fixture-session-"+i;
   const session="artifacts/reflect-8fdc8/users/"+uid+"/sessions/"+sessionId;
   records.set(session,{ownerUid:uid,chatHistory:[{id:sourceTurnId,role:"user",content:message}]});
@@ -364,9 +365,26 @@ test("owner on-demand hosted scope accepts distinct consented messages without a
   assert.equal(records.get(root+"providerAdmissions/"+uid).active.length,0);
   dispatch=make();
  }
+ const sessionId="fixture-session-0",session="artifacts/reflect-8fdc8/users/"+uid+"/sessions/"+sessionId;
+ const requestId="request-fixture-0003",sourceTurnId="user-"+requestId,message=messages[2];
+ records.set(session,{...records.get(session),chatHistory:[...records.get(session).chatHistory,
+  {id:sourceTurnId,role:"user",content:message,contextMode:"current-session"}]});
+ const ordinary={requestId,message,sessionId,sourceTurnId,currentSessionContext:true,contextLevel:"optimal",
+  consent:{granted:true,version:CONSENT_VERSION,scope:"one-message"}};
+ const prefs="artifacts/reflect-8fdc8/users/"+uid+"/aiSettings/preferences";
+ records.set(prefs,{schemaVersion:1,contextLevel:"optimal",sessionContextEnabled:false});
+ assert.equal((await post("/v1/ai/session-memory-reply",ordinary)).status,403);
  assert.equal(calls,2);
+ records.set(prefs,{schemaVersion:1,contextLevel:"optimal",sessionContextEnabled:true});
+ const continued=await post("/v1/ai/session-memory-reply",ordinary);
+ assert.equal(continued.status,200,JSON.stringify(continued.body));
+ assert.equal(continued.body.historyUsed,true);assert.equal(continued.body.excerptCount,2);
+ assert.equal(continued.body.actualUsdTicks,195000);
+ assert.equal(records.get(session).chatHistory.length,4);
+ assert.equal(records.get(root+"providerAdmissions/"+uid).active.length,0);
+ assert.equal(calls,3);
  records.set(root+"accountRevocations/"+uid,{});
  assert.equal((await post("/v1/ai/diagnostics",{})).status,403);
- assert.equal(calls,2);
+ assert.equal(calls,3);
  }finally{if(old===undefined)delete process.env[key];else process.env[key]=old;}
 });
