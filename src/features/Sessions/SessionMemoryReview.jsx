@@ -17,7 +17,7 @@ import { useConsentInvalidation } from '../../security/consentInvalidation';
  */
 export default function SessionMemoryReview({
   sessionId, userId, draftMessage = '', disabled = false,
-  onConfirmHistory = null, contextLevel, expanded = false
+  onConfirmHistory = null, contextLevel, expanded = false, ordinaryContextEnabled = false
 }) {
   const [grant, setGrant] = useState(null);
   const [preview, setPreview] = useState(null);
@@ -156,16 +156,17 @@ export default function SessionMemoryReview({
     <details open={expanded} className="reflect-evidence-ledger reflect-memory-review"
       aria-label="Просмотр истории перед отправкой">
       <summary><ShieldCheck size={17} aria-hidden="true"/>
-        Контекст текущей беседы — отдельное разрешение</summary>
+        {ordinaryContextEnabled ? 'Контекст текущей беседы — включён' : 'Контекст текущей беседы — отдельное разрешение'}</summary>
       <div className="reflect-evidence-ledger-content">
         <p>Для просмотра выдержек нужно выдать разрешение на конкретный сеанс
           в настройках AI. Сначала мы проверим его на сервере. Текст текущего
           черновика при просмотре передаётся только на сервер Reflect, не в Grok.</p>
         <p><LockKeyhole size={15} aria-hidden="true"/>
           <strong>Это предварительный просмотр, не разрешение передать историю в xAI.</strong>
-          Обычная кнопка «Отправить» передаёт Grok только текст поля.
-          Для контекста потребуется отдельное подтверждение ниже;
-          никаких автоматических отправок или повторов.</p>
+          {ordinaryContextEnabled
+            ? 'Обычная отправка уже использует выдержки текущего сеанса. Этот точный предпросмотр и отдельная отправка необязательны. Контекст можно отключить в настройках AI.'
+            : 'Обычная кнопка «Отправить» передаёт Grok только текст поля. Для отдельной отправки с историей потребуется подтверждение ниже.'}
+          Никаких автоматических отправок или повторов.</p>
         <p><strong>Выбранный уровень: {policy.label}.</strong>
           Максимум {policy.maxTurns} реплик, {policy.maxBytes} байт
           только из текущего сеанса. Изменить уровень можно в «Настройках AI»,
