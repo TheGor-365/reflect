@@ -41,7 +41,19 @@ const plain = value => Boolean(value) && typeof value === "object" &&
   !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 const fail = code => { throw new PolicyError(code); };
 
-function validateMemoryReplyPayload(data) {
+function validateMemoryReplyPayload(data, {allowCurrentSession=false}={}) {
+  if(allowCurrentSession===true&&plain(data)&&data.currentSessionContext===true){
+    const keys="consent,contextLevel,currentSessionContext,message,requestId,sessionId,sourceTurnId";
+    if(Object.keys(data).sort().join(",")!==keys||!REQUEST.test(data.requestId||"")||
+       !RESOURCE.test(data.sessionId||"")||data.sourceTurnId!=="user-"+data.requestId||
+       typeof data.message!=="string"||!data.message.trim()||data.message!==data.message.trim()||
+       Buffer.byteLength(data.message,"utf8")>MAX_MESSAGE_BYTES||typeof data.contextLevel!=="string")
+      fail("invalid-argument");
+    contextWindow(data.contextLevel);
+    return Object.freeze({base:{requestId:data.requestId,message:data.message,consent:data.consent},
+      sessionId:data.sessionId,sourceTurnId:data.sourceTurnId,currentSessionContext:true,
+      contextLevel:data.contextLevel});
+  }
   if (!plain(data) || !(Object.keys(data).length === KEYS.length ||
       (Object.keys(data).length === KEYS.length + 1 &&
        Object.hasOwn(data, "contextLevel"))) ||
@@ -73,7 +85,7 @@ function validateMemoryReplyPayload(data) {
 function createMemoryReplyExecutor({
   budget, recovery, memory, adapter, readSettings, clock = Date.now,
   appId = APP_ID, evidenceV2Enabled = false, requireOwnerActive = null, admitted = null,
-  requireKnownSettlement = false
+  requireKnownSettlement = false, allowCurrentSession = false
 }) {
   if (!budget || typeof budget.reserve !== "function" ||
       typeof budget.finish !== "function" ||
@@ -88,7 +100,10 @@ function createMemoryReplyExecutor({
       typeof evidenceV2Enabled !== "boolean" ||
       (requireOwnerActive !== null && typeof requireOwnerActive !== "function") ||
       (admitted !== null && typeof admitted !== "function") ||
-      typeof requireKnownSettlement !== "boolean" || (requireKnownSettlement && !admitted)) {
+      typeof requireKnownSettlement !== "boolean" || (requireKnownSettlement && !admitted) ||
+      typeof allowCurrentSession !== "boolean" ||
+      (allowCurrentSession && (!requireKnownSettlement || !requireOwnerActive ||
+        typeof memory.authorizeCommit!=="function" || typeof memory.authorizeDelivery!=="function" || !hasTransportBoundary(adapter)))) {
     fail("unsafe-environment");
   }
 
@@ -97,23 +112,30 @@ function createMemoryReplyExecutor({
     if (typeof uid !== "string" || !RESOURCE.test(uid) ||
         request?.app?.appId !== APP_ID ||
         request?.app?.alreadyConsumed !== false) fail("unauthenticated");
-    const envelope = validateMemoryReplyPayload(request.data);
+    const envelope = validateMemoryReplyPayload(request.data,{allowCurrentSession});
     const input = validateRequest(envelope.base, {
       uid, appCheckVerified: true
     });
     // The client must have saved its exact user turn before this request.
     // It cannot retry the provider automatically or reuse an old source turn.
-    const target = Object.freeze({
+    let target = Object.freeze({
       principal: { uid, projectId: PROJECT_ID, appCheckVerified: true },
       sourceId: envelope.sessionId, grantId: envelope.grantId,
       requestId: input.requestId, message: input.message,
       approvedDigest: envelope.approvedDigest,
+      ...(envelope.currentSessionContext===true?{currentSessionContext:true}:{}),
       ...(envelope.contextLevel === undefined ? {} : { contextLevel: envelope.contextLevel })
     });
 
     // First private read: reject uncommitted/foreign/stale/revoked or modified
     // content BEFORE claiming attempt and money budget.
     let checked = await memory.authorize(target);
+    // Bind the exact server-selected snapshot on every later read, without
+    // requiring a user to precompute or manually approve a digest.
+    if(envelope.currentSessionContext===true){
+      if(!SHA256.test(checked?.approvalDigest||""))fail("permission-denied");
+      target=Object.freeze({...target,approvedDigest:checked.approvalDigest});
+    }
     let attempt = null;
     try {
       attempt = await recovery.claim({
@@ -227,7 +249,7 @@ function createMemoryReplyExecutor({
 function createMemoryReplyHandler({
   db, projectId, appId, readSecret, transport, consentStore,
   clock = Date.now, evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null, syntheticScope = null,
-  requireKnownSettlement = syntheticScope !== null
+  requireKnownSettlement = syntheticScope !== null, allowCurrentSession = false
 }) {
   if (projectId !== PROJECT_ID || appId !== APP_ID ||
       typeof evidenceV2Enabled !== "boolean" ||
@@ -235,6 +257,7 @@ function createMemoryReplyHandler({
       typeof readSecret !== "function" ||
       typeof transport !== "function") fail("unsafe-environment");
   if(typeof accountFenceEnabled!=="boolean" || typeof requireKnownSettlement!=="boolean" ||
+     typeof allowCurrentSession!=="boolean" || (allowCurrentSession&&(!accountFenceEnabled||!requireKnownSettlement||syntheticScope!==null)) ||
      (syntheticScope!==null&&!requireKnownSettlement) || (requireKnownSettlement&&!accountFenceEnabled)) fail("unsafe-environment");
   if(accountFenceEnabled){
     const {createContextConsentStore}=require("../privacy/contextConsent.cjs");
@@ -247,13 +270,13 @@ function createMemoryReplyHandler({
   return createMemoryReplyExecutor({
     budget: createHostedBudget(db, projectId, {accountFenceEnabled}),
     recovery: createAiTurnRecovery({ db, projectId, clock, accountFenceEnabled, provenance }),
-    memory: createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceEnabled }),
+    memory: createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceEnabled, allowCurrentSession }),
     adapter: createXaiProviderAdapter({
       readSecret, transport, timeoutMs: 20000, evidenceV2Enabled, requireOwnerActive, syntheticScope, clock
     }),
     readSettings: uid => readOwnerSettings(db, uid, {projectId,accountFenceEnabled}),
     clock, appId, evidenceV2Enabled, requireOwnerActive,
-    requireKnownSettlement,
+    requireKnownSettlement, allowCurrentSession,
     admitted:createAdmittedExecution({db,projectId,accountFenceEnabled,clock,exclusive:requireKnownSettlement})
   });
 }
