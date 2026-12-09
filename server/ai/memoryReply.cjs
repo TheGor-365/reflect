@@ -21,7 +21,7 @@ const { PolicyError, validateRequest } = require("./policy.cjs");
 const { createHostedBudget, MAX_MESSAGE_BYTES } = require("./hostedBudget.cjs");
 const { createAiTurnRecovery } = require("./aiTurnRecovery.cjs");
 const { createSessionMemoryAdapter } = require("./sessionMemory.cjs");
-const { createXaiProviderAdapter, hasTransportBoundary } = require("./xaiProviderAdapter.cjs");
+const { createXaiProviderAdapter, hasTransportBoundary, prepareXaiRequest } = require("./xaiProviderAdapter.cjs");
 const { readOwnerSettings, settingsForCommittedTurn, createProviderOwnerCheck, createAdmittedExecution } =
   require("./hostedHandler.cjs");
 const { VERSION } = require("./interactionContract.cjs");
@@ -152,13 +152,23 @@ function createMemoryReplyExecutor({
     let reserved = false, providerAttempted = false, budgetClosed = false;
     let observedCharge = null;
     try {
+      // Ordinary continuation measures the complete wire envelope before reserve.
+      // Explicit legacy preview retains its original reserve/settings order.
+      let settings, prepared=null;
+      if(envelope.currentSessionContext===true){
+        settings=settingsForCommittedTurn(await readSettings(uid),attempt);
+        prepared=prepareXaiRequest(input.message,settings,{
+          sourceId:envelope.sessionId,requestId:input.requestId,authorizedContext:checked
+        },evidenceV2Enabled);
+      }
       await budget.reserve({
         uid, requestId: input.requestId, message: input.message,
         nowMs: clock(), structured: true,
-        trustedContextBytes: checked.totalBytes
+        trustedContextBytes: checked.totalBytes,
+        ...(prepared?{assembledRequestFootprint:prepared.footprint}:{})
       });
       reserved = true;
-      const settings = settingsForCommittedTurn(await readSettings(uid), attempt);
+      if(!prepared)settings=settingsForCommittedTurn(await readSettings(uid),attempt);
 
       // Reserve and receipt are owned by the server. Mark potentially billable
       // BEFORE egress, so a crash/timeout cannot authorize a silent retry.
@@ -187,7 +197,7 @@ function createMemoryReplyExecutor({
         sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
       } : null, requireOwnerActive ? uid : undefined,
       preciseDispatch ? ()=>{providerAttempted=true;lifecycle.markDispatched();} : null,
-      reauthorizeContext);
+      reauthorizeContext,...(prepared?[prepared.bodySha256]:[]));
       // A validated provider receipt is independent of local persistence or delivery.
       observedCharge=reply.actualUsdTicks ?? null;
       if(!requireKnownSettlement)lifecycle?.markCompleted();

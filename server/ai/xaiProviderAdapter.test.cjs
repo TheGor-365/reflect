@@ -554,3 +554,46 @@ test("synthetic QA expiry during secret read denies before transport start",asyn
  await assert.rejects(adapter.invoke(message,null,null,null,uid,()=>dispatches++),denied("permission-denied"));
  assert.equal(dispatches,0);assert.equal(calls,0);
 });
+
+test("adaptive A3 measures exact wire envelope including schema, Unicode, quotes and reserved output",()=>{
+ const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+ const {createHash}=require("node:crypto");
+ const {buildRequest}=require("./interactionContract.cjs");
+ const evidenceV2=require("./interactionEvidenceV2.cjs");
+ const {createSyntheticXaiRequest}=require("./xaiContract.cjs");
+ const message='Цель 🧠: "2"\n\\';
+ const contextText='Сначала было "3", теперь 2 🧠.';
+ const context={sourceId:"session-fixture",requestId:"request-fixture-0001",authorizedContext:{
+   sourceId:"session-fixture",requestId:"request-fixture-0001",approvalDigest:"a".repeat(64),
+   authorizedAt:"pre-egress",store:false,totalBytes:Buffer.byteLength(contextText),
+   selectionPolicy:"recent-user-v1",coverage:{availableTurns:1,clippedTurns:0,omittedTurns:0},
+   turns:[{sourceTurnId:"prior-user",role:"user",content:contextText,untrustedSource:true,truncated:false}]
+ }};
+ for(const v2 of [false,true]){
+   const prepared=prepareXaiRequest(message,{},context,v2);
+   const original=(v2?evidenceV2.buildRequest:buildRequest)(message,{},context);
+   const wire=JSON.stringify({...original.body,reasoning:{effort:"none"}});
+   assert.equal(prepared.body,wire);
+   assert.equal(prepared.bodySha256,createHash("sha256").update(wire).digest("hex"));
+   assert.equal(prepared.footprint.serializedBytes,Buffer.byteLength(wire));
+   assert.equal(prepared.footprint.estimatedTotalTokens,Math.ceil(Buffer.byteLength(wire)/2)+1024);
+   assert.ok(prepared.footprint.serializedBytes>prepareXaiRequest(message,{},null,v2).footprint.serializedBytes);
+   assert.equal(prepared.footprint.estimator,"wire-utf8-div2-v1");
+   assert.equal(Object.isFrozen(prepared.footprint),true);
+ }
+ const legacy=prepareXaiRequest(message);
+ assert.equal(legacy.body,JSON.stringify({...createSyntheticXaiRequest(message).body,reasoning:{effort:"none"}}));
+ assert.equal(legacy.footprint.maxOutputTokens,512);
+});
+test("adaptive A3 different assembled request fails before credentials or transport",async()=>{
+ const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+ let keys=0,calls=0;
+ const adapter=createXaiProviderAdapter({readSecret:()=>{keys++;return FAKE_KEY;},
+   transport:async()=>{calls++;return success();}});
+ const digest=prepareXaiRequest("Синтетическая цель").bodySha256;
+ await assert.rejects(adapter.invoke("Изменённая цель",null,null,null,undefined,null,null,digest),
+   denied("permission-denied"));
+ assert.equal(keys,0);assert.equal(calls,0);
+ await adapter.invoke("Синтетическая цель",null,null,null,undefined,null,null,digest);
+ assert.equal(keys,1);assert.equal(calls,1);
+});

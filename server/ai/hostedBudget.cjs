@@ -45,7 +45,8 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
       global: root.collection("globalDays").doc(day)
     };
   };
-  async function reserve({ uid, requestId, message, nowMs, structured = false, trustedContextBytes = 0 }) {
+  async function reserve({ uid, requestId, message, nowMs, structured = false, trustedContextBytes = 0,
+    assembledRequestFootprint = null }) {
     if (!Number.isSafeInteger(nowMs) || nowMs < 0 ||
         nowMs > 8640000000000000 ||
         typeof uid !== "string" || uid.length < 1 || uid.length > 128 ||
@@ -55,6 +56,23 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
         !Number.isSafeInteger(trustedContextBytes) ||
         trustedContextBytes < 0 || trustedContextBytes > 1200) {
       fail("invalid-argument");
+    }
+    // Server-only ordinary request measurement. Existing provisional limits
+    // remain until shared adaptive capacity/accounting is ready.
+    let footprint=null;
+    if(assembledRequestFootprint!==null){
+      const f=assembledRequestFootprint;
+      if(!structured||!trustedContextBytes||!f||typeof f!=="object"||
+        Object.getPrototypeOf(f)!==Object.prototype||
+        Object.keys(f).sort().join(",")!=="estimatedInputTokens,estimatedTotalTokens,estimator,maxOutputTokens,serializedBytes"||
+        f.estimator!=="wire-utf8-div2-v1"||!int(f.serializedBytes)||f.serializedBytes<1||
+        f.estimatedInputTokens!==Math.ceil(f.serializedBytes/2)||
+        f.maxOutputTokens!==MAX_STRUCTURED_OUTPUT_TOKENS||!int(f.estimatedTotalTokens)||
+        f.estimatedTotalTokens!==f.estimatedInputTokens+f.maxOutputTokens)fail("invalid-argument");
+      // Allowlist numerical metadata only, never persist prompt, content or digest.
+      footprint=Object.freeze({estimator:f.estimator,serializedBytes:f.serializedBytes,
+        estimatedInputTokens:f.estimatedInputTokens,maxOutputTokens:f.maxOutputTokens,
+        estimatedTotalTokens:f.estimatedTotalTokens});
     }
     const keys = dayRefs(uid, nowMs);
     const req = ledger(uid, requestId);
@@ -116,6 +134,7 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
         status: "reserved", day: keys.day,
         reservedUsdTicks: spend.reserveTicks,
         reservedTokens: tokens.reservationTokens,
+        ...(footprint?{assembledRequestFootprint:footprint}:{}),
         createdAt: new Date(nowMs)
       });
       return Object.freeze({ reservedUsdTicks: spend.reserveTicks });

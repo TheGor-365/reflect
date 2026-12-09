@@ -46,3 +46,18 @@ test("default off retains compatibility and foreign owner marker does not block 
  const active=fixture();active.docs.set(marker.replace("/alice","/bob"),{});
  await active.api.reserve(input);assert.equal(active.reads[0],marker);
 });
+
+test("ordinary assembled footprint is numeric-only and does not change provisional reservation",async()=>{
+ const f=fixture(), footprint={estimator:"wire-utf8-div2-v1",serializedBytes:3201,
+  estimatedInputTokens:1601,maxOutputTokens:1024,estimatedTotalTokens:2625};
+ await f.api.reserve({...input,structured:true,trustedContextBytes:10,assembledRequestFootprint:footprint});
+ const key=[...f.docs.keys()].find(k=>k.includes("/requestLedger/"));
+ assert.deepEqual(f.docs.get(key).assembledRequestFootprint,footprint);
+ assert.equal(f.docs.get(key).reservedUsdTicks,100000000);
+ const other=fixture();
+ const bad=[{...footprint,body:"private"},{...footprint,estimatedInputTokens:1},{...footprint,maxOutputTokens:512}];
+ for(const value of bad)await assert.rejects(other.api.reserve({...input,structured:true,trustedContextBytes:10,
+  assembledRequestFootprint:value}),{code:"invalid-argument"});
+ assert.deepEqual(other.reads,[]);
+ assert.equal(other.docs.size,1);
+});

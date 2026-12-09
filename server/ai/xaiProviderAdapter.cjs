@@ -142,6 +142,31 @@ async function readLimitedJson(response,signal) {
   }
 }
 
+function serializeXaiRequest(request) {
+  const body = JSON.stringify({...request.body, reasoning:{effort:"none"}});
+  const serializedBytes = Buffer.byteLength(body,"utf8");
+  // Heuristic over the entire wire payload, not a provider tokenizer or charge.
+  const estimatedInputTokens = Math.ceil(serializedBytes / 2);
+  const maxOutputTokens = request.body.max_output_tokens;
+  return Object.freeze({body, bodySha256:createHash("sha256").update(body,"utf8").digest("hex"),
+    footprint:Object.freeze({estimator:"wire-utf8-div2-v1", serializedBytes,
+      estimatedInputTokens, maxOutputTokens, estimatedTotalTokens:estimatedInputTokens+maxOutputTokens})});
+}
+
+// Pure server-owned construction shared by ordinary admission and transport.
+// No secret read, provider call, storage write or authorization is performed here.
+function prepareXaiRequest(message, interactionConfig = null, consentedContext = null,
+  evidenceV2Enabled = false) {
+  if(consentedContext!==null&&!interactionConfig)fail("permission-denied");
+  const checked=createSyntheticXaiRequest(message);
+  const request=interactionConfig
+    ? (evidenceV2Enabled
+      ? evidenceV2.buildRequest(checked.body.input[1].content,interactionConfig,consentedContext)
+      : buildRequest(checked.body.input[1].content,interactionConfig,consentedContext))
+    : checked;
+  return Object.freeze({checked,request,...serializeXaiRequest(request)});
+}
+
 function createXaiProviderAdapter({
   transport, readSecret, timeoutMs = DEFAULT_TIMEOUT_MS,
   evidenceV2Enabled = false, requireOwnerActive = null, ownerPollMs = 1000,
@@ -186,7 +211,7 @@ function createXaiProviderAdapter({
 
   async function invoke(message, interactionConfig = null, consentedContext = null,
     turnEvidence = null, ownerUid = undefined, onTransportStart = null,
-    reauthorizeContext = null) {
+    reauthorizeContext = null, expectedBodySha256 = null) {
     // Only a trusted server caller may supply this final authorization.
     // It does not constitute a lock across the external provider boundary.
     if(reauthorizeContext!==null&&(typeof reauthorizeContext!=="function"||consentedContext===null))
@@ -215,18 +240,13 @@ function createXaiProviderAdapter({
       fail("unsafe-environment");
     }
     if (!evidenceV2Enabled && turnEvidence !== null) fail("unsafe-environment");
-    // Keep legacy preflight strict; only the server chooses interaction mode.
-    const checked = createSyntheticXaiRequest(message);
-    // buildRequest validates source/turn/request binding BEFORE reading a key,
-    // reserving a provider request, or performing network I/O.
-    const request = interactionConfig
-      ? (evidenceV2Enabled
-        ? evidenceV2.buildRequest(
-          checked.body.input[1].content, interactionConfig, consentedContext
-        )
-        : buildRequest(checked.body.input[1].content, interactionConfig, consentedContext))
-      : checked;
-    const body=JSON.stringify({...request.body,reasoning:{effort:"none"}});
+    // Preserve legacy wire bytes and check the bound ordinary admission snapshot
+    // before secret resolution or external I/O.
+    const {checked,request,body,bodySha256}=prepareXaiRequest(
+      message,interactionConfig,consentedContext,evidenceV2Enabled);
+    if(expectedBodySha256!==null&&
+      (typeof expectedBodySha256!=="string"||expectedBodySha256!==bodySha256))
+      fail("permission-denied");
     requireSyntheticScope(ownerUid,body);
     const controller=new AbortController();
     const deadline=setTimeout(()=>controller.abort(),timeoutMs);
@@ -413,5 +433,5 @@ function createXaiProviderAdapter({
 
 module.exports = {
   createXaiProviderAdapter, MAX_RESPONSE_BYTES,
-  DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, hasTransportBoundary
+  DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS, hasTransportBoundary, prepareXaiRequest
 };

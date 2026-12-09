@@ -35,7 +35,7 @@ function harness({
   denyOnAuthorize = 0, failProvider = false, failReserve = false,
   failClaim = false, overrides = {}
 } = {}) {
-  const events = [], context = authorizeResult();
+  const events = [], context = authorizeResult(), footprints=[];
   let authCount = 0;
   const handler = createMemoryReplyExecutor({
     appId: APP_ID,
@@ -72,6 +72,7 @@ function harness({
     budget: {
       reserve: async x => {
         events.push("reserve");
+        footprints.push(x.assembledRequestFootprint);
         assert.equal(x.structured, true);
         assert.equal(x.trustedContextBytes, context.totalBytes);
         if (failReserve) throw new PolicyError("resource-exhausted");
@@ -104,7 +105,7 @@ function harness({
     },
     ...overrides
   });
-  return { handler, events };
+  return { handler, events, footprints };
 }
 
 test("M3d signed explicit history path claims exactly one billable attempt", async () => {
@@ -114,6 +115,7 @@ test("M3d signed explicit history path claims exactly one billable attempt", asy
   assert.equal(answer.historyUsed, true);
   assert.equal(answer.excerptCount, 1);
   assert.equal(answer.persistedByServer, true);
+  assert.deepEqual(h.footprints,[undefined]);
   assert.deepEqual(h.events, [
     "authorize","claim","reserve","settings",
     "providerStarted","authorize","invoke","persistReply","finish:completed"
@@ -328,10 +330,10 @@ test("C1 ordinary continuation binds internal digest and rechecks before transpo
  const {grantId,approvedDigest,externalHistoryApproved,...base}=data;
  const ordinary={...base,currentSessionContext:true,contextLevel:"deep"};
  for(const revoked of [true,false]){
-  let calls=0,checks=0,marks=0;
+  let calls=0,checks=0,marks=0,sentBytes=0;
   const adapter=createXaiProviderAdapter({
    readSecret:()=> "xai-"+"A".repeat(40),requireOwnerActive:async()=>true,
-   transport:()=>{calls++;throw new PolicyError("unavailable");}
+   transport:(_url,options)=>{calls++;sentBytes=Buffer.byteLength(options.body);throw new PolicyError("unavailable");}
   });
   const h=harness({overrides:{
    allowCurrentSession:true,requireKnownSettlement:true,adapter,
@@ -349,6 +351,12 @@ test("C1 ordinary continuation binds internal digest and rechecks before transpo
   await assert.rejects(h.handler({...req(),data:ordinary}),{code:revoked?"permission-denied":"unavailable"});
   assert.equal(checks,3);
   assert.equal(calls,revoked?0:1);assert.equal(marks,calls);
+  assert.equal(h.footprints.length,1);
+  const footprint=h.footprints[0];
+  assert.equal(footprint.estimator,"wire-utf8-div2-v1");
+  assert.equal(footprint.maxOutputTokens,1024);
+  assert.equal(footprint.estimatedTotalTokens,Math.ceil(footprint.serializedBytes/2)+1024);
+  if(!revoked)assert.equal(sentBytes,footprint.serializedBytes);
   assert.ok(h.events.includes("finishFailed:"+revoked));
   assert.ok(h.events.includes("finish:failed"));
  }
