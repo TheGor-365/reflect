@@ -142,7 +142,8 @@ function createMemoryReplyExecutor({
         uid, sessionId: envelope.sessionId,
         sourceTurnId: envelope.sourceTurnId,
         requestId: input.requestId, message: input.message,
-        retryConfirmed: false, collectEvidence: evidenceV2Enabled
+        retryConfirmed: false, collectEvidence: evidenceV2Enabled,
+        expectedContextMode: envelope.currentSessionContext===true?"current-session":"consented-session"
       });
     } catch (error) {
       throw error;
