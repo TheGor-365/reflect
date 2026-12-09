@@ -19,7 +19,7 @@ import SessionWorkProgress from './SessionWorkProgress';
 import SessionMemoryReview from './SessionMemoryReview';
 import { sessionMemoryReplyUiEnabled, sendSessionMemoryReply }
   from '../../api/sessionMemoryReplyService';
-import { readOwnerContextLevel } from '../../api/ownerContextLevel';
+import { readOwnerSessionContext } from '../../api/ownerContextLevel';
 import SessionLibrary from './SessionLibrary';
 import { isArchivedRecord } from '../Archive/archiveSelectors';
 import { sessionDisplayTitle } from '../Diary/diaryPresentation';
@@ -40,7 +40,10 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
   libraryRequested = false, onCloseLibrary, onOpenLibrary, onSetArchived }) => {
   const [userInput, setUserInput] = useState('');
   const [composerFocusRequest, setComposerFocusRequest] = useState(0);
-  const [ownerContextLevel, setOwnerContextLevel] = useState(null);
+  const [contextPreference, setContextPreference] = useState(null);
+  const ownerContext = contextPreference?.userId === userId &&
+    contextPreference?.sessionId === currentSessionId ? contextPreference.value : null;
+  const ownerContextLevel = ownerContext?.contextLevel ?? null;
   const [newSessionMode, setNewSessionMode] = useState(ACCOUNT_MODE);
   const [sessionModeEcho, setSessionModeEcho] = useState(null);
   const [modeDraftScope, setModeDraftScope] = useState(null);
@@ -123,11 +126,11 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
 
   useEffect(() => {
     let active = true;
-    setOwnerContextLevel(null);
+    setContextPreference(null);
     if (userId && sessionMemoryReplyUiEnabled) {
-      readOwnerContextLevel(userId)
-        .then(level => { if (active) setOwnerContextLevel(level); })
-        .catch(() => { if (active) setOwnerContextLevel(null); });
+      readOwnerSessionContext(userId)
+        .then(value => { if (active) setContextPreference({userId, sessionId:currentSessionId, value}); })
+        .catch(() => { if (active) setContextPreference(null); });
     }
     return () => { active = false; };
   }, [userId, currentSessionId]);
@@ -231,9 +234,27 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     // New request ID only on a deliberate send. NEVER retry a paid call
     // after a timeout, including if saving its response fails.
     const requestId = crypto.randomUUID();
+    const priorTurns = !isNewSessionView && Array.isArray(activeSession?.chatHistory) && activeSession.chatHistory.length > 0;
+    let ordinaryContext = null;
+    // Fresh server preferences before committing the intent; a stale screen
+    // must not silently switch a contextual send to the one-message route.
+    if (priorTurns && sessionMemoryReplyUiEnabled) {
+      try {
+        const policy = await runSessionEffect(() => readOwnerSessionContext(owner), () => requireSession(activeSession.id));
+        assertWriter(); requireSession(activeSession.id);
+        if (policy.sessionContextEnabled && activeSession.sessionContextEnabled !== false)
+          ordinaryContext = policy.contextLevel;
+        setContextPreference({userId:owner,sessionId:activeSession.id,value:policy});
+      } catch {
+        if (currentWriter()) setSendError('Не удалось подтвердить настройки контекста. Текст сохранён в поле ввода; запрос к Grok не отправлен.');
+        if (activeWriterBinding.current === writerBinding) {sendLock.current=false; if(currentWriter()) setIsLoading(false);}
+        return;
+      }
+    }
     const userTurn = {
       role: 'user', content: message,
       id: 'user-' + requestId, timestamp: Timestamp.now(),
+      ...(ordinaryContext ? {contextMode:'current-session'} : {}),
       ...turnModeFields(turnMode)
     };
     let durableSessionId = isNewSessionView ? null : activeSession.id;
@@ -280,11 +301,13 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
         // by React. An existing session must still be the selected one.
         if (!isNewSessionView) requireSession(durableSessionId);
       };
-      const aiResponse = await runSessionEffect(() => getAnalysisFromAI(
-        message, requestId, railwayAiRecoveryEnabled ? {
+      const dispatchOptions = {expectedOwner:owner, assertCurrent:assertDispatch};
+      const aiResponse = await runSessionEffect(() => ordinaryContext
+        ? sendSessionMemoryReply({sessionId:durableSessionId, requestId, message,
+          contextLevel:ordinaryContext, currentSessionContext:true}, dispatchOptions)
+        : getAnalysisFromAI(message, requestId, railwayAiRecoveryEnabled ? {
           sessionId: durableSessionId, sourceTurnId: userTurn.id
-        } : null, {expectedOwner:owner, assertCurrent:assertDispatch}
-      ), assertDispatch);
+        } : null, dispatchOptions), assertDispatch);
       if (!currentWriter()) return;
       const assistantTurn = {
         role: 'assistant', content: aiResponse.response,
@@ -314,6 +337,10 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       // and may be billed. Never silently resubmit the same message.
       if (!currentWriter()) return;
       const code = error?.message;
+      if (ordinaryContext && code === 'permission-denied') {
+        setSendError('Контекстный ответ не подтверждён. Сообщение сохранено. Проверьте статус ответа перед новой отправкой.');
+        return;
+      }
       const authErrors = {
         'xai-invalid-request': 'xAI отклонил формат запроса (HTTP 400/422). Ошибка серверной интеграции, не вашего текста.',
         'xai-unauthorized': 'xAI отклонил API-ключ (HTTP 401). Проверьте права ключа Reflect-dev.',
@@ -444,7 +471,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
   // turn. No duplicate user turn, no silent retry, no history sent to Grok.
   const handleRetrySavedTurn = async turn => {
     if (isArchivedRecord(activeSession)) throw new Error('recovery-unavailable');
-    if (!railwayAiRecoveryEnabled || turn?.contextMode === 'consented-session' ||
+    if (!railwayAiRecoveryEnabled || ['consented-session','current-session'].includes(turn?.contextMode) ||
         sendLock.current || isLoading ||
         !db || !userId || !activeSession || !currentWriter() ||
         !Array.isArray(activeSession.chatHistory) ||
@@ -912,6 +939,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                   userId={userId} sessionId={activeSession.id}
                   draftMessage={userInput} disabled={isLoading || modeChangePending}
                   contextLevel={ownerContextLevel}
+                  ordinaryContextEnabled={ownerContext?.sessionContextEnabled === true && activeSession.sessionContextEnabled !== false}
                   onConfirmHistory={handleHistorySend} expanded/>
               )}
           </SessionToolPanel>
@@ -961,7 +989,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                     userId={userId} sessionId={activeSession.id} turn={msg}
                     onRetry={handleRetrySavedTurn} disabled={isLoading}
                     allowRetry={!isArchivedRecord(activeSession) &&
-                      msg.contextMode !== 'consented-session'}/>
+                      !['consented-session','current-session'].includes(msg.contextMode)}/>
                 )}
               </React.Fragment>
             ))}
@@ -989,7 +1017,10 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                   <p><strong>Передача в Grok</strong></p>
                   <ul>
                     <li>Отправляется текст поля ввода после вашего нажатия.</li>
-                    <li>История, профиль и дневник не добавляются автоматически.</li>
+                    <li>{sessionMemoryReplyUiEnabled && ownerContext?.sessionContextEnabled && activeSession?.sessionContextEnabled !== false
+                      ? 'При продолжении добавляются выдержки текущего сеанса. Контекст можно отключить в настройках AI.'
+                      : 'Обычная отправка использует только новое сообщение, если контекст выключен. Настройки проверяются перед отправкой.'}</li>
+                    <li>Другие сеансы, профиль и дневник не добавляются автоматически.</li>
                     <li>Вручную вставленные выдержки истории становятся частью сообщения.</li>
                     <li>xAI может хранить API-запрос и ответ до 30 дней.</li>
                   </ul>
