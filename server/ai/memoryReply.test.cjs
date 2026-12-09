@@ -306,3 +306,50 @@ test("C1 S3/S4 known charge survives denied persistence and post-commit delivery
  }
  console.log("C1_S4_KNOWN_CHARGE_ON_DENIED_REPLY_PASS");
 });
+
+test("C1 ordinary continuation rejects mixed scopes and stays disabled without protected configuration",()=>{
+ const {grantId,approvedDigest,externalHistoryApproved,...base}=data;
+ const ordinary={...base,currentSessionContext:true,contextLevel:"deep"};
+ assert.throws(()=>validateMemoryReplyPayload(ordinary),{code:"invalid-argument"});
+ const validated=validateMemoryReplyPayload(ordinary,{allowCurrentSession:true});
+ assert.equal(validated.currentSessionContext,true);
+ assert.equal(validated.approvedDigest,undefined);
+ for(const patch of [{grantId},{approvedDigest},{externalHistoryApproved},
+  {uid:"other-owner"},{history:[]},{contextLevel:"all"},{currentSessionContext:false},
+  {sourceTurnId:"user-other123456789"}]){
+  assert.throws(()=>validateMemoryReplyPayload({...ordinary,...patch},{allowCurrentSession:true}),
+   {code:"invalid-argument"});
+ }
+ assert.throws(()=>harness({overrides:{allowCurrentSession:true}}),{code:"unsafe-environment"});
+});
+
+test("C1 ordinary continuation binds internal digest and rechecks before transport",async()=>{
+ const {createXaiProviderAdapter}=require("./xaiProviderAdapter.cjs");
+ const {grantId,approvedDigest,externalHistoryApproved,...base}=data;
+ const ordinary={...base,currentSessionContext:true,contextLevel:"deep"};
+ for(const revoked of [true,false]){
+  let calls=0,checks=0,marks=0;
+  const adapter=createXaiProviderAdapter({
+   readSecret:()=> "xai-"+"A".repeat(40),requireOwnerActive:async()=>true,
+   transport:()=>{calls++;throw new PolicyError("unavailable");}
+  });
+  const h=harness({overrides:{
+   allowCurrentSession:true,requireKnownSettlement:true,adapter,
+   requireOwnerActive:async()=>true,
+   admitted:async(_uid,work)=>work({markDispatched(){marks++;},markCompleted(){assert.fail("unknown outcome");}}),
+   memory:{authorize:async target=>{
+    checks++;
+    assert.equal(target.currentSessionContext,true);
+    assert.equal(target.grantId,undefined);
+    assert.equal(target.approvedDigest,checks===1?undefined:digest);
+    if(checks===3&&revoked)throw new PolicyError("permission-denied");
+    return authorizeResult();
+   },authorizeCommit:async()=>true,authorizeDelivery:async()=>true}
+  }});
+  await assert.rejects(h.handler({...req(),data:ordinary}),{code:revoked?"permission-denied":"unavailable"});
+  assert.equal(checks,3);
+  assert.equal(calls,revoked?0:1);assert.equal(marks,calls);
+  assert.ok(h.events.includes("finishFailed:"+revoked));
+  assert.ok(h.events.includes("finish:failed"));
+ }
+});
