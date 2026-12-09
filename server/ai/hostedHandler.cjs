@@ -151,7 +151,7 @@ function createHostedHandler({
       sourceTurnId: envelope.sourceTurnId,
       requestId: input.requestId, message: input.message,
       retryConfirmed: envelope.retryConfirmed,
-      collectEvidence: evidenceV2Enabled
+      collectEvidence: evidenceV2Enabled, expectedContextMode: "single-message"
     }) : null;
     try {
       await budget.reserve({
