@@ -200,11 +200,12 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
   }
 
   async function claim({ uid, sessionId, sourceTurnId, requestId, message, retryConfirmed,
-    collectEvidence = false }) {
+    collectEvidence = false, expectedContextMode }) {
     const target = validateTurnTarget({ uid, sessionId, sourceTurnId });
     if (!valid(REQUEST, requestId) || typeof message !== "string" ||
         !message.trim() || typeof retryConfirmed !== "boolean" ||
-        typeof collectEvidence !== "boolean") fail("invalid-argument");
+        typeof collectEvidence !== "boolean" || (expectedContextMode!==undefined&&
+        !["single-message","current-session","consented-session"].includes(expectedContextMode))) fail("invalid-argument");
     const first = sourceTurnId === "user-" + requestId;
     if (!first && !retryConfirmed) fail("permission-denied");
     const nowMs = clock();
@@ -217,7 +218,16 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       const { hasReply, history, index, data } = checkSession(stored, target, message);
       // Server reads the exact committed user turn in an owner-scoped
       // Firestore transaction. Client cannot add a mode to the HTTP payload.
-      const turnMode = history[index]?.interactionMode;
+      const source=history[index];
+      // A saved contextual turn must never be silently retried through the
+      // one-message route. Old unmarked turns remain compatible.
+      const contextMode=source?.contextMode;
+      if(expectedContextMode!==undefined&&(
+         (expectedContextMode==="current-session"&&contextMode!=="current-session")||
+         (expectedContextMode==="single-message"&&contextMode!==undefined)||
+         (expectedContextMode==="consented-session"&&contextMode!==undefined&&contextMode!=="consented-session")))
+        fail("permission-denied");
+      const turnMode = source?.interactionMode;
       if (turnMode !== undefined && !modePolicy(turnMode)) {
         fail("invalid-session-history");
       }
