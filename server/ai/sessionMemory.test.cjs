@@ -231,3 +231,63 @@ test("M3 tiers: deep never reads unrelated sessions, while legacy digest stays v
   assert.equal(deep.turns.length, 6);
   assert.equal(h.calls.paths.every(p => p.endsWith("/sessions/" + args.sourceId)), true);
 });
+
+test("C1 default continuation: committed same-session intent, private scope, internal digest and revocation", async () => {
+  const root="artifacts/reflect-8fdc8/users/"+principal.uid;
+  const source=root+"/sessions/"+args.sourceId;
+  const guard="_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+principal.uid+"/sessions/"+args.sourceId;
+  const fence="_reflectAiPrivate/reflect-8fdc8/accountRevocations/"+principal.uid;
+  const prefs=root+"/aiSettings/preferences";
+  const committed={...current(),contextMode:"current-session"};
+  const history=[userTurn("1","Цель: две записи"),assistantTurn("1","Уточни срок"),committed];
+  const docs=new Map([[source,{ownerUid:principal.uid,chatHistory:history}],
+    [prefs,{schemaVersion:1,contextLevel:"deep",sessionContextEnabled:true}]]);
+  const reads=[];
+  const snapshot=path=>({exists:docs.has(path),data:()=>docs.get(path)});
+  const db={projectId:"reflect-ai-staging",doc:path=>path,
+    runTransaction:async fn=>fn({get:async path=>{reads.push(path);return snapshot(path);}})};
+  const consentStore={check:async()=>{throw Error("legacy grant must not be used");}};
+  const opts={db,consentStore,projectId:"reflect-ai-staging",accountFenceEnabled:true};
+  const {grantId,...base}=args;
+  const ordinary={...base,currentSessionContext:true,contextLevel:"deep"};
+  await denied(()=>createSessionMemoryAdapter(opts).authorize(ordinary));
+  assert.equal(reads.length,0);
+  assert.throws(()=>createSessionMemoryAdapter({...opts,accountFenceEnabled:false,allowCurrentSession:true}),
+    e=>e.code==="unsafe-environment");
+  const adapter=createSessionMemoryAdapter({...opts,allowCurrentSession:true});
+  const authorized=await adapter.authorize(ordinary);
+  assert.equal(authorized.turns.length,2);
+  assert.equal(authorized.turns[0].content,"Цель: две записи");
+  assert.match(authorized.approvalDigest,/^[a-f0-9]{64}$/);
+  assert(reads.every(path=>[source,guard,fence,prefs].includes(path)));
+  const bound={...ordinary,approvedDigest:authorized.approvalDigest};
+  const tx={get:async path=>snapshot(path)};
+  assert.equal(await adapter.authorizeCommit(tx,bound,snapshot(source)),true);
+  const answer={id:"assistant-"+args.requestId,role:"assistant",
+    sourceTurnId:committed.id,content:"Проверенный ответ"};
+  docs.set(source,{ownerUid:principal.uid,chatHistory:[...history,answer]});
+  assert.equal(await adapter.authorizeDelivery(bound,answer.content),true);
+  docs.set(source,{ownerUid:principal.uid,chatHistory:history});
+  const denyAll=async()=>{
+    await denied(()=>adapter.authorize(bound));
+    await denied(()=>adapter.authorizeCommit(tx,bound,snapshot(source)));
+  };
+  docs.set(prefs,{schemaVersion:1,contextLevel:"deep",sessionContextEnabled:false});
+  await denyAll();
+  docs.set(prefs,{schemaVersion:1,contextLevel:"deep",sessionContextEnabled:true});
+  docs.set(guard,{provenanceRevoked:true});
+  await denyAll(); docs.delete(guard);
+  docs.set(fence,{revoked:true});
+  await denyAll(); docs.delete(fence);
+  docs.set(source,{ownerUid:"other-owner",chatHistory:history});
+  await denyAll();
+  docs.set(source,{ownerUid:principal.uid,archivedAt:1,chatHistory:history});
+  await denyAll();
+  docs.set(source,{ownerUid:principal.uid,chatHistory:[...history.slice(0,-1),current()]});
+  await denyAll();
+  docs.set(source,{ownerUid:principal.uid,chatHistory:[userTurn("1","Изменённый факт"),...history.slice(1)]});
+  await denyAll();
+  docs.set(source,{ownerUid:principal.uid,chatHistory:history});
+  await denied(()=>adapter.authorize({...ordinary,grantId:args.grantId}));
+  await denied(()=>adapter.authorize({...ordinary,contextLevel:"optimal"}));
+});
