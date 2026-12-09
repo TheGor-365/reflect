@@ -309,7 +309,9 @@ export async function readRailwayTurnStatus(sessionId, sourceTurnId, {expectedOw
     }
     return {
       status: data.status, billedPossible: data.billedPossible,
-      canRetry: data.canRetry, errorCode: data.errorCode || null,
+      canRetry: data.canRetry && ["not-dispatched","settled"].includes(data.settlement),
+      settlement: ["not-dispatched","settled"].includes(data.settlement) ? data.settlement : "unknown",
+      errorCode: data.errorCode || null,
       requestId: data.requestId || null
     };
   } finally {

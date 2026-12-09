@@ -155,7 +155,9 @@ export default function ReplyRecoveryPanel({
                   {state.status === 'persisted_reply' || state.status === 'reply_exists'
                     ? <CheckCircle2 size={15} aria-hidden="true"/>
                     : <ShieldCheck size={15} aria-hidden="true"/>}
-                  {STATES[state.status] || 'Состояние требует проверки.'}
+                  {state.status === 'failed_after_provider' && state.settlement === 'settled'
+                    ? 'Предыдущая генерация завершилась без пригодного ответа; финансовый учёт закрыт.'
+                    : STATES[state.status] || 'Состояние требует проверки.'}
                 </p>
               ) : !error && !checking && (
                 <p>Сначала проверяется серверная квитанция, без вызова Grok.</p>
@@ -164,6 +166,9 @@ export default function ReplyRecoveryPanel({
                 <p role="note" className="reflect-ai-recovery-diagnosis">
                   {SAFE_ERROR_EXPLANATIONS[state.errorCode]}
                 </p>
+              )}
+              {state?.settlement === 'unknown' && !['persisted_reply','reply_exists','provider_pending'].includes(state.status) && (
+                <p>Исход предыдущей попытки не подтверждён. Новая генерация заблокирована до подтверждения.</p>
               )}
               {state?.canRetry && allowRetry && onRetry && !confirming && (
                 <div className="reflect-ai-recovery-actions">

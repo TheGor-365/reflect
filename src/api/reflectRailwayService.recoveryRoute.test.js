@@ -182,3 +182,18 @@ test('A4 signed reply exposes only known capacity categories, never automatic re
   expect(fetchMock).toHaveBeenCalledOnce();
  }
 });
+
+test('A5 free status denies legacy or ambiguous retry claims without verified settlement',async()=>{
+ const {readRailwayTurnStatus}=await import('./reflectRailwayService');
+ for(const settlement of [undefined,'unknown','forged','settled','not-dispatched']){
+  const fetchMock=vi.fn().mockResolvedValue({status:200,json:async()=>({
+   sessionId:ownerTurn.sessionId,sourceTurnId:ownerTurn.sourceTurnId,
+   status:'failed_after_provider',billedPossible:true,canRetry:true,settlement
+  })});
+  vi.stubGlobal('fetch',fetchMock);
+  const state=await readRailwayTurnStatus(ownerTurn.sessionId,ownerTurn.sourceTurnId);
+  expect(state.canRetry).toBe(['settled','not-dispatched'].includes(settlement));
+  expect(state.settlement).toBe(['settled','not-dispatched'].includes(settlement)?settlement:'unknown');
+  expect(fetchMock).toHaveBeenCalledOnce();
+ }
+});

@@ -49,6 +49,7 @@ const STAGING_ID = /^(?:reflect-ai-staging|reflect-ai-stage-[a-z0-9-]{4,30})$/;
 const fail = code => { throw new PolicyError(code); };
 const hash = value => createHash("sha256").update(value).digest("hex");
 const int = value => Number.isSafeInteger(value) && value >= 0;
+const requestLedgerPath=(uid,requestId)=>`${ROOT}/${NAMESPACE}/requestLedger/${hash("request\0"+uid+"\0"+requestId)}`;
 
 function createHostedBudget(db, projectId, {accountFenceEnabled=false, quotaEnv=process.env, verifySettlementEvidence=null}={}) {
   if (!STAGING_ID.test(projectId || "") ||
@@ -353,5 +354,5 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false, quotaEnv=
 
 module.exports = {
   createHostedBudget, STAGING_ID, LIMITS_TICKS, MAX_MESSAGE_BYTES,
-  ROOT, NAMESPACE, ordinaryMoneyLimits, ORDINARY_ACCOUNTING_VERSION
+  ROOT, NAMESPACE, ordinaryMoneyLimits, ORDINARY_ACCOUNTING_VERSION, requestLedgerPath
 };

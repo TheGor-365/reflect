@@ -11,6 +11,8 @@ const USER_ID = "user-" + ID1;
 const sessionPath = uid => `artifacts/reflect-8fdc8/users/${uid}/sessions/${SID}`;
 const receiptPath = uid => `_reflectAiPrivate/reflect-8fdc8/attemptOwners/${uid}/sessions/${SID}/turns/${USER_ID}`;
 const clone = obj => structuredClone(obj);
+const {requestLedgerPath,ORDINARY_ACCOUNTING_VERSION}=require("./hostedBudget.cjs");
+const knownLedger=(requestId=ID1,contextMode="single-message")=>({accountingVersion:ORDINARY_ACCOUNTING_VERSION,contextMode,status:"failed",settlementState:"actual-settled",actualUsdTicks:195000,certifiedNoDispatch:false});
 
 class MemoryDb {
   constructor() { this.projectId = 'reflect-ai-staging'; this.docs = new Map(); this.tail = Promise.resolve(); this.reads = []; }
@@ -96,14 +98,19 @@ test("P0: owner-persisted user turn -> single provider attempt -> durable reply 
   await forbid(() => store.claim(params(ID2, true)));
 });
 
-test("P0: error after possible provider charge is visible, requires explicit new ID and consent", async () => {
+test("A5 failed generation requires settled ledger, explicit consent and a fresh ID", async () => {
   const { store, db } = setup();
   const first = await store.claim(params());
   await store.providerStarted(first);
   await store.finishFailed(first, { error: { code: "invalid-provider-response" } });
   const old = await store.status({ uid: UID, sessionId: SID, sourceTurnId: USER_ID });
   assert.deepEqual([old.status, old.billedPossible, old.canRetry, old.errorCode],
-    ["failed_after_provider", true, true, "invalid-provider-response"]);
+    ["failed_after_provider", true, false, "invalid-provider-response"]);
+  assert.equal(old.settlement,"unknown");
+  await forbid(()=>store.claim(params(ID2,true)));
+  db.docs.set(requestLedgerPath(UID,ID1),knownLedger());
+  const confirmed=await store.status({uid:UID,sessionId:SID,sourceTurnId:USER_ID});
+  assert.equal(confirmed.settlement,"settled");assert.equal(confirmed.canRetry,true);
   await forbid(() => store.claim(params(ID2, false)), "permission-denied");
   const second = await store.claim(params(ID2, true));
   await store.providerStarted(second);
@@ -127,7 +134,7 @@ test("P0: double click / concurrent tabs cannot launch a second pending provider
   assert.equal(current.canRetry, false);
 });
 
-test("P0: in-flight unknown remains locked until lease expires; stale prior cannot overwrite", async () => {
+test("A5 lease expiration never proves settlement or authorizes another generation", async () => {
   const { store, tick, db } = setup();
   const original = await store.claim(params());
   await store.providerStarted(original);
@@ -136,12 +143,11 @@ test("P0: in-flight unknown remains locked until lease expires; stale prior cann
   const state = await store.status({ uid: UID, sessionId: SID, sourceTurnId: USER_ID });
   assert.equal(state.status, "outcome_unknown");
   assert.equal(state.billedPossible, true);
-  const retry = await store.claim(params(ID2, true));
-  await forbid(() => store.persistReply(original, { text: "Поздний ответ" }));
-  await store.providerStarted(retry);
-  await store.persistReply(retry, { text: "Новая попытка подтверждена" });
-  assert.equal(db.docs.get(sessionPath(UID)).chatHistory.length, 2);
-  assert(!JSON.stringify(db.docs.get(sessionPath(UID))).includes("Поздний ответ"));
+  assert.equal(state.canRetry,false);assert.equal(state.settlement,"unknown");
+  await forbid(()=>store.claim(params(ID2,true)));
+  assert.equal(db.docs.get(receiptPath(UID)).requestId,ID1);
+  await store.persistReply(original,{text:"Поздний подтверждённый ответ"});
+  assert.equal(db.docs.get(sessionPath(UID)).chatHistory.length,2);
 });
 
 test("P0: request rejected BEFORE provider does not carry charge claim", async () => {
@@ -159,7 +165,7 @@ test("P0: free status never discloses owner text and denies Jack/Eric crossing",
   const { store, db } = setup();
   const untracked = await store.status({ uid: UID, sessionId: SID, sourceTurnId: USER_ID });
   assert.deepEqual([untracked.status, untracked.billedPossible, untracked.canRetry],
-    ["not_tracked", true, true]); // historical attempt cannot be proven unbilled
+    ["not_tracked", true, false]); // historical attempt cannot be proven unbilled
   assert.equal(JSON.stringify(untracked).includes(TEXT), false);
   await forbid(() => store.status({ uid: "synthetic-jack",
     sessionId: SID, sourceTurnId: USER_ID }), "not-found");
@@ -219,7 +225,7 @@ test("P0: upstream 400 or 502 is classified in private receipt without body", as
   });
   assert.equal(state.status, "failed_after_provider");
   assert.equal(state.errorCode, "xai-invalid-request");
-  assert.equal(state.canRetry, true);
+  assert.equal(state.canRetry, false);
   assert.equal(JSON.stringify(db.docs.get(receiptPath(UID))).includes("PRIVATE"), false);
 });
 
@@ -611,4 +617,60 @@ test("A4 free status retains only safe capacity category for pre-provider refusa
  const state=await store.status({uid:UID,sessionId:SID,sourceTurnId:USER_ID});
  assert.equal(state.status,"failed_before_provider");assert.equal(state.billedPossible,false);
  assert.equal(state.errorCode,"reflect-budget-limit");
+});
+
+test("A5 pre-dispatch receipt requires no ledger or certified zero closeout, not a reserved hold",async()=>{
+ const {store,db}=setup();const a=await store.claim(params());
+ await store.finishFailed(a,{beforeProvider:true});
+ assert.equal((await store.status(statusInput)).settlement,"not-dispatched");
+ const key=requestLedgerPath(UID,ID1);
+ db.docs.set(key,{...knownLedger(),status:"reserved"});
+ assert.equal((await store.status(statusInput)).canRetry,false);
+ await forbid(()=>store.claim(params(ID2,true)));
+ db.docs.set(key,{...knownLedger(),settlementState:"not-dispatched",certifiedNoDispatch:true,actualUsdTicks:0,actualUsage:{inputTokens:0,outputTokens:0}});
+ assert.equal((await store.status(statusInput)).canRetry,true);
+ await store.claim(params(ID2,true));
+ assert.equal(db.docs.get(receiptPath(UID)).requestId,ID2);
+});
+test("A5 missing and old receipts, changed scope/source, and newer turns cannot authorize retry",async()=>{
+ for(const change of ["missing","legacy","mode","content","interaction","newer","archived"]){
+  const {store,db}=setup();const a=await store.claim(params());
+  await store.finishFailed(a,{beforeProvider:true});
+  const row=db.docs.get(receiptPath(UID)),session=db.docs.get(sessionPath(UID));
+  if(change==="missing")db.docs.delete(receiptPath(UID));
+  if(change==="legacy"){delete row.contextMode;delete row.sourceFingerprint;}
+  if(change==="mode")session.chatHistory[0].contextMode="current-session";
+  if(change==="content")session.chatHistory[0].content="изменено";
+  if(change==="interaction")session.chatHistory[0].interactionMode="changed";
+  if(change==="newer")session.chatHistory.push({id:"user-newer",role:"user",content:"Другой вопрос"});
+  if(change==="archived")session.archivedAt=new Date();
+  assert.equal((await store.status(statusInput)).canRetry,false);
+  await forbid(()=>store.claim({...params(ID2,true),message:session.chatHistory[0].content,
+   expectedContextMode:change==="mode"?"current-session":"single-message"}),change==="interaction"?"invalid-session-history":"permission-denied");
+ }
+});
+test("A5 original context route is bound even on unmarked legacy explicit source",async()=>{
+ const {store,db}=setup();
+ const a=await store.claim({...params(),expectedContextMode:"consented-session"});
+ await store.finishFailed(a,{beforeProvider:true});
+ assert.equal(db.docs.get(receiptPath(UID)).contextMode,"consented-session");
+ await forbid(()=>store.claim({...params(ID2,true),expectedContextMode:"single-message"}),"permission-denied");
+ assert.equal(db.docs.get(receiptPath(UID)).requestId,ID1);
+});
+test("A5 settled retry still requires exact saved source and no duplicate concurrent attempt",async()=>{
+ const {store,db}=setup();const a=await store.claim(params());
+ await store.providerStarted(a);await store.finishFailed(a,{beforeProvider:false});
+ const key=requestLedgerPath(UID,ID1);
+ for(const ledger of [{...knownLedger(),settlementState:"unknown-hold",actualUsdTicks:null},
+  {...knownLedger(),contextMode:"current-session"},{...knownLedger(),accountingVersion:undefined},
+  {...knownLedger(),status:"completed"}]){
+  db.docs.set(key,ledger);assert.equal((await store.status(statusInput)).canRetry,false);
+  await forbid(()=>store.claim(params(ID2,true)));
+ }
+ db.docs.set(key,knownLedger());
+ const results=await Promise.allSettled([store.claim(params(ID2,true)),store.claim(params("request-retry-0000003",true))]);
+ assert.equal(results.filter(x=>x.status==="fulfilled").length,1);
+ const second=results.find(x=>x.status==="fulfilled").value;
+ await store.providerStarted(second);await store.persistReply(second,{text:"Проверенный ответ"});
+ assert.equal(db.docs.get(sessionPath(UID)).chatHistory.length,2);
 });

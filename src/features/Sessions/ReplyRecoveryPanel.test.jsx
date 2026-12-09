@@ -226,3 +226,12 @@ test('A4 free recovery diagnosis shows local financial constraint without sendin
  await waitFor(()=>expect(screen.getByRole('note')).toHaveTextContent('Финансовый лимит Reflect'));
  expect(retry).not.toHaveBeenCalled();expect(mocks.status).toHaveBeenCalledOnce();
 });
+
+test('A5 unknown settlement displays blocked recovery without paid invocation',async()=>{
+ mocks.status.mockResolvedValueOnce({status:'outcome_unknown',billedPossible:true,canRetry:false,settlement:'unknown'});
+ const retry=vi.fn();renderPanel(retry);
+ fireEvent.click(screen.getByRole('button',{name:'Проверить статус бесплатно'}));
+ await waitFor(()=>expect(screen.getByText('Исход предыдущей попытки не подтверждён. Новая генерация заблокирована до подтверждения.')).toBeInTheDocument());
+ expect(screen.queryByRole('button',{name:'Сгенерировать ответ повторно'})).not.toBeInTheDocument();
+ expect(retry).not.toHaveBeenCalled();
+});

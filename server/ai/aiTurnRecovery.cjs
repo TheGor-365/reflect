@@ -9,6 +9,8 @@ const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.
  * session, atomically with the metadata receipt BEFORE HTTP success.
  */
 const { PolicyError, CAPACITY_CODES, capacityCode } = require("./policy.cjs");
+const {createHash}=require("node:crypto");
+const {requestLedgerPath,ORDINARY_ACCOUNTING_VERSION}=require("./hostedBudget.cjs");
 const { modePolicy } = require("./interactionModes.cjs");
 const { normalizeOrdinaryCoverage } = require("./contextLevels.cjs");
 const { evidenceSnapshot } = require("./ownerEvidenceV2.cjs");
@@ -94,7 +96,7 @@ function sourceEvidence(data, sourceTurnId, expectedMessage) {
   if (expectedMessage !== undefined && history[index]?.content !== expectedMessage) {
     fail("permission-denied");
   }
-  let hasReply = false;
+  let hasReply = history.some(t=>t?.role==="assistant"&&t.sourceTurnId===sourceTurnId);
   for (let i = index + 1; i < history.length; i++) {
     if (history[i]?.role === "user") break;
     if (history[i]?.role === "assistant") hasReply = true;
@@ -109,10 +111,10 @@ function checkSession(snapshot, target, expectedMessage) {
   const result = sourceEvidence(scoped, target.sourceTurnId, expectedMessage);
   return { data, ...result };
 }
-function publicState(receipt, hasReply, nowMs) {
+function publicState(receipt, hasReply, nowMs, retrySafe=false) {
   if (!receipt) {
     return { status: hasReply ? "reply_exists" : "not_tracked",
-      billedPossible: !hasReply, canRetry: !hasReply, errorCode: null,
+      billedPossible: !hasReply, canRetry: false, errorCode: null,
       requestId: null, assistantTurnId: null };
   }
   if (!plain(receipt) || !valid(REQUEST, receipt.requestId)) fail("unavailable");
@@ -121,10 +123,8 @@ function publicState(receipt, hasReply, nowMs) {
   const status = expired ? "outcome_unknown" : receipt.status;
   const possible = Boolean(receipt.billedPossible) ||
     ["provider_pending","outcome_unknown","failed_after_provider","persisted_reply"].includes(status);
-  const canRetry = !hasReply && (
-    status === "failed_before_provider" ||
-    status === "failed_after_provider" || status === "outcome_unknown"
-  ) && receipt.status !== "persisted_reply" &&
+  const canRetry = !hasReply && retrySafe===true &&
+    ["failed_before_provider","failed_after_provider"].includes(status) &&
     Number.isInteger(receipt.attemptsCount) &&
     receipt.attemptsCount < MAX_ATTEMPTS;
   return {
@@ -137,6 +137,41 @@ function publicState(receipt, hasReply, nowMs) {
   };
 }
 
+// Retry requires a new receipt that binds the committed source and original
+// context mode. Old receipts do not prove which scope was sent.
+const CONTEXT_MODES=Object.freeze(["single-message","current-session","consented-session"]);
+function sourceFingerprint(source){
+  return createHash("sha256").update(JSON.stringify([source.id,source.content,
+    source.contextMode??null,source.interactionMode??null])).digest("hex");
+}
+function sourceMatches(receipt,source){
+  if(!receipt||!CONTEXT_MODES.includes(receipt.contextMode)||
+     typeof receipt.sourceFingerprint!=="string"||receipt.sourceFingerprint!==sourceFingerprint(source))return false;
+  return receipt.contextMode==="current-session"?source.contextMode==="current-session":
+    receipt.contextMode==="single-message"?source.contextMode===undefined:
+    source.contextMode===undefined||source.contextMode==="consented-session";
+}
+// Only a failed, terminal versioned ledger with known actual charge is
+// evidence of completed financial settlement. Missing, reserved, historical,
+// or unknown-hold entries cannot authorize a new potentially paid call.
+function recoverySettlement(receipt,ledger){
+  if(!receipt)return "unknown";
+  if(receipt.status==="failed_before_provider"&&receipt.billedPossible===false&&
+     receipt.noDispatchConfirmed===true){
+    if(ledger===null)return "not-dispatched";
+    if(ledger?.accountingVersion===ORDINARY_ACCOUNTING_VERSION&&
+       ledger.contextMode===receipt.contextMode&&ledger.status==="failed"&&
+       ledger.settlementState==="not-dispatched"&&ledger.certifiedNoDispatch===true&&
+       ledger.actualUsdTicks===0&&ledger.actualUsage?.inputTokens===0&&ledger.actualUsage?.outputTokens===0)
+      return "not-dispatched";
+  }
+  if(receipt.status==="failed_after_provider"&&ledger?.accountingVersion===ORDINARY_ACCOUNTING_VERSION&&
+     ledger.contextMode===receipt.contextMode&&ledger.status==="failed"&&
+     ledger.certifiedNoDispatch!==true&&["actual-settled","actual-exceeds-reserve"].includes(ledger.settlementState)&&
+     Number.isSafeInteger(ledger.actualUsdTicks)&&ledger.actualUsdTicks>=0)
+    return "settled";
+  return "unknown";
+}
 function validateAttemptPayload(body) {
   if (!plain(body) ||
       !["requestId","message","consent","sessionId","sourceTurnId","retryConfirmed"]
@@ -202,6 +237,12 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
     }
   }
 
+  async function readSettlement(tx,uid,previous){
+    if(!previous||!valid(REQUEST,previous.requestId)||!["failed_before_provider","failed_after_provider"].includes(previous.status))return "unknown";
+    const ledger=await tx.get(db.doc(requestLedgerPath(uid,previous.requestId)));
+    return recoverySettlement(previous,ledger.exists?ledger.data():null);
+  }
+
   async function claim({ uid, sessionId, sourceTurnId, requestId, message, retryConfirmed,
     collectEvidence = false, expectedContextMode }) {
     const target = validateTurnTarget({ uid, sessionId, sourceTurnId });
@@ -211,6 +252,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
         !["single-message","current-session","consented-session"].includes(expectedContextMode))) fail("invalid-argument");
     const first = sourceTurnId === "user-" + requestId;
     if (!first && !retryConfirmed) fail("permission-denied");
+    if(first&&retryConfirmed)fail("permission-denied");
     const nowMs = clock();
     if (!nowOk(nowMs)) fail("unavailable");
     const { session, receipt, guard } = refs(target);
@@ -225,6 +267,8 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       // A saved contextual turn must never be silently retried through the
       // one-message route. Old unmarked turns remain compatible.
       const contextMode=source?.contextMode;
+      const routeMode=expectedContextMode??contextMode??"single-message";
+      if(!CONTEXT_MODES.includes(routeMode)||data.archivedAt!=null)fail("permission-denied");
       if(expectedContextMode!==undefined&&(
          (expectedContextMode==="current-session"&&contextMode!=="current-session")||
          (expectedContextMode==="single-message"&&contextMode!==undefined)||
@@ -236,9 +280,12 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       }
       if (hasReply) fail("already-exists");
       const previous = prior.exists ? prior.data() : null;
-      if (!previous && !first && !retryConfirmed) fail("permission-denied");
+      if (!previous && !first) fail("permission-denied");
       if (previous) {
-        const state = publicState(previous, false, nowMs);
+        if(!sourceMatches(previous,source)||previous.contextMode!==routeMode||
+           index!==history.length-1)fail("permission-denied");
+        const settlement=await readSettlement(tx,uid,previous);
+        const state = publicState(previous, false, nowMs,settlement!=="unknown");
         if (!retryConfirmed || !state.canRetry ||
             previous.requestId === requestId ||
             !Number.isInteger(previous.attemptsCount) ||
@@ -246,13 +293,14 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       }
       tx.set(receipt, {
         schemaVersion: 1, uid, sessionId, sourceTurnId, requestId,
+        contextMode:routeMode,sourceFingerprint:sourceFingerprint(source),
         status: "provider_pending", billedPossible: false, errorCode: null,
         attemptsCount: previous ? previous.attemptsCount + 1 : 1,
         leaseUntilMs: nowMs + LEASE_MS, updatedAt: new Date(nowMs),
         createdAt: previous?.createdAt ?? new Date(nowMs), assistantTurnId: null
       });
       const attempt = Object.freeze({
-        ...target, requestId,
+        ...target, requestId,contextMode:routeMode,
         ...(turnMode === undefined ? {} : { interactionMode: turnMode }),
         ...(collectEvidence ? { evidenceSnapshot: evidenceSnapshot(data) } : {})
       });
@@ -288,7 +336,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
           data.status !== "provider_pending") return;
       tx.update(receipt, {
         status: beforeProvider ? "failed_before_provider" : "failed_after_provider",
-        billedPossible: !beforeProvider, errorCode: codeOf(error),
+        billedPossible: !beforeProvider, noDispatchConfirmed:beforeProvider===true,errorCode: codeOf(error),
         updatedAt: new Date(nowMs)
       });
     });
@@ -317,6 +365,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       const data = snap.exists && snap.data();
       if (!data || data.requestId !== attempt.requestId ||
           data.status !== "provider_pending") fail("already-exists");
+      if(!sourceMatches(data,history[index]))fail("permission-denied");
       if (hasReply || history.some(x => x?.id === answerId)) fail("already-exists");
       // Trusted memory route adds the grant and exact approved source to
       // this transaction's read set. A concurrent revoke conflicts with
@@ -355,15 +404,18 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
   async function status({ uid, sessionId, sourceTurnId }) {
     const target = validateTurnTarget({ uid, sessionId, sourceTurnId });
     const { session, receipt, guard } = refs(target);
-    const [stored, snap] = await db.runTransaction(async tx=>{
+    return db.runTransaction(async tx=>{
       if(accountFence) await accountFence.requireActive(tx,target.uid);
       await requireUnrevoked(tx,guard);
-      return Promise.all([tx.get(session),tx.get(receipt)]);
+      const [stored,snap]=await Promise.all([tx.get(session),tx.get(receipt)]);
+      const {hasReply,history,index,data:sessionData}=checkSession(stored,target);
+      const data=snap.exists?snap.data():null;
+      const settlement=await readSettlement(tx,uid,data);
+      const safe=settlement!=="unknown"&&sourceMatches(data,history[index])&&
+        index===history.length-1&&sessionData.archivedAt==null;
+      const state=publicState(data,hasReply,clock(),safe);
+      return Object.freeze({...state,settlement,sessionId,sourceTurnId});
     });
-    const { hasReply } = checkSession(stored, target);
-    const data = snap.exists ? snap.data() : null;
-    const state = publicState(data, hasReply, clock());
-    return Object.freeze({ ...state, sessionId, sourceTurnId });
   }
 
   return Object.freeze({ claim, providerStarted, finishFailed, persistReply, status });
