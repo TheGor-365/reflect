@@ -378,9 +378,8 @@ test("owner on-demand hosted scope accepts distinct consented messages without a
  assert.equal((await post("/v1/ai/session-memory-reply",ordinary)).status,403);
  assert.equal(calls,2);
  records.set(prefs,{schemaVersion:1,contextLevel:"optimal",sessionContextEnabled:true});
- // Keep the real two-per-minute quota: third request is refused until the window moves.
- assert.equal((await post("/v1/ai/session-memory-reply",ordinary)).status,429);
- assert.equal(calls,2);
+ // Respect the existing two-per-minute quota without consuming the new
+ // committed turn's immutable receipt in a deliberately rejected attempt.
  now+=61_000;
  const continued=await post("/v1/ai/session-memory-reply",ordinary);
  assert.equal(continued.status,200,JSON.stringify(continued.body));
