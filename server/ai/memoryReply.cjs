@@ -143,8 +143,8 @@ function createMemoryReplyExecutor({
       // Last privileged read immediately before adapter.invoke: session
       // content, current turn, source owner and grant must still match.
       checked = await memory.authorize(target);
-      providerAttempted = true;
       const preciseDispatch=Boolean(lifecycle)&&hasTransportBoundary(adapter)&&requireOwnerActive!==null;
+      providerAttempted = !preciseDispatch;
       // Unknown/injected adapters cannot certify that transport was never invoked.
       if(!preciseDispatch)lifecycle?.markDispatched();
       const reauthorizeContext=hasTransportBoundary(adapter)?async()=>{
@@ -163,7 +163,7 @@ function createMemoryReplyExecutor({
       }, evidenceV2Enabled ? {
         sourceTurnId: attempt.sourceTurnId, evidence: attempt.evidenceSnapshot
       } : null, requireOwnerActive ? uid : undefined,
-      preciseDispatch ? ()=>lifecycle.markDispatched() : null,
+      preciseDispatch ? ()=>{providerAttempted=true;lifecycle.markDispatched();} : null,
       reauthorizeContext);
       // A validated provider receipt is independent of local persistence or delivery.
       observedCharge=reply.actualUsdTicks ?? null;
@@ -226,14 +226,16 @@ function createMemoryReplyExecutor({
 
 function createMemoryReplyHandler({
   db, projectId, appId, readSecret, transport, consentStore,
-  clock = Date.now, evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null, syntheticScope = null
+  clock = Date.now, evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null, syntheticScope = null,
+  requireKnownSettlement = syntheticScope !== null
 }) {
   if (projectId !== PROJECT_ID || appId !== APP_ID ||
       typeof evidenceV2Enabled !== "boolean" ||
       !db || !consentStore || typeof consentStore.check !== "function" ||
       typeof readSecret !== "function" ||
       typeof transport !== "function") fail("unsafe-environment");
-  if(typeof accountFenceEnabled!=="boolean") fail("unsafe-environment");
+  if(typeof accountFenceEnabled!=="boolean" || typeof requireKnownSettlement!=="boolean" ||
+     (syntheticScope!==null&&!requireKnownSettlement) || (requireKnownSettlement&&!accountFenceEnabled)) fail("unsafe-environment");
   if(accountFenceEnabled){
     const {createContextConsentStore}=require("../privacy/contextConsent.cjs");
     consentStore=createContextConsentStore({db,projectId,clock,accountFenceEnabled:true});
@@ -251,8 +253,8 @@ function createMemoryReplyHandler({
     }),
     readSettings: uid => readOwnerSettings(db, uid, {projectId,accountFenceEnabled}),
     clock, appId, evidenceV2Enabled, requireOwnerActive,
-    requireKnownSettlement:syntheticScope!==null,
-    admitted:createAdmittedExecution({db,projectId,accountFenceEnabled,clock,exclusive:syntheticScope!==null})
+    requireKnownSettlement,
+    admitted:createAdmittedExecution({db,projectId,accountFenceEnabled,clock,exclusive:requireKnownSettlement})
   });
 }
 
