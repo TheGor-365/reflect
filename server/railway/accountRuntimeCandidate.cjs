@@ -39,7 +39,9 @@ function composeAccountRuntime({locallyEnabled=false,projectId,appId,origin,db,a
  const handlers=providerOptions?createRailwayReplyHandlers({...providerOptions,
   interactionEnabled:true,attemptRecoveryEnabled:true}):
   {handleReply:denyProvider,handleRecoveryReply:denyProvider};
- const handleContextReply=providerOptions?createMemoryReplyHandler({...providerOptions,consentStore}):denyProvider;
+ // Default same-session context belongs only to the durable owner profile.
+ const handleContextReply=providerOptions?createMemoryReplyHandler({...providerOptions,consentStore,
+  allowCurrentSession:typeof fixture.ownerUid==="string"&&fixture.syntheticScope===undefined}):denyProvider;
  const consentRoute=createConsentHttpListener({...aiTrust,execute:(command,principal)=>consentStore.execute(command,principal),list:principal=>consentStore.list(principal)});
  const previewRoute=createPreviewHttpListener({...aiTrust,rateLimit:uid=>quota.consume(uid),preview:args=>bounded.preview(args)});
  const memoryPreviewRoute=createSessionMemoryPreviewHttpListener({...aiTrust,rateLimit:uid=>quota.consume(uid),preview:args=>memory.preview(args)});
