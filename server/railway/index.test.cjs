@@ -331,6 +331,29 @@ test("consumed SDK App Check response is rejected even with a matching appId", a
   });
   assert.equal(calls, 0);
 });
+test("diagnostics distinguishes explicit replay denial from attestation outage", async () => {
+  for (const [failure, status, code] of [
+    [new PolicyError("unauthenticated"),401,"unauthenticated"],
+    [new PolicyError("unavailable"),503,"attestation-unavailable"],
+    [Error("synthetic-sdk-outage"),503,"attestation-unavailable"]
+  ]) {
+    let accountCalls=0,providerCalls=0;
+    await withServer(deps({
+      verifyAppCheck:async()=>{throw failure;},
+      authorizeAccount:async()=>{accountCalls++;return true;},
+      handleReply:async()=>{providerCalls++;return {};}
+    }),async url=>{
+      const response=await fetch(url+"/v1/ai/diagnostics",{
+        method:"POST",headers:{origin:STAGE_ORIGIN,authorization:"Bearer "+TOKEN,
+          "x-firebase-appcheck":TOKEN,"content-type":"application/json"},body:"{}"
+      });
+      assert.equal(response.status,status);
+      assert.deepEqual(await response.json(),{error:code});
+    });
+    assert.equal(accountCalls,0);
+    assert.equal(providerCalls,0);
+  }
+});
 test("authenticated and attested one-message request reaches only injected handler", async () => {
   let calls = 0;
   await withServer(deps({ handleReply: async ({ data, auth }) => {
