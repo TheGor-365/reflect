@@ -168,7 +168,7 @@ export default function SessionMemoryReview({
             : 'Обычная кнопка «Отправить» передаёт Grok только текст поля. Для отдельной отправки с историей потребуется подтверждение ниже.'}
           Никаких автоматических отправок или повторов.</p>
         <p><strong>Выбранный уровень: {policy.label}.</strong>
-          Максимум {policy.maxTurns} реплик, {policy.maxBytes} байт
+          Для отдельного точного предпросмотра: максимум {policy.maxTurns} реплик, {policy.maxBytes} байт
           только из текущего сеанса. Изменить уровень можно в «Настройках AI»,
           затем сделать новый предпросмотр.</p>
         <div className="reflect-memory-review-actions">

@@ -15,7 +15,7 @@ const ALLOWED = Object.freeze([
   "xaiProviderAdapter.cjs", "hostedBudget.cjs", "hostedHandler.cjs",
   "aiTurnRecovery.cjs", "recommendationProvenance.cjs",
   "recommendationProvenanceKeyring.cjs", "providerSessionContext.cjs",
-  "interactionModes.cjs", "ownerEvidenceV2.cjs", "interactionEvidenceV2.cjs"
+  "interactionModes.cjs", "ownerEvidenceV2.cjs", "interactionEvidenceV2.cjs", "contextLevels.cjs"
 ]);
 fs.mkdirSync(target, { recursive: true, mode: 0o755 });
 for (const filename of ALLOWED) {

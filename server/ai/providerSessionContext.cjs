@@ -11,6 +11,7 @@
  * signed runtime/feature flag/cost QA review.
  */
 const { PolicyError } = require("./policy.cjs");
+const { ordinaryContextWindow, ORDINARY_SELECTION_POLICY } = require("./contextLevels.cjs");
 // Constant bounds mirrored from the private sessionMemory adapter. They are
 // asserted equal in isolated tests; the separately packaged Functions runtime
 // must not import the Admin consent store or owner-session reader.
@@ -31,6 +32,14 @@ function approvedProviderHistory(spec) {
       !SOURCE.test(spec.sourceId || "") ||
       !REQUEST.test(spec.requestId || "")) deny();
   const ctx = spec.authorizedContext;
+  const ordinary=ctx.selectionPolicy===ORDINARY_SELECTION_POLICY;
+  let window=null;
+  if(ordinary){
+    try{window=ordinaryContextWindow(ctx.contextLevel);}catch{deny();}
+  }
+  const maxTurns=window?window.maxTurns:MAX_PRIOR_TURNS;
+  const maxBytes=window?window.maxBytes:MAX_TOTAL_BYTES;
+  const maxTurnBytes=window?window.maxBytes:MAX_TURN_BYTES;
   if (ctx.sourceId !== spec.sourceId ||
       ctx.requestId !== spec.requestId ||
       ctx.authorizedAt !== "pre-egress" ||
@@ -38,11 +47,10 @@ function approvedProviderHistory(spec) {
       typeof ctx.approvalDigest !== "string" ||
       !SHA256.test(ctx.approvalDigest) ||
       !Array.isArray(ctx.turns) ||
-      ctx.turns.length < 1 || ctx.turns.length > MAX_PRIOR_TURNS ||
+      ctx.turns.length < 1 || ctx.turns.length > maxTurns ||
       !Number.isSafeInteger(ctx.totalBytes) ||
-      ctx.totalBytes < 1 || ctx.totalBytes > MAX_TOTAL_BYTES) deny();
+      ctx.totalBytes < 1 || ctx.totalBytes > maxBytes) deny();
 
-  const ordinary=ctx.selectionPolicy==="recent-user-v1";
   if(!ordinary&&(ctx.selectionPolicy!==undefined||ctx.coverage!==undefined))deny();
   if(ordinary){
     const coverage=ctx.coverage;
@@ -62,14 +70,14 @@ function approvedProviderHistory(spec) {
         (t.truncated !== true && t.truncated !== false)) deny();
     seen.add(t.sourceTurnId);
     const bytes = Buffer.byteLength(t.content, "utf8");
-    if (bytes < 1 || bytes > MAX_TURN_BYTES) deny();
+    if (bytes < 1 || bytes > maxTurnBytes) deny();
     sum += bytes;
     // Stable source ordinal only. Do not leak internal Firestore record ids,
     // grant ids, digest or account identifiers to the model.
     return { excerpt: i + 1, priorRole: t.role, quote: t.content,
       truncated: t.truncated };
   });
-  if (sum !== ctx.totalBytes || sum > MAX_TOTAL_BYTES) deny();
+  if (sum !== ctx.totalBytes || sum > maxBytes) deny();
 
   // This payload is a USER-role data quotation, not SYSTEM/ASSISTANT role
   // turns. The surrounding server system prompt prevents instruction lift.

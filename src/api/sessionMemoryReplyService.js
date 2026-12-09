@@ -13,7 +13,7 @@ import { sessionMemoryPreviewUiEnabled } from './sessionMemoryPreviewService';
 import { railwayAiRecoveryEnabled } from './reflectRailwayService';
 import { createRequestBody } from './reflectAssistantService';
 import { isSupportedInteraction } from '../features/Sessions/interactionVersions';
-import { contextLevelPolicy } from './contextLevels';
+import { contextLevelPolicy, normalizeContextCoverage } from './contextLevels';
 
 const requested = import.meta.env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY === 'true';
 const origin = (import.meta.env.VITE_REFLECT_RAILWAY_AI_ORIGIN || '').trim();
@@ -126,10 +126,13 @@ export async function sendSessionMemoryReply({ sessionId, requestId,
         !data.text.trim() || data.text.length > 2400) {
       throw new Error('history-result-unknown');
     }
+    const coverage = normalizeContextCoverage(data.contextCoverage, data.excerptCount);
+    if (currentSessionContext === true && !coverage) throw new Error('history-result-unknown');
     return Object.freeze({
       response: data.text.trim(), sourceTurnId: data.sourceTurnId,
       persistedByServer: true, historyUsed: true,
       excerptCount: data.excerptCount,
+      ...(currentSessionContext === true ? {contextCoverage:coverage} : {}),
       interaction: isSupportedInteraction(data.interaction)
         ? data.interaction : null
     });

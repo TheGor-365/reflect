@@ -21,6 +21,7 @@
  */
 const { createHash } = require("node:crypto");
 const { PolicyError, assertOrdinaryFootprint } = require("./policy.cjs");
+const { ORDINARY_SELECTION_POLICY } = require("./contextLevels.cjs");
 const { readProviderCharge } = require("./xaiCost.cjs");
 const { buildRequest, parseInteraction } = require("./interactionContract.cjs");
 const evidenceV2 = require("./interactionEvidenceV2.cjs");
@@ -249,7 +250,7 @@ function createXaiProviderAdapter({
       fail("permission-denied");
     // Recheck before credentials/transport; legacy request bytes unchanged.
     if(consentedContext!==null&&(expectedBodySha256!==null||
-       consentedContext.authorizedContext?.selectionPolicy==="recent-user-v1"))
+       consentedContext.authorizedContext?.selectionPolicy===ORDINARY_SELECTION_POLICY))
       assertOrdinaryFootprint(footprint);
     requireSyntheticScope(ownerUid,body);
     const controller=new AbortController();

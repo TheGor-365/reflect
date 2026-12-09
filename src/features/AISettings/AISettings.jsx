@@ -292,7 +292,7 @@ export default function AISettings({ userId, sessions = [] }) {
               name="sessionContextEnabled" checked={draft.sessionContextEnabled}
               onChange={change} disabled={disabled}/>
             <ReflectSelectRow label="Уровень контекста"
-              description="Оптимальный: 2 реплики / 400 байт; подробный: 4 / 800; глубокий: 6 / 1100. Действуют серверные ограничения объёма."
+              description="Обычный диалог: до 2, 4 или 6 предыдущих реплик. Объём подбирается сервером по полному запросу; отдельный точный предпросмотр сохраняет ограничения 400 / 800 / 1100 байт."
               name="contextLevel" value={draft.contextLevel} disabled={disabled}
               onChange={change} options={[
                 ['optimal', 'Оптимальный — короткий контекст'],

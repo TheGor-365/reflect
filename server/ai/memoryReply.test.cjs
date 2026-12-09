@@ -383,3 +383,38 @@ test("adaptive A3 capacity refusal leaves committed ordinary turn, no reserve or
   assert.deepEqual(h.footprints,[]);
  }finally{if(previous===undefined)delete process.env[key];else process.env[key]=previous;}
 });
+
+test("A3 ordinary executor fits only after full estimate rejection and binds new digest",async()=>{
+ const {createXaiProviderAdapter,prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+ const {grantId,approvedDigest,externalHistoryApproved,...base}=data;
+ const key="REFLECT_ORDINARY_MAX_ESTIMATED_TOTAL_TOKENS",previous=process.env[key];
+ const longText='🧠"\\'.repeat(1100),short=authorizeResult();
+ const make=(text,approvalDigest)=>({...short,approvalDigest,contextLevel:"deep",
+   selectionPolicy:"recent-user-v2",totalBytes:Buffer.byteLength(text),
+   turns:[{...short.turns[0],content:text,truncated:text!==longText}],
+   coverage:{availableTurns:1,omittedTurns:0,clippedTurns:text===longText?0:1}});
+ const full=make(longText,digest),fitted=make(short.turns[0].content,"b".repeat(64));
+ const estimated=ctx=>prepareXaiRequest(message,{schemaVersion:1},{sourceId,requestId,authorizedContext:ctx}).footprint.estimatedTotalTokens;
+ const events=[];let calls=0,sentBytes=0,checks=0;
+ const adapter=createXaiProviderAdapter({readSecret:()=> "xai-"+"A".repeat(40),requireOwnerActive:async()=>true,
+   transport:(_url,options)=>{calls++;sentBytes=Buffer.byteLength(options.body);throw new PolicyError("unavailable");}});
+ const h=harness({overrides:{allowCurrentSession:true,requireKnownSettlement:true,adapter,
+   requireOwnerActive:async()=>true,admitted:async(_uid,work)=>work({markDispatched(){events.push("dispatch");},markCompleted(){assert.fail("unknown");}}),
+   memory:{authorize:async target=>{
+     checks++;
+     if(!target.fitsOrdinaryContext){assert.equal(target.approvedDigest,undefined);return full;}
+     assert.equal(target.initialDigest,digest);
+     assert.equal(target.fitsOrdinaryContext(full),false);
+     assert.equal(target.fitsOrdinaryContext(fitted),true);
+     assert.equal(target.approvedDigest,checks===2?undefined:fitted.approvalDigest);
+     return fitted;
+   },authorizeCommit:async()=>true,authorizeDelivery:async()=>true},
+   budget:{reserve:async x=>{assert.equal(x.trustedContextBytes,fitted.totalBytes);events.push(x.assembledRequestFootprint.serializedBytes);},finish:async()=>{}}
+ }});
+ try{
+   process.env[key]=String(estimated(fitted)+100);
+   assert(estimated(full)>Number(process.env[key]));
+   await assert.rejects(h.handler({...req(),data:{...base,currentSessionContext:true,contextLevel:"deep"}}),{code:"unavailable"});
+   assert.equal(checks,4);assert.equal(calls,1);assert.deepEqual(events,[sentBytes,"dispatch"]);
+ }finally{if(previous===undefined)delete process.env[key];else process.env[key]=previous;}
+});

@@ -201,9 +201,11 @@ test('ordinary continuation sends one signed intent without grant, digest or cli
  expect(Object.keys(body).sort()).toEqual(['consent','contextLevel','currentSessionContext','message','requestId','sessionId','sourceTurnId']);
  for(const patch of [{grantId},{approvedDigest},{confirmed},{contextLevel:'all-history'}])
    expect(()=>buildSessionMemoryReplyPayload({...ordinary,...patch})).toThrow();
- const fetchMock=vi.fn().mockResolvedValue({status:200,json:async()=>({text:'Ответ',model:'grok-4.3',persistedByServer:true,sourceTurnId:'user-'+base.requestId,historyUsed:true,excerptCount:2})});
+ const fetchMock=vi.fn().mockResolvedValue({status:200,json:async()=>({text:'Ответ',model:'grok-4.3',persistedByServer:true,sourceTurnId:'user-'+base.requestId,historyUsed:true,excerptCount:2,contextCoverage:{availableTurns:5,omittedTurns:3,clippedTurns:1}})});
  vi.stubGlobal('fetch',fetchMock);
- expect((await sendSessionMemoryReply(ordinary)).historyUsed).toBe(true);
+ const reply=await sendSessionMemoryReply(ordinary);
+ expect(reply.historyUsed).toBe(true);
+ expect(reply.contextCoverage).toEqual({availableTurns:5,omittedTurns:3,clippedTurns:1});
  expect(fetchMock).toHaveBeenCalledOnce();
  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual(body);
 });
@@ -216,4 +218,18 @@ test('ordinary capacity rejection is explicit, safe and never retried', async()=
  await expect(sendSessionMemoryReply({...base,currentSessionContext:true,contextLevel:'optimal'}))
   .rejects.toThrow('context-capacity-exceeded');
  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+test('ordinary coverage must match the reported excerpts and cannot assert full history',async()=>{
+ const {sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+ const {grantId,approvedDigest,confirmed,...base}=input;
+ const payload={...base,currentSessionContext:true,contextLevel:'optimal'};
+ for(const coverage of [undefined,{availableTurns:5,omittedTurns:0,clippedTurns:0},
+  {availableTurns:2,omittedTurns:0,clippedTurns:3},{availableTurns:2,omittedTurns:0,clippedTurns:0,text:'not metadata'}]){
+  const fetchMock=vi.fn().mockResolvedValue({status:200,json:async()=>({text:'Ответ',model:'grok-4.3',
+   persistedByServer:true,sourceTurnId:'user-'+base.requestId,historyUsed:true,excerptCount:2,contextCoverage:coverage})});
+  vi.stubGlobal('fetch',fetchMock);
+  await expect(sendSessionMemoryReply(payload)).rejects.toThrow('history-result-unknown');
+  expect(fetchMock).toHaveBeenCalledOnce();
+ }
 });

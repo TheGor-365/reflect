@@ -71,3 +71,14 @@ test("ordinary full envelope over capacity fails before transactional writes",as
   assembledRequestFootprint:footprint}),{code:"context-capacity-exceeded"});
  assert.deepEqual(f.reads,[]);assert.equal(f.docs.size,1);
 });
+
+test("A3 ordinary budget accepts larger authorized excerpts while legacy stays bounded",async()=>{
+ const f=fixture(),footprint={estimator:"wire-utf8-div2-v1",serializedBytes:18000,
+  estimatedInputTokens:9000,maxOutputTokens:1024,estimatedTotalTokens:10024};
+ await f.api.reserve({...input,structured:true,trustedContextBytes:5000,assembledRequestFootprint:footprint});
+ const key=[...f.docs.keys()].find(k=>k.includes("/requestLedger/"));
+ assert.equal(f.docs.get(key).reservedTokens,10024);
+ const legacy=fixture();
+ await assert.rejects(legacy.api.reserve({...input,structured:true,trustedContextBytes:5000}),{code:"invalid-argument"});
+ assert.equal(legacy.reads.length,0);
+});

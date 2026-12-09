@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const {
-  boundedPreviousTurns, digestFor, ordinaryPreviousTurns, ordinaryDigestFor, createSessionMemoryAdapter,
+  boundedPreviousTurns, digestFor, ordinaryPreviousTurns, ordinaryDigestFor, fitOrdinarySelection, createSessionMemoryAdapter,
   MAX_PRIOR_TURNS, MAX_TOTAL_BYTES
 } = require("./sessionMemory.cjs");
 
@@ -261,16 +261,25 @@ test("C1 default continuation: committed same-session intent, private scope, int
   assert.match(authorized.approvalDigest,/^[a-f0-9]{64}$/);
   assert(reads.every(path=>[source,guard,fence,prefs].includes(path)));
   const bound={...ordinary,approvedDigest:authorized.approvalDigest};
+  const fitArgs={...ordinary,initialDigest:authorized.approvalDigest,fitsOrdinaryContext:ctx=>ctx.totalBytes<=20};
+  const fitted=await adapter.authorize(fitArgs);
+  assert(fitted.totalBytes<=20);
+  const fitBound={...fitArgs,approvedDigest:fitted.approvalDigest};
   const tx={get:async path=>snapshot(path)};
+  assert.equal(await adapter.authorizeCommit(tx,fitBound,snapshot(source)),true);
+  await denied(()=>adapter.authorize({...fitBound,initialDigest:"a".repeat(64)}));
   assert.equal(await adapter.authorizeCommit(tx,bound,snapshot(source)),true);
   const answer={id:"assistant-"+args.requestId,role:"assistant",
     sourceTurnId:committed.id,content:"Проверенный ответ"};
   docs.set(source,{ownerUid:principal.uid,chatHistory:[...history,answer]});
   assert.equal(await adapter.authorizeDelivery(bound,answer.content),true);
+  assert.equal(await adapter.authorizeDelivery(fitBound,answer.content),true);
   docs.set(source,{ownerUid:principal.uid,chatHistory:history});
   const denyAll=async()=>{
-    await denied(()=>adapter.authorize(bound));
-    await denied(()=>adapter.authorizeCommit(tx,bound,snapshot(source)));
+    for(const target of [bound,fitBound]){
+      await denied(()=>adapter.authorize(target));
+      await denied(()=>adapter.authorizeCommit(tx,target,snapshot(source)));
+    }
   };
   docs.set(prefs,{schemaVersion:1,contextLevel:"deep",sessionContextEnabled:false});
   await denyAll();
@@ -299,9 +308,9 @@ test("C1 A1/A2 ordinary selection preserves recent user correction and legacy ex
   const input={requestId:args.requestId,message:args.message,contextLevel:"optimal"};
   const selected=ordinaryPreviousTurns(history,input);
   assert.equal(selected.turns[0].content,"Теперь 4 часа, форма не работает.");
-  assert.deepEqual(selected.coverage,{availableTurns:3,omittedTurns:1,clippedTurns:1});
-  assert.equal(selected.selectionPolicy,"recent-user-v1");
-  assert(selected.totalBytes<=400);
+  assert.deepEqual(selected.coverage,{availableTurns:3,omittedTurns:1,clippedTurns:0});
+  assert.equal(selected.selectionPolicy,"recent-user-v2");
+  assert(selected.totalBytes>2000);
   const legacy=boundedPreviousTurns(history,{...input,requireCommitted:true});
   const binding={uid:principal.uid,sourceId:args.sourceId,...input};
   assert.notEqual(ordinaryDigestFor({...binding,selected}),digestFor({...binding,turns:legacy.turns}));
@@ -310,7 +319,7 @@ test("C1 A1/A2 ordinary selection preserves recent user correction and legacy ex
   assert.notEqual(ordinaryDigestFor({...binding,selected}),ordinaryDigestFor({...binding,selected:next}));
   const {approvedProviderHistory}=require("./providerSessionContext.cjs");
   const ctx={sourceId:args.sourceId,requestId:args.requestId,approvalDigest:ordinaryDigestFor({...binding,selected}),
-    authorizedAt:"pre-egress",store:false,...selected};
+    authorizedAt:"pre-egress",store:false,contextLevel:input.contextLevel,...selected};
   const quote=JSON.parse(approvedProviderHistory({sourceId:args.sourceId,requestId:args.requestId,authorizedContext:ctx}).content);
   assert.deepEqual(quote.coverage,selected.coverage);
   assert.equal(quote.excerpts[0].quote,selected.turns[0].content);
@@ -320,7 +329,7 @@ test("C1 A1/A2 ordinary selection preserves recent user correction and legacy ex
 test("C1 A2 ordinary UTF-8 remainder, chronological complete turns and empty history",()=>{
   const input={requestId:args.requestId,message:args.message,contextLevel:"optimal"};
   const selected=ordinaryPreviousTurns([assistantTurn("wide","😀".repeat(200)),
-    userTurn("latest","x".repeat(299)),current()],input);
+    userTurn("latest","x".repeat(299)),current()],{...input,byteLimit:400});
   assert.equal(selected.turns.length,2);
   assert.equal(selected.turns[0].content,"😀".repeat(25));
   assert.equal(selected.totalBytes,399);
@@ -346,4 +355,31 @@ test("adaptive A3 ordinary digest binds server capacity changes without changing
   assert.notEqual(ordinaryDigestFor({...binding,selected}),first);
   assert.equal(digestFor({...binding,turns:selected.turns}),legacy);
  }finally{if(previous===undefined)delete process.env[key];else process.env[key]=previous;}
+});
+
+test("A3 chooses a deterministic nonempty context under the measured full request capacity",()=>{
+ const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+ const input={requestId:args.requestId,message:args.message,contextLevel:"deep"};
+ const history=[userTurn("old","Срок 6 часов"),assistantTurn("long",'🧠"\\'.repeat(1200)),
+   userTurn("correction","Теперь 4 часа. ".repeat(60)),current()];
+ const binding={uid:principal.uid,sourceId:args.sourceId,...input};
+ const prepare=selected=>prepareXaiRequest(input.message,{},{
+   sourceId:args.sourceId,requestId:args.requestId,authorizedContext:{
+     sourceId:args.sourceId,requestId:args.requestId,contextLevel:input.contextLevel,
+     approvalDigest:ordinaryDigestFor({...binding,selected}),authorizedAt:"pre-egress",store:false,...selected}
+ });
+ const full=ordinaryPreviousTurns(history,input);
+ assert(full.totalBytes>1200);
+ const capacity=prepare(full).footprint.estimatedTotalTokens-3000;
+ const fits=selected=>prepare(selected).footprint.estimatedTotalTokens<=capacity;
+ const fitted=fitOrdinarySelection(history,input,fits,full);
+ assert(fits(fitted));
+ assert(fitted.totalBytes<full.totalBytes);
+ assert(fitted.turns.some(t=>t.sourceTurnId==="user-correction"&&t.content.startsWith("Теперь 4 часа.")));
+ assert(fitted.coverage.clippedTurns>0||fitted.coverage.omittedTurns>0);
+ assert.deepEqual(fitOrdinarySelection(history,input,fits,full),fitted);
+ assert.throws(()=>fitOrdinarySelection(history,input,()=>false,full),{code:"context-capacity-exceeded"});
+ assert.deepEqual(fitOrdinarySelection(history,input,()=>true,full),full);
+ const old=boundedPreviousTurns(history,{...input,requireCommitted:true});
+ assert(old.totalBytes<=1100);assert(old.turns.every(t=>Buffer.byteLength(t.content)<=300));
 });

@@ -157,11 +157,27 @@ function createMemoryReplyExecutor({
       let settings, prepared=null;
       if(envelope.currentSessionContext===true){
         settings=settingsForCommittedTurn(await readSettings(uid),attempt);
-        prepared=prepareXaiRequest(input.message,settings,{
-          sourceId:envelope.sessionId,requestId:input.requestId,authorizedContext:checked
+        const prepare=context=>prepareXaiRequest(input.message,settings,{
+          sourceId:envelope.sessionId,requestId:input.requestId,authorizedContext:context
         },evidenceV2Enabled);
-        // Reject an oversized complete envelope before reserve/providerStarted.
-        assertOrdinaryFootprint(prepared.footprint);
+        prepared=prepare(checked);
+        try{assertOrdinaryFootprint(prepared.footprint);}
+        catch(error){
+          if(!(error instanceof PolicyError)||error.code!=="context-capacity-exceeded")throw error;
+          // Re-select from the exact initial, still-authorized session
+          // snapshot. Fit is pure, server-owned and reused on every recheck.
+          const fitsOrdinaryContext=context=>{
+            try{assertOrdinaryFootprint(prepare(context).footprint);return true;}
+            catch(e){if(e instanceof PolicyError&&e.code==="context-capacity-exceeded")return false;throw e;}
+          };
+          const fitTarget=Object.freeze({...target,initialDigest:target.approvedDigest,
+            approvedDigest:undefined,fitsOrdinaryContext});
+          checked=await memory.authorize(fitTarget);
+          if(!SHA256.test(checked?.approvalDigest||""))fail("permission-denied");
+          target=Object.freeze({...fitTarget,approvedDigest:checked.approvalDigest});
+          prepared=prepare(checked);
+          assertOrdinaryFootprint(prepared.footprint);
+        }
       }
       await budget.reserve({
         uid, requestId: input.requestId, message: input.message,

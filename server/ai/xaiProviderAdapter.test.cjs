@@ -566,7 +566,7 @@ test("adaptive A3 measures exact wire envelope including schema, Unicode, quotes
  const context={sourceId:"session-fixture",requestId:"request-fixture-0001",authorizedContext:{
    sourceId:"session-fixture",requestId:"request-fixture-0001",approvalDigest:"a".repeat(64),
    authorizedAt:"pre-egress",store:false,totalBytes:Buffer.byteLength(contextText),
-   selectionPolicy:"recent-user-v1",coverage:{availableTurns:1,clippedTurns:0,omittedTurns:0},
+   selectionPolicy:"recent-user-v2",contextLevel:"optimal",coverage:{availableTurns:1,clippedTurns:0,omittedTurns:0},
    turns:[{sourceTurnId:"prior-user",role:"user",content:contextText,untrustedSource:true,truncated:false}]
  }};
  for(const v2 of [false,true]){

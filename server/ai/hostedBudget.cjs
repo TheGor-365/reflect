@@ -10,6 +10,7 @@ const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.
 const { createHash } = require("node:crypto");
 const { PolicyError, LIMITS, planQuotaReservation, assertOrdinaryFootprint } = require("./policy.cjs");
 const { MAX_STRUCTURED_OUTPUT_TOKENS } = require("./xaiContract.cjs");
+const { MAX_ORDINARY_CONTEXT_BYTES } = require("./contextLevels.cjs");
 const { planMoneyReservation } = require("./xaiCost.cjs");
 
 const ROOT = "_reflectAiPrivate";
@@ -54,13 +55,14 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
         typeof message !== "string" ||
         Buffer.byteLength(message, "utf8") > MAX_MESSAGE_BYTES ||
         !Number.isSafeInteger(trustedContextBytes) ||
-        trustedContextBytes < 0 || trustedContextBytes > 1200) {
+        trustedContextBytes < 0 || trustedContextBytes > (assembledRequestFootprint===null?1200:MAX_ORDINARY_CONTEXT_BYTES)) {
       fail("invalid-argument");
     }
     // Ordinary capacity uses the assembled wire estimate, not message/history
     // bytes alone. Legacy admission retains its old contract.
     if(assembledRequestFootprint!==null&&(!structured||!trustedContextBytes))fail("invalid-argument");
     const footprint=assembledRequestFootprint===null?null:assertOrdinaryFootprint(assembledRequestFootprint);
+    if(footprint&&trustedContextBytes>footprint.serializedBytes)fail("invalid-argument");
     const keys = dayRefs(uid, nowMs);
     const req = ledger(uid, requestId);
     // Context bytes are SERVER-owned output of memory.authorize(), never
