@@ -11,19 +11,24 @@ import Sessions from './Sessions';
 const mocks = vi.hoisted(() => ({
   save: vi.fn(),
   clearFeedback: vi.fn(),
-  ai: vi.fn()
+  ai: vi.fn(), memory: vi.fn(), append:vi.fn(), create:vi.fn(), context:vi.fn(), enabled:false
 }));
 // This suite verifies local session persistence/reply behavior, not signed
 // Railway recovery. Transport authorization is exercised in dedicated tests.
 vi.mock('../../api/reflectRailwayService', () => ({
-  railwayAiRecoveryEnabled: false,
+  get railwayAiRecoveryEnabled() { return mocks.enabled; },
   readRailwayTurnStatus: vi.fn()
 }));
 vi.mock('../../firebase/config', () => ({ db: {}, appId: 'reflect-8fdc8' }));
 vi.mock('../../api/reflectAssistantService', () => ({
-  AI_SESSION_ENABLED: false,
+  get AI_SESSION_ENABLED() { return mocks.enabled; },
   getAnalysisFromAI: mocks.ai
 }));
+vi.mock('../../api/sessionMemoryReplyService',()=>({
+  get sessionMemoryReplyUiEnabled(){return mocks.enabled;},sendSessionMemoryReply:mocks.memory
+}));
+vi.mock('../../api/ownerContextLevel',()=>({readOwnerSessionContext:mocks.context,readOwnerContextLevel:async()=> (await mocks.context()).contextLevel,readOwnerInteractionMode:async()=> 'reflection'}));
+vi.mock('./sessionPersistence',()=>({appendDurableTurn:mocks.append,createDurableSession:mocks.create}));
 vi.mock('../../hooks/useEntrySave', () => ({
   useEntrySave: () => ({
     status: 'idle',
@@ -44,6 +49,11 @@ const defaults = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.save.mockResolvedValue(true);
+  mocks.enabled=false;
+  mocks.context.mockResolvedValue({contextLevel:'deep',sessionContextEnabled:true});
+  mocks.append.mockResolvedValue('session-test');
+  mocks.memory.mockResolvedValue({response:'Контекстный ответ',persistedByServer:true,historyUsed:true});
+  mocks.ai.mockResolvedValue({response:'Ответ без истории',persistedByServer:true});
 });
 
 test('new session renders full chat with bottom textarea and no fabricated assistant or context cards', () => {
@@ -264,3 +274,38 @@ test('C1 hypothesis review holds the owner fence and rejects stale completion af
   expect(drained).toBe(true);
   expect(document.querySelector('.reflect-hypothesis-saved-grade')).toBeNull();
 });
+
+for(const scenario of ['default','opt-out','preference-error']){
+ test('C1 ordinary composer '+scenario+' uses one exact route after durable append',async()=>{
+  mocks.enabled=true;
+  const policy={contextLevel:'deep',sessionContextEnabled:scenario!=='opt-out'};
+  mocks.context.mockResolvedValue(policy);
+  if(scenario==='preference-error') mocks.context.mockRejectedValue(Error('offline'));
+  const session={id:'session-test',title:'Тестовая беседа',chatHistory:[
+    {id:'user-prior-123456789',role:'user',content:'Старый вопрос'},
+    {id:'assistant-prior-123456789',role:'assistant',content:'Старый ответ'}]};
+  render(<Sessions {...defaults} sessions={[session]} currentSessionId={session.id}/>);
+  const field=screen.getByRole('textbox',{name:'Сообщение для сеанса'});
+  fireEvent.change(field,{target:{value:'Новые факты'}});
+  fireEvent.click(screen.getByRole('button',{name:'Отправить сообщение'}));
+  if(scenario==='preference-error'){
+   await waitFor(()=>expect(screen.getByText(/Не удалось подтвердить настройки контекста/)).toBeInTheDocument());
+   expect(field).toHaveValue('Новые факты');expect(mocks.append).not.toHaveBeenCalled();
+   expect(mocks.memory).not.toHaveBeenCalled();expect(mocks.ai).not.toHaveBeenCalled();return;
+  }
+  const contextual=scenario==='default';
+  const called=contextual?mocks.memory:mocks.ai;
+  await waitFor(()=>expect(called).toHaveBeenCalledOnce());
+  expect(mocks.append).toHaveBeenCalledOnce();
+  const turn=mocks.append.mock.calls[0][2];
+  expect(turn.content).toBe('Новые факты');
+  expect(turn.contextMode).toBe(contextual?'current-session':undefined);
+  expect(mocks.append.mock.invocationCallOrder[0]).toBeLessThan(called.mock.invocationCallOrder[0]);
+  if(contextual){
+    expect(mocks.ai).not.toHaveBeenCalled();
+    expect(mocks.memory.mock.calls[0][0]).toEqual({sessionId:session.id,requestId:turn.id.slice(5),message:turn.content,currentSessionContext:true,contextLevel:'deep'});
+  }else expect(mocks.memory).not.toHaveBeenCalled();
+  await waitFor(()=>expect(screen.getByText(contextual?'Контекстный ответ':'Ответ без истории')).toBeInTheDocument());
+  expect(mocks.append).toHaveBeenCalledOnce();
+ });
+}
