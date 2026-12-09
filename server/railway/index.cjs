@@ -692,15 +692,24 @@ function verifySyntheticAiLaunch(env=process.env,nodeVersion=process.version,now
        "FIREBASE_APPCHECK_DEBUG_TOKEN","FIREBASE_STORAGE_EMULATOR_HOST","REFLECT_R139_EMULATOR"])
       if(Object.hasOwn(env,name))throw Error("invalid");
     const s=JSON.parse(raw);
-    if(!s||Object.keys(s).sort().join(",")!=="bodySha256,expiresAtMs,manifestSha256,sourceHead,uid"||
-       s.sourceHead!==source||s.manifestSha256!==env.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256||
-       typeof s.uid!=="string"||!/^[A-Za-z0-9_-]{6,128}$/.test(s.uid)||
-       !Number.isSafeInteger(s.expiresAtMs)||s.expiresAtMs<=now||s.expiresAtMs-now>3600000||
-       !Array.isArray(s.bodySha256)||s.bodySha256.length<1||s.bodySha256.length>5||
-       s.bodySha256.some(h=>typeof h!=="string"||!/^[a-f0-9]{64}$/.test(h))||
-       new Set(s.bodySha256).size!==s.bodySha256.length)throw Error("invalid");
-    const approval=Object.freeze({source,scope:Object.freeze({uid:s.uid,expiresAtMs:s.expiresAtMs,
-      bodySha256:Object.freeze([...s.bodySha256])})});
+    if(!s||s.sourceHead!==source||
+       s.manifestSha256!==env.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256||
+       typeof s.uid!=="string"||!/^[A-Za-z0-9_-]{6,128}$/.test(s.uid))throw Error("invalid");
+    const keys=Object.keys(s).sort().join(",");
+    let scope;
+    // Explicit owner-authorized staging mode, never an expired-pilot fallback.
+    // Exact release and UID are mandatory; request guards remain independent.
+    if(keys==="manifestSha256,mode,sourceHead,uid"&&s.mode==="owner-on-demand-v1"){
+      scope=Object.freeze({uid:s.uid,mode:s.mode});
+    }else{
+      if(keys!=="bodySha256,expiresAtMs,manifestSha256,sourceHead,uid"||
+         !Number.isSafeInteger(s.expiresAtMs)||s.expiresAtMs<=now||s.expiresAtMs-now>3600000||
+         !Array.isArray(s.bodySha256)||s.bodySha256.length<1||s.bodySha256.length>5||
+         s.bodySha256.some(h=>typeof h!=="string"||!/^[a-f0-9]{64}$/.test(h))||
+         new Set(s.bodySha256).size!==s.bodySha256.length)throw Error("invalid");
+      scope=Object.freeze({uid:s.uid,expiresAtMs:s.expiresAtMs,bodySha256:Object.freeze([...s.bodySha256])});
+    }
+    const approval=Object.freeze({source,scope});
     syntheticLaunchApprovals.add(approval);
     return approval;
   }catch{throw Error("synthetic-ai-launch-refused");}
