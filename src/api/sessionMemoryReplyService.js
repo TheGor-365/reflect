@@ -33,7 +33,7 @@ const HASH = /^[a-f0-9]{64}$/;
 const SAFE_ERRORS = Object.freeze([
   'invalid-argument', 'invalid-session-history', 'unauthenticated',
   'reauthentication-required', 'permission-denied', 'not-found',
-  'already-exists', 'resource-exhausted', 'unavailable',
+  'already-exists', 'resource-exhausted', 'context-capacity-exceeded', 'unavailable',
   'xai-invalid-request', 'xai-unauthorized', 'xai-forbidden',
   'xai-endpoint-not-found', 'xai-upstream-timeout', 'xai-request-too-large',
   'xai-rate-limited', 'xai-upstream-error', 'xai-unavailable',

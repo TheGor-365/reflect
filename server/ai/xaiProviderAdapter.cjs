@@ -20,7 +20,7 @@
  * Hosted/Railway live handlers currently call invoke() with two arguments.
  */
 const { createHash } = require("node:crypto");
-const { PolicyError } = require("./policy.cjs");
+const { PolicyError, assertOrdinaryFootprint } = require("./policy.cjs");
 const { readProviderCharge } = require("./xaiCost.cjs");
 const { buildRequest, parseInteraction } = require("./interactionContract.cjs");
 const evidenceV2 = require("./interactionEvidenceV2.cjs");
@@ -242,11 +242,15 @@ function createXaiProviderAdapter({
     if (!evidenceV2Enabled && turnEvidence !== null) fail("unsafe-environment");
     // Preserve legacy wire bytes and check the bound ordinary admission snapshot
     // before secret resolution or external I/O.
-    const {checked,request,body,bodySha256}=prepareXaiRequest(
+    const {checked,request,body,bodySha256,footprint}=prepareXaiRequest(
       message,interactionConfig,consentedContext,evidenceV2Enabled);
     if(expectedBodySha256!==null&&
       (typeof expectedBodySha256!=="string"||expectedBodySha256!==bodySha256))
       fail("permission-denied");
+    // Recheck before credentials/transport; legacy request bytes unchanged.
+    if(consentedContext!==null&&(expectedBodySha256!==null||
+       consentedContext.authorizedContext?.selectionPolicy==="recent-user-v1"))
+      assertOrdinaryFootprint(footprint);
     requireSyntheticScope(ownerUid,body);
     const controller=new AbortController();
     const deadline=setTimeout(()=>controller.abort(),timeoutMs);

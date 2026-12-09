@@ -207,3 +207,13 @@ test('ordinary continuation sends one signed intent without grant, digest or cli
  expect(fetchMock).toHaveBeenCalledOnce();
  expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual(body);
 });
+
+test('ordinary capacity rejection is explicit, safe and never retried', async()=>{
+ const {sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+ const {grantId,approvedDigest,confirmed,...base}=input;
+ const fetchMock=vi.fn().mockResolvedValue({status:413,json:async()=>({error:'context-capacity-exceeded'})});
+ vi.stubGlobal('fetch',fetchMock);
+ await expect(sendSessionMemoryReply({...base,currentSessionContext:true,contextLevel:'optimal'}))
+  .rejects.toThrow('context-capacity-exceeded');
+ expect(fetchMock).toHaveBeenCalledTimes(1);
+});

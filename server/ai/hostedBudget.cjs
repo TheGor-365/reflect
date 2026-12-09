@@ -8,7 +8,7 @@ const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.
  * An in-flight/failed call keeps its full money/token reservation.
  */
 const { createHash } = require("node:crypto");
-const { PolicyError, LIMITS, planQuotaReservation } = require("./policy.cjs");
+const { PolicyError, LIMITS, planQuotaReservation, assertOrdinaryFootprint } = require("./policy.cjs");
 const { MAX_STRUCTURED_OUTPUT_TOKENS } = require("./xaiContract.cjs");
 const { planMoneyReservation } = require("./xaiCost.cjs");
 
@@ -57,23 +57,10 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
         trustedContextBytes < 0 || trustedContextBytes > 1200) {
       fail("invalid-argument");
     }
-    // Server-only ordinary request measurement. Existing provisional limits
-    // remain until shared adaptive capacity/accounting is ready.
-    let footprint=null;
-    if(assembledRequestFootprint!==null){
-      const f=assembledRequestFootprint;
-      if(!structured||!trustedContextBytes||!f||typeof f!=="object"||
-        Object.getPrototypeOf(f)!==Object.prototype||
-        Object.keys(f).sort().join(",")!=="estimatedInputTokens,estimatedTotalTokens,estimator,maxOutputTokens,serializedBytes"||
-        f.estimator!=="wire-utf8-div2-v1"||!int(f.serializedBytes)||f.serializedBytes<1||
-        f.estimatedInputTokens!==Math.ceil(f.serializedBytes/2)||
-        f.maxOutputTokens!==MAX_STRUCTURED_OUTPUT_TOKENS||!int(f.estimatedTotalTokens)||
-        f.estimatedTotalTokens!==f.estimatedInputTokens+f.maxOutputTokens)fail("invalid-argument");
-      // Allowlist numerical metadata only, never persist prompt, content or digest.
-      footprint=Object.freeze({estimator:f.estimator,serializedBytes:f.serializedBytes,
-        estimatedInputTokens:f.estimatedInputTokens,maxOutputTokens:f.maxOutputTokens,
-        estimatedTotalTokens:f.estimatedTotalTokens});
-    }
+    // Ordinary capacity uses the assembled wire estimate, not message/history
+    // bytes alone. Legacy admission retains its old contract.
+    if(assembledRequestFootprint!==null&&(!structured||!trustedContextBytes))fail("invalid-argument");
+    const footprint=assembledRequestFootprint===null?null:assertOrdinaryFootprint(assembledRequestFootprint);
     const keys = dayRefs(uid, nowMs);
     const req = ledger(uid, requestId);
     // Context bytes are SERVER-owned output of memory.authorize(), never
@@ -82,10 +69,10 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
     const estimatedRaw = Math.ceil(
       (Buffer.byteLength(message, "utf8") + trustedContextBytes) / 2
     ) + 100;
-    if (trustedContextBytes && estimatedRaw > LIMITS.maxInputTokens) {
+    if (!footprint && trustedContextBytes && estimatedRaw > LIMITS.maxInputTokens) {
       fail("resource-exhausted");
     }
-    const estimated = Math.min(LIMITS.maxInputTokens, estimatedRaw);
+    const estimated = footprint?footprint.estimatedInputTokens:Math.min(LIMITS.maxInputTokens, estimatedRaw);
     return db.runTransaction(async tx => {
       if(accountFence) await accountFence.requireActive(tx,uid);
       const [flagSnap, ledgerSnap, ownerSnap, globalSnap] = await Promise.all([
@@ -108,7 +95,8 @@ function createHostedBudget(db, projectId, {accountFenceEnabled=false}={}) {
       }, {
         nowMs, requestId, estimatedInputTokens: estimated,
         projectReservedTokens: globalTokens,
-        maxOutputTokens: structured ? MAX_STRUCTURED_OUTPUT_TOKENS : LIMITS.maxOutputTokens
+        maxOutputTokens: structured ? MAX_STRUCTURED_OUTPUT_TOKENS : LIMITS.maxOutputTokens,
+        ...(footprint?{assembledRequestFootprint:footprint}:{})
       });
       const spend = planMoneyReservation({
         nowMs, reserveTicks: LIMITS_TICKS.maxPerRequestTicks,

@@ -179,3 +179,32 @@ test("structured mode reserves more tokens atomically, without changing legacy c
   assert.equal(structured.projectReservedTokensAfter, 300 + 1024);
   assert.throws(() => reserve({ maxOutputTokens: 2048 }), reason("invalid-argument"));
 });
+
+test("adaptive A3 uses full wire estimate and keeps legacy quota boundary",()=>{
+  const {ordinaryCapacityPolicy,assertOrdinaryFootprint}=require("./policy.cjs");
+  const capacity=ordinaryCapacityPolicy();
+  assert.equal(capacity.maxEstimatedTotalTokens,LIMITS.maxUserTokensPerUtcDay);
+  assert.equal(ordinaryCapacityPolicy("12000").maxEstimatedTotalTokens,12000);
+  for(const invalid of ["","0","1024","1e4","18001","-1","garbage"])
+    assert.throws(()=>ordinaryCapacityPolicy(invalid),reason("unsafe-environment"));
+  const footprint={estimator:"wire-utf8-div2-v1",serializedBytes:14001,
+    estimatedInputTokens:7001,maxOutputTokens:1024,estimatedTotalTokens:8025};
+  assert.deepEqual(assertOrdinaryFootprint(footprint),footprint);
+  const planned=reserve({estimatedInputTokens:7001,maxOutputTokens:1024,
+    assembledRequestFootprint:footprint});
+  assert.equal(planned.reservationTokens,8025);
+  assert.equal(planned.projectReservedTokensAfter,8025);
+  assert.throws(()=>reserve({estimatedInputTokens:7001,maxOutputTokens:1024}),
+    reason("invalid-argument"));
+  assert.throws(()=>reserve({estimatedInputTokens:7000,maxOutputTokens:1024,
+    assembledRequestFootprint:footprint}),reason("invalid-argument"));
+  assert.throws(()=>reserve({estimatedInputTokens:7001,maxOutputTokens:1024,
+    assembledRequestFootprint:footprint},planned),reason("already-exists"));
+  const max=capacity.maxEstimatedTotalTokens-1024;
+  assert.doesNotThrow(()=>assertOrdinaryFootprint({...footprint,serializedBytes:2*max,
+    estimatedInputTokens:max,estimatedTotalTokens:max+1024}));
+  assert.throws(()=>assertOrdinaryFootprint({...footprint,serializedBytes:2*max+1,
+    estimatedInputTokens:max+1,estimatedTotalTokens:max+1025}),reason("context-capacity-exceeded"));
+  for(const bad of [{...footprint,body:"private"}, {...footprint,estimatedTotalTokens:1},
+    {...footprint,maxOutputTokens:512}])assert.throws(()=>assertOrdinaryFootprint(bad),reason("invalid-argument"));
+});

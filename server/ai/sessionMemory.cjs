@@ -16,7 +16,7 @@ const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.
  * own reviewed, default-OFF release gate.
  */
 const { createHash, timingSafeEqual } = require("node:crypto");
-const { PolicyError } = require("./policy.cjs");
+const { PolicyError, ordinaryCapacityPolicy } = require("./policy.cjs");
 const { PROJECT_ID, NAMESPACE, SCOPE } = require("../privacy/contextConsent.cjs");
 const { clipUtf8 } = require("../privacy/sessionContextPreview.cjs");
 const { contextWindow } = require("./contextLevels.cjs");
@@ -156,8 +156,8 @@ function ordinaryPreviousTurns(history, {requestId,message,contextLevel}) {
 function ordinaryDigestFor({uid,sourceId,requestId,message,contextLevel,selected}){
   const window=contextWindow(contextLevel);
   if(selected?.selectionPolicy!==ORDINARY_SELECTION_POLICY)fail("invalid-argument");
-  return createHash("sha256").update(JSON.stringify({v:4,
-    selectionPolicy:ORDINARY_SELECTION_POLICY,uid,sourceId,requestId,message,
+  return createHash("sha256").update(JSON.stringify({v:5,
+    selectionPolicy:ORDINARY_SELECTION_POLICY,capacity:ordinaryCapacityPolicy(),uid,sourceId,requestId,message,
     window,turnLimit:MAX_TURN_BYTES,coverage:selected.coverage,totalBytes:selected.totalBytes,
     turns:selected.turns.map(t=>[t.sourceTurnId,t.role,t.content,t.truncated])
   }),"utf8").digest("hex");

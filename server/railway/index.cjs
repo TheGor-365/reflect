@@ -20,7 +20,7 @@ const MAX_AUTH_HEADER = 8192;
 const ERROR_STATUS = Object.freeze({
   "invalid-argument": 400, "permission-denied": 403,
   "unauthenticated": 401, "already-exists": 409,
-  "resource-exhausted": 429, "unavailable": 503,
+  "resource-exhausted": 429, "context-capacity-exceeded": 413, "unavailable": 503,
   "reauthentication-required": 401, "auth-permission-missing": 503,
   "auth-verification-unavailable": 503,
   "attestation-unavailable": 503,

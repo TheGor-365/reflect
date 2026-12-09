@@ -337,6 +337,10 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       // and may be billed. Never silently resubmit the same message.
       if (!currentWriter()) return;
       const code = error?.message;
+      if (ordinaryContext && code === 'context-capacity-exceeded') {
+        setSendError('Контекст не помещается в лимит Reflect. Сообщение сохранено, запрос к Grok не отправлен. Проверьте статус ответа; глубину контекста можно уменьшить в настройках AI.');
+        return;
+      }
       if (ordinaryContext && code === 'permission-denied') {
         setSendError('Контекстный ответ не подтверждён. Сообщение сохранено. Проверьте статус ответа перед новой отправкой.');
         return;

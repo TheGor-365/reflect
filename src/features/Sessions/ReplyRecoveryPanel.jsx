@@ -38,6 +38,7 @@ const SAFE_ERROR_EXPLANATIONS = Object.freeze({
   'xai-transport-invalid': 'Ответ Grok не был корректным JSON-ответом API.',
   'unavailable': 'Сервис не смог подтвердить ответ. Уточнение причины недоступно.',
   'resource-exhausted': 'Сработал лимит на сервере Reflect.',
+  'context-capacity-exceeded': 'Полный запрос превышает лимит контекста Reflect. Провайдер не вызывался.',
   'permission-denied': 'Операция отклонена проверкой доступа.',
   'already-exists': 'Для этой реплики уже есть ответ либо попытка.'
 });

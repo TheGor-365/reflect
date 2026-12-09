@@ -21,7 +21,7 @@ const LEASE_MS = 120000; // > Railway request deadline + provider timeout
 const MAX_ATTEMPTS = 6;
 const SAFE_ERRORS = new Set([
   "invalid-argument", "permission-denied", "unauthenticated",
-  "already-exists", "resource-exhausted", "unavailable",
+  "already-exists", "resource-exhausted", "context-capacity-exceeded", "unavailable",
   "invalid-provider-response", "xai-invalid-request",
   "xai-unauthorized", "xai-forbidden", "xai-endpoint-not-found",
   "xai-rate-limited", "xai-upstream-timeout", "xai-upstream-error",

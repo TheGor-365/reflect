@@ -43,6 +43,34 @@ class PolicyError extends Error {
 }
 const fail = code => { throw new PolicyError(code); };
 
+// Reflect-owned estimate ceiling, NOT a tokenizer, model window or effective
+// key TPM. Default reuses the existing local owner/day token ceiling; operators
+// can narrow it without changing any client or provider setting. A4 revisits
+// aggregate accounting; invalid configuration fails closed.
+function ordinaryCapacityPolicy(configured=process.env.REFLECT_ORDINARY_MAX_ESTIMATED_TOTAL_TOKENS) {
+  const maxEstimatedTotalTokens=configured===undefined?LIMITS.maxUserTokensPerUtcDay:
+    (typeof configured==="string"&&/^[1-9][0-9]*$/.test(configured)?Number(configured):NaN);
+  if(!Number.isSafeInteger(maxEstimatedTotalTokens)||maxEstimatedTotalTokens<=1024||
+     maxEstimatedTotalTokens>LIMITS.maxUserTokensPerUtcDay)fail("unsafe-environment");
+  return Object.freeze({version:"ordinary-wire-capacity-v1",estimator:"wire-utf8-div2-v1",
+    maxEstimatedTotalTokens});
+}
+
+function assertOrdinaryFootprint(f) {
+  const capacity=ordinaryCapacityPolicy();
+  if(!plain(f)||Object.keys(f).sort().join(",")!==
+    "estimatedInputTokens,estimatedTotalTokens,estimator,maxOutputTokens,serializedBytes"||
+    f.estimator!==capacity.estimator||!Number.isSafeInteger(f.serializedBytes)||f.serializedBytes<1||
+    f.estimatedInputTokens!==Math.ceil(f.serializedBytes/2)||f.maxOutputTokens!==1024||
+    !Number.isSafeInteger(f.estimatedTotalTokens)||
+    f.estimatedTotalTokens!==f.estimatedInputTokens+f.maxOutputTokens)fail("invalid-argument");
+  if(f.estimatedTotalTokens>capacity.maxEstimatedTotalTokens)fail("context-capacity-exceeded");
+  // Copy only validated numerical metadata. Never persist the request body.
+  return Object.freeze({estimator:f.estimator,serializedBytes:f.serializedBytes,
+    estimatedInputTokens:f.estimatedInputTokens,maxOutputTokens:f.maxOutputTokens,
+    estimatedTotalTokens:f.estimatedTotalTokens});
+}
+
 function validateRequest(body, server) {
   if (!plain(server) || typeof server.uid !== "string" ||
       server.uid.length < 1 || server.uid.length > 128 ||
@@ -117,13 +145,15 @@ function safeState(input, nowMs) {
  */
 function planQuotaReservation(state, {
   nowMs, requestId, estimatedInputTokens, projectReservedTokens = 0,
-  maxOutputTokens = LIMITS.maxOutputTokens
+  maxOutputTokens = LIMITS.maxOutputTokens, assembledRequestFootprint = null
 }) {
   const prior = safeState(state, nowMs);
+  const ordinary=assembledRequestFootprint===null?null:assertOrdinaryFootprint(assembledRequestFootprint);
   if (typeof requestId !== "string" || !ID.test(requestId) ||
       !Number.isSafeInteger(estimatedInputTokens) ||
       estimatedInputTokens < 1 ||
-      estimatedInputTokens > LIMITS.maxInputTokens ||
+      (ordinary?(estimatedInputTokens!==ordinary.estimatedInputTokens||
+        maxOutputTokens!==ordinary.maxOutputTokens):estimatedInputTokens>LIMITS.maxInputTokens) ||
       !Number.isSafeInteger(projectReservedTokens) ||
       projectReservedTokens < 0 ||
       ![LIMITS.maxOutputTokens, 1024].includes(maxOutputTokens)) fail("invalid-argument");
@@ -149,5 +179,5 @@ function planQuotaReservation(state, {
 
 module.exports = {
   CONSENT_VERSION, LIMITS, PolicyError, validateRequest,
-  validateAssistantReply, planQuotaReservation
+  validateAssistantReply, planQuotaReservation, ordinaryCapacityPolicy, assertOrdinaryFootprint
 };

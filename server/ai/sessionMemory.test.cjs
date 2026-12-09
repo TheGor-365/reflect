@@ -331,3 +331,19 @@ test("C1 A2 ordinary UTF-8 remainder, chronological complete turns and empty his
   assert.equal(empty.totalBytes,0);
   assert.throws(()=>ordinaryPreviousTurns([current(),current()],input),{code:"permission-denied"});
 });
+
+test("adaptive A3 ordinary digest binds server capacity changes without changing legacy digest",()=>{
+ const key="REFLECT_ORDINARY_MAX_ESTIMATED_TOTAL_TOKENS",previous=process.env[key];
+ try{
+  const input={requestId:args.requestId,message:args.message,contextLevel:"optimal"};
+  const history=[userTurn("1","Срок 4 часа"),current()];
+  const selected=ordinaryPreviousTurns(history,input);
+  const binding={uid:principal.uid,sourceId:args.sourceId,...input};
+  process.env[key]="12000";
+  const first=ordinaryDigestFor({...binding,selected});
+  const legacy=digestFor({...binding,turns:selected.turns});
+  process.env[key]="11000";
+  assert.notEqual(ordinaryDigestFor({...binding,selected}),first);
+  assert.equal(digestFor({...binding,turns:selected.turns}),legacy);
+ }finally{if(previous===undefined)delete process.env[key];else process.env[key]=previous;}
+});

@@ -282,3 +282,16 @@ test('C1 consented turn settles after intent without history egress or regular f
   expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
   expect(mocks.history).not.toHaveBeenCalled();expect(mocks.regular).not.toHaveBeenCalled();
 });
+
+test('ordinary capacity refusal reports saved turn and no automatic fallback',async()=>{
+ mocks.history.mockRejectedValueOnce(new Error('context-capacity-exceeded'));
+ render(<Sessions {...base}/>);
+ fireEvent.change(screen.getByRole('textbox',{name:'Сообщение для сеанса'}),
+  {target:{value:'Проверка лимита контекста'}});
+ fireEvent.click(screen.getByRole('button',{name:'Отправить сообщение'}));
+ await waitFor(()=>expect(screen.getByRole('alert')).toHaveTextContent('Контекст не помещается в лимит Reflect'));
+ expect(screen.getByRole('alert')).toHaveTextContent('запрос к Grok не отправлен');
+ expect(mocks.append).toHaveBeenCalledTimes(1);
+ expect(mocks.history).toHaveBeenCalledTimes(1);
+ expect(mocks.regular).not.toHaveBeenCalled();
+});

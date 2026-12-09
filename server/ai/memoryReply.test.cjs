@@ -361,3 +361,25 @@ test("C1 ordinary continuation binds internal digest and rechecks before transpo
   assert.ok(h.events.includes("finish:failed"));
  }
 });
+
+test("adaptive A3 capacity refusal leaves committed ordinary turn, no reserve or provider transport",async()=>{
+ const key="REFLECT_ORDINARY_MAX_ESTIMATED_TOTAL_TOKENS",previous=process.env[key];
+ const {createXaiProviderAdapter}=require("./xaiProviderAdapter.cjs");
+ const {grantId,approvedDigest,externalHistoryApproved,...base}=data;
+ let calls=0,keys=0;
+ const adapter=createXaiProviderAdapter({readSecret:()=>{keys++;return "xai-"+"A".repeat(40);},
+  requireOwnerActive:async()=>true,transport:()=>{calls++;throw Error("must not send");}});
+ const h=harness({overrides:{allowCurrentSession:true,requireKnownSettlement:true,adapter,
+  requireOwnerActive:async()=>true,
+  admitted:async(_uid,work)=>work({markDispatched(){assert.fail("must not dispatch");},markCompleted(){assert.fail("must not complete");}}),
+  memory:{authorize:async()=>authorizeResult(),authorizeCommit:async()=>true,authorizeDelivery:async()=>true}
+ }});
+ try{
+  process.env[key]="1025";
+  await assert.rejects(h.handler({...req(),data:{...base,currentSessionContext:true,contextLevel:"deep"}}),
+   {code:"context-capacity-exceeded"});
+  assert.equal(calls,0);assert.equal(keys,0);
+  assert.deepEqual(h.events,["claim","settings","finishFailed:true"]);
+  assert.deepEqual(h.footprints,[]);
+ }finally{if(previous===undefined)delete process.env[key];else process.env[key]=previous;}
+});

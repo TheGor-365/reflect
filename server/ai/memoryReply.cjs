@@ -17,7 +17,7 @@
  *
  * Unknown provider outcomes are potentially billable and NEVER auto-retried.
  */
-const { PolicyError, validateRequest } = require("./policy.cjs");
+const { PolicyError, validateRequest, assertOrdinaryFootprint } = require("./policy.cjs");
 const { createHostedBudget, MAX_MESSAGE_BYTES } = require("./hostedBudget.cjs");
 const { createAiTurnRecovery } = require("./aiTurnRecovery.cjs");
 const { createSessionMemoryAdapter } = require("./sessionMemory.cjs");
@@ -160,6 +160,8 @@ function createMemoryReplyExecutor({
         prepared=prepareXaiRequest(input.message,settings,{
           sourceId:envelope.sessionId,requestId:input.requestId,authorizedContext:checked
         },evidenceV2Enabled);
+        // Reject an oversized complete envelope before reserve/providerStarted.
+        assertOrdinaryFootprint(prepared.footprint);
       }
       await budget.reserve({
         uid, requestId: input.requestId, message: input.message,
