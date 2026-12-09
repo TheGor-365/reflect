@@ -300,6 +300,8 @@ test("protected local exact-scope rejection is not a potentially billed provider
 });
 test("owner on-demand hosted scope accepts distinct consented messages without a pilot digest; retains guards",async t=>{
  const {opts,uid,records}=fixture();
+ let now=Date.now();
+ t.mock.method(Date,"now",()=>now);
  const {verifySyntheticAiLaunch,createSyntheticAiHostedListener}=require("./index.cjs");
  const {createAccountRuntimeHostedCandidate}=require("./accountRuntimeCandidate.cjs");
  const {CONSENT_VERSION}=require("../ai/policy.cjs");
@@ -376,6 +378,10 @@ test("owner on-demand hosted scope accepts distinct consented messages without a
  assert.equal((await post("/v1/ai/session-memory-reply",ordinary)).status,403);
  assert.equal(calls,2);
  records.set(prefs,{schemaVersion:1,contextLevel:"optimal",sessionContextEnabled:true});
+ // Keep the real two-per-minute quota: third request is refused until the window moves.
+ assert.equal((await post("/v1/ai/session-memory-reply",ordinary)).status,429);
+ assert.equal(calls,2);
+ now+=61_000;
  const continued=await post("/v1/ai/session-memory-reply",ordinary);
  assert.equal(continued.status,200,JSON.stringify(continued.body));
  assert.equal(continued.body.historyUsed,true);assert.equal(continued.body.excerptCount,2);
