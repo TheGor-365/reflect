@@ -159,12 +159,13 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
     // Legacy preference documents have no explicit opt-out field. This
     // does not authorize egress by itself: the exact committed user turn
     // must also carry the new ordinary-send scope.
-    const level=raw?.contextLevel??"optimal";
+    const level=raw?.contextLevel===undefined?"optimal":raw.contextLevel;
     contextWindow(level);
     if(args.contextLevel!==level)fail("permission-denied");
   }
   function requireCurrentTurn(session,history,args) {
-    if(session.archivedAt!=null||session.sessionContextEnabled===false||
+    if(session.archivedAt!=null||
+       (session.sessionContextEnabled!==undefined&&session.sessionContextEnabled!==true)||
        history.at(-1)?.contextMode!=="current-session")fail("permission-denied");
   }
   async function loadCurrentSession(args) {
