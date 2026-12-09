@@ -192,3 +192,18 @@ test('C1 history closure after dispatch remains ambiguous and never replays',asy
   }})).rejects.toThrow('history-result-unknown');
   expect(fetchMock).toHaveBeenCalledOnce();
 });
+
+test('ordinary continuation sends one signed intent without grant, digest or client transcript',async()=>{
+ const {buildSessionMemoryReplyPayload,sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+ const {grantId,approvedDigest,confirmed,...base}=input;
+ const ordinary={...base,currentSessionContext:true,contextLevel:'deep'};
+ const body=buildSessionMemoryReplyPayload(ordinary);
+ expect(Object.keys(body).sort()).toEqual(['consent','contextLevel','currentSessionContext','message','requestId','sessionId','sourceTurnId']);
+ for(const patch of [{grantId},{approvedDigest},{confirmed},{contextLevel:'all-history'}])
+   expect(()=>buildSessionMemoryReplyPayload({...ordinary,...patch})).toThrow();
+ const fetchMock=vi.fn().mockResolvedValue({status:200,json:async()=>({text:'Ответ',model:'grok-4.3',persistedByServer:true,sourceTurnId:'user-'+base.requestId,historyUsed:true,excerptCount:2})});
+ vi.stubGlobal('fetch',fetchMock);
+ expect((await sendSessionMemoryReply(ordinary)).historyUsed).toBe(true);
+ expect(fetchMock).toHaveBeenCalledOnce();
+ expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual(body);
+});
