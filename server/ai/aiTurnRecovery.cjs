@@ -123,7 +123,9 @@ function publicState(receipt, hasReply, nowMs, retrySafe=false) {
   const status = expired ? "outcome_unknown" : receipt.status;
   const possible = Boolean(receipt.billedPossible) ||
     ["provider_pending","outcome_unknown","failed_after_provider","persisted_reply"].includes(status);
-  const canRetry = !hasReply && retrySafe===true &&
+  // Explicit history approval has no supported retry route yet. A known
+  // financial outcome alone cannot authorize reusing an old consent grant.
+  const canRetry = !hasReply && retrySafe===true && receipt.contextMode!=="consented-session" &&
     ["failed_before_provider","failed_after_provider"].includes(status) &&
     Number.isInteger(receipt.attemptsCount) &&
     receipt.attemptsCount < MAX_ATTEMPTS;
@@ -268,7 +270,8 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       // one-message route. Old unmarked turns remain compatible.
       const contextMode=source?.contextMode;
       const routeMode=expectedContextMode??contextMode??"single-message";
-      if(!CONTEXT_MODES.includes(routeMode)||data.archivedAt!=null)fail("permission-denied");
+      if(!CONTEXT_MODES.includes(routeMode)||data.archivedAt!=null||
+         (!first&&routeMode==="consented-session"))fail("permission-denied");
       if(expectedContextMode!==undefined&&(
          (expectedContextMode==="current-session"&&contextMode!=="current-session")||
          (expectedContextMode==="single-message"&&contextMode!==undefined)||

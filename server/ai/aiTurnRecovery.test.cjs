@@ -657,6 +657,9 @@ test("A5 original context route is bound even on unmarked legacy explicit source
  const a=await store.claim({...params(),expectedContextMode:"consented-session"});
  await store.finishFailed(a,{beforeProvider:true});
  assert.equal(db.docs.get(receiptPath(UID)).contextMode,"consented-session");
+ const status=await store.status(statusInput);
+ assert.equal(status.settlement,"not-dispatched");assert.equal(status.canRetry,false);
+ await forbid(()=>store.claim({...params(ID2,true),expectedContextMode:"consented-session"}),"permission-denied");
  await forbid(()=>store.claim({...params(ID2,true),expectedContextMode:"single-message"}),"permission-denied");
  assert.equal(db.docs.get(receiptPath(UID)).requestId,ID1);
 });

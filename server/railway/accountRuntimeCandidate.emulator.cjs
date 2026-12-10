@@ -423,3 +423,121 @@ test("C1 S3 protected dispatcher persists replies and approved context; revoke d
   finally{await db.terminate();await deleteApp(actual);}
  }
 });
+
+ 
+// A5.6 exercises the ordinary owner-mode handler with actual Admin SDK
+// transactions, including the real exclusive admission ticket. This is NOT
+// hosted-launch authorization, a real xAI call, or a replacement for live QA.
+test("C1 A5.6 ordinary retry SDK settlement, free status and same-source persistence",{timeout:60000},async()=>{
+ const {createMemoryReplyHandler,APP_ID}=require("../ai/memoryReply.cjs");
+ const {createAiTurnRecovery}=require("../ai/aiTurnRecovery.cjs");
+ const {requestLedgerPath}=require("../ai/hostedBudget.cjs");
+ const {CONSENT_VERSION:MESSAGE_CONSENT}=require("../ai/policy.cjs");
+ const {ROOT:ADMISSION_ROOT}=require("../privacy/providerAdmission.cjs");
+ if(process.env.REFLECT_XAI_KEY!==undefined||process.env.REFLECT_SYNTHETIC_AI_XAI_KEY!==undefined)
+  throw Error("unsafe provider fixture environment");
+ const actual=initializeApp({projectId:"demo-reflect-r139"},"ordinary-recovery-"+randomUUID());
+ const db=getFirestore(actual),projectId="reflect-ai-staging";
+ const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),
+  runTransaction:(...args)=>db.runTransaction(...args)};
+ const root="_reflectAiPrivate/reflect-8fdc8/";
+ const flag=db.doc(root+"runtimeFlags/ai");
+ const refs=[];
+ let seeded=false;
+ try{
+  assert.equal((await flag.get()).exists,false);
+  for(const [i,mode] of ["no-dispatch","settled","unknown"].entries()){
+   const uid="fixture-"+randomUUID(),sessionId="ordinary-recovery",ids=[randomUUID(),randomUUID(),randomUUID()];
+   const sourceTurnId="user-"+ids[0],now=Date.parse("2026-11-12T12:00:00Z")+i*86400000,clock=()=>now;
+   const day=new Date(now).toISOString().slice(0,10);
+   const hash=s=>createHash("sha256").update(s).digest("hex");
+   const base="artifacts/reflect-8fdc8/users/"+uid;
+   const session=db.doc(base+"/sessions/"+sessionId),prefs=db.doc(base+"/aiSettings/preferences");
+   const receipt=db.doc(root+"attemptOwners/"+uid+"/sessions/"+sessionId+"/turns/"+sourceTurnId);
+   const admission=db.doc(ADMISSION_ROOT+"/"+uid);
+   const owner=db.doc(root+"ownerDays/"+hash("owner\0"+uid+"\0"+day)),global=db.doc(root+"globalDays/"+day);
+   const ledgers=ids.map(id=>db.doc(requestLedgerPath(uid,id)));
+   refs.push(session,prefs,receipt,admission,owner,global,...ledgers);
+   assert.equal((await global.get()).exists,false);
+   const question="Мне предложили работу в небольшой команде с большей зарплатой, но без чётких задач. На нынешней работе спокойно, зато почти не расту. Не могу решить, что важнее";
+   const history=[{id:"user-prior",role:"user",content:"Старый факт"},{id:"assistant-prior",role:"assistant",content:"Старый ответ"},
+    {id:sourceTurnId,role:"user",content:question,contextMode:"current-session"}];
+   const settings={schemaVersion:1,contextLevel:"deep",sessionContextEnabled:true,askClarifyingQuestions:true};
+   const batch=db.batch();
+   batch.set(flag,{enabled:true});batch.set(session,{ownerUid:uid,chatHistory:history});batch.set(prefs,settings);
+   await batch.commit();seeded=true;
+   let phase=0,calls=0;
+   const interaction={version:"reflect.interaction.v1",answer:"Важно сравнить ваши критерии, не торопясь с решением.",
+    intent:"decide",stage:"clarify",clarifyingQuestion:"Какой уровень неопределённости допустим?",insights:[],
+    recommendationCandidates:[],goalCandidates:[],sourceRefs:["current-message"],unknowns:["Обязанности на новой должности"],safetyFlags:[]};
+   const execute=createMemoryReplyHandler({db:facade,projectId,appId:APP_ID,clock,accountFenceEnabled:true,
+    requireKnownSettlement:true,allowCurrentSession:true,consentStore:{check:async()=>false},
+    readSecret:()=>mode==="no-dispatch"&&phase===0?"invalid":"xai-"+"A".repeat(40),
+    transport:async(url,request)=>{
+     calls++;assert.equal(url,"https://api.x.ai/v1/responses");
+     const body=JSON.parse(request.body);
+     assert.equal(body.store,false);assert.equal(body.input.at(-1).content,question);
+     assert(!request.body.includes(sourceTurnId));assert(!request.body.includes(ids[1]));
+     const quoted=JSON.parse(body.input[1].content);
+     assert.deepEqual(quoted.excerpts.map(x=>x.quote),["Старый факт","Старый ответ"]);
+     if(phase===0&&mode==="unknown")throw Error("synthetic lost transport");
+     return new Response(JSON.stringify({model:"grok-4.3",status:"completed",output:phase===0?[]:[
+      {type:"message",role:"assistant",content:[{type:"output_text",text:JSON.stringify(interaction)}]}],
+      usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:195000}}),
+      {status:200,headers:{"content-type":"application/json"}});
+    }});
+   const recovery=createAiTurnRecovery({db:facade,projectId,clock,accountFenceEnabled:true});
+   const statusInput={uid,sessionId,sourceTurnId};
+   const request=(index,retry=false,patch={})=>({auth:{uid},app:{appId:APP_ID,alreadyConsumed:false},data:{
+    requestId:ids[index],sourceTurnId,sessionId,message:question,consent:{granted:true,scope:"one-message",version:MESSAGE_CONSENT},
+    currentSessionContext:true,contextLevel:"deep",...(retry?{retryConfirmed:true}:{}),...patch}});
+   await assert.rejects(execute(request(0)),{code:mode==="settled"?"invalid-provider-response":"unavailable"});
+   const first=(await ledgers[0].get()).data(),hold=(await admission.get()).data().active;
+   assert.equal(first.settlementState,mode==="no-dispatch"?"not-dispatched":mode==="settled"?"actual-settled":"unknown-hold");
+   assert.equal(hold.length,mode==="unknown"?1:0);
+   // Free status must remain usable even while the private AI flag is OFF.
+   await flag.set({enabled:false});
+   const status=await recovery.status(statusInput);
+   assert.equal(status.settlement,mode==="no-dispatch"?"not-dispatched":mode==="settled"?"settled":"unknown");
+   assert.equal(status.canRetry,mode!=="unknown");assert.equal((await session.get()).data().chatHistory.length,3);
+   await flag.set({enabled:true});
+   phase=1;
+   if(mode==="unknown"){
+    await assert.rejects(execute(request(1,true)),{code:"unavailable"});
+    assert.equal(calls,1);assert.equal((await ledgers[1].get()).exists,false);
+    assert.deepEqual((await admission.get()).data().active,hold);
+    continue;
+   }
+   // Policy denial occurs before a new claim or provider call.
+   await prefs.set({...settings,sessionContextEnabled:false});
+   await assert.rejects(execute(request(1,true)),{code:"permission-denied"});
+   await prefs.set({...settings,contextLevel:"optimal"});
+   await assert.rejects(execute(request(1,true)),{code:"permission-denied"});
+   assert.equal((await ledgers[1].get()).exists,false);
+   assert.equal((await receipt.get()).data().requestId,ids[0]);
+   await prefs.set(settings);
+   const result=await execute(request(1,true));
+   assert.equal(result.sourceTurnId,sourceTurnId);assert.equal(result.requestId,ids[1]);
+   assert.deepEqual(result.contextCoverage,{availableTurns:2,omittedTurns:0,clippedTurns:0});
+   const saved=(await session.get()).data().chatHistory;
+   assert.deepEqual(saved.slice(0,3),history);
+   assert.equal(saved.length,4);assert.equal(saved.at(-1).id,"assistant-"+ids[1]);assert.equal(saved.at(-1).sourceTurnId,sourceTurnId);
+   assert.deepEqual(saved.at(-1).contextCoverage,result.contextCoverage);
+   assert.equal((await recovery.status(statusInput)).status,"persisted_reply");
+   assert.equal((await recovery.status(statusInput)).canRetry,false);
+   await assert.rejects(execute(request(2,true)),{code:"permission-denied"});
+   assert.equal((await ledgers[2].get()).exists,false);
+   const cost=mode==="no-dispatch"?195000:390000,tokens=mode==="no-dispatch"?148:296;
+   for(const ref of [owner,global]){
+    const counters=(await ref.get()).data();assert.equal(counters.moneyTicks,cost);assert.equal(counters.reservedTokens,tokens);
+   }
+   assert.equal((await owner.get()).data().count,2);
+   assert.deepEqual((await admission.get()).data().active,[]);
+   assert.equal(calls,mode==="no-dispatch"?1:2);
+  }
+  console.log("C1_A5_6_ORDINARY_RETRY_SDK_PASS");
+ }finally{
+  try{if(seeded){const batch=db.batch();for(const ref of new Map([...refs,flag].map(r=>[r.path,r])).values())batch.delete(ref);await batch.commit();}}
+  finally{await db.terminate();await deleteApp(actual);}
+ }
+});
