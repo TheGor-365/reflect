@@ -636,7 +636,10 @@ function verifySyntheticAiOwnerArtifact(env=process.env,nodeVersion=process.vers
     return verifyOwnerArtifact(env,nodeVersion,true);
   } catch { throw Error("synthetic-ai-artifact-refused"); }
 }
-function verifyOwnerArtifact(env,nodeVersion,syntheticAI) {
+// Exact artifact checks remain the default for release verification, the
+// provider-free profile and temporary pilot scopes. Only the explicitly
+// authorized persistent staging owner policy uses the historical anchor.
+function verifyOwnerArtifact(env,nodeVersion,syntheticAI,persistentOwner=false) {
     assertPrototypeEnvironment(env);
     if ((!syntheticAI&&Object.hasOwn(env,SYNTHETIC_AI_KEY)) || env.REFLECT_XAI_KEY !== undefined ||
         env.REFLECT_AI_APPROVED_PROJECT !== STAGE_PROJECT ||
@@ -645,8 +648,11 @@ function verifyOwnerArtifact(env,nodeVersion,syntheticAI) {
         nodeVersion !== "v22.23.5") throw Error("invalid");
     const source=env.RAILWAY_GIT_COMMIT_SHA;
     const prefix=syntheticAI?"REFLECT_SYNTHETIC_AI_RELEASE_":"REFLECT_PROTOTYPE_RELEASE_";
+    const anchor=env[prefix+"APPROVED_SHA"];
     if (!/^[a-f0-9]{40}$/.test(source||"") ||
-        env[prefix+"APPROVED_SHA"] !== source) throw Error("invalid");
+        !/^[a-f0-9]{40}$/.test(anchor||"") ||
+        (persistentOwner&&!syntheticAI) ||
+        (!persistentOwner&&anchor!==source)) throw Error("invalid");
     const raw=env[prefix+"MANIFEST"];
     const hash=data=>require("node:crypto").createHash("sha256").update(data).digest("hex");
     if(typeof raw!=="string"||raw.length>16384||
@@ -656,7 +662,7 @@ function verifyOwnerArtifact(env,nodeVersion,syntheticAI) {
     const profile=syntheticAI?SYNTHETIC_AI_PROFILE:PROTOTYPE_RUNTIME_PROFILE;
     const flags=syntheticAI?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS;
     if(manifest.profile!==profile||manifest.deployable!==false||
-       manifest.sourceHead!==source||manifest.publicConfigKind!=="owner-public-config"||
+       manifest.sourceHead!==anchor||manifest.publicConfigKind!=="owner-public-config"||
        manifest.toolchain?.node!==nodeVersion||manifest.toolchain?.npm!=="10.9.9"||
        !/^[a-f0-9]{64}$/.test(manifest.publicConfigSha256||"")||
        !/^[a-f0-9]{64}$/.test(manifest.distSha256||"")||
@@ -670,7 +676,12 @@ function verifyOwnerArtifact(env,nodeVersion,syntheticAI) {
       railwayCandidateSha256:"server/railway/accountRuntimeCandidate.cjs",
       lockSha256:"package-lock.json",serverPackageSha256:"server/package.json",
       serverLockSha256:"server/package-lock.json"})){
-      if(manifest[field]!==hash(read(file)))throw Error("invalid");
+      // The persistent grant binds the original deployment manifest, not
+      // future code/lock bytes. CI qualifies each new commit independently.
+      // Retain the exact Rules and Hosting isolation configuration boundary.
+      if(typeof manifest[field]!=="string"||!/^[a-f0-9]{64}$/.test(manifest[field]))throw Error("invalid");
+      const isolationField=["rulesSha256","rulesConfigSha256","hostingConfigSha256"].includes(field);
+      if((!persistentOwner||isolationField)&&manifest[field]!==hash(read(file)))throw Error("invalid");
     }
     checkPrototypeRulesConfig(JSON.parse(read("firebase.prototype-rules.json")));
     if(!manifest.flags||Object.keys(manifest.flags).length!==Object.keys(flags).length||
@@ -682,7 +693,6 @@ function verifyOwnerArtifact(env,nodeVersion,syntheticAI) {
 // evidence and scoped operator release approval are required before staging.
 function verifySyntheticAiLaunch(env=process.env,nodeVersion=process.version,now=Date.now()){
   try{
-    const source=verifySyntheticAiOwnerArtifact(env,nodeVersion);
     const raw=env.REFLECT_SYNTHETIC_AI_LAUNCH_SCOPE;
     const hash=data=>require("node:crypto").createHash("sha256").update(data).digest("hex");
     if(typeof raw!=="string"||raw.length>4096||
@@ -693,14 +703,17 @@ function verifySyntheticAiLaunch(env=process.env,nodeVersion=process.version,now
        "FIREBASE_APPCHECK_DEBUG_TOKEN","FIREBASE_STORAGE_EMULATOR_HOST","REFLECT_R139_EMULATOR"])
       if(Object.hasOwn(env,name))throw Error("invalid");
     const s=JSON.parse(raw);
-    if(!s||s.sourceHead!==source||
+    if(!s||s.sourceHead!==env.REFLECT_SYNTHETIC_AI_RELEASE_APPROVED_SHA||
        s.manifestSha256!==env.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256||
        typeof s.uid!=="string"||!/^[A-Za-z0-9_-]{6,128}$/.test(s.uid))throw Error("invalid");
     const keys=Object.keys(s).sort().join(",");
     let scope;
-    // Explicit owner-authorized staging mode, never an expired-pilot fallback.
-    // Exact release and UID are mandatory; request guards remain independent.
-    if(keys==="manifestSha256,mode,sourceHead,uid"&&s.mode==="owner-on-demand-v1"){
+    // The existing, hash-verified owner-on-demand grant is durable across
+    // ordinary staging code releases. Its historical anchor stays intact.
+    // This is not a fallback from a failed or expired temporary approval.
+    const persistent=keys==="manifestSha256,mode,sourceHead,uid"&&s.mode==="owner-on-demand-v1";
+    const source=verifyOwnerArtifact(env,nodeVersion,true,persistent);
+    if(persistent){
       scope=Object.freeze({uid:s.uid,mode:s.mode});
     }else{
       if(keys!=="bodySha256,expiresAtMs,manifestSha256,sourceHead,uid"||

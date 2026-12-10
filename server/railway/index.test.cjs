@@ -918,6 +918,40 @@ test("synthetic AI owner artifact identity binds distinct profile, exact source 
   {...launch(persistent),FIREBASE_APPCHECK_DEBUG_TOKEN:""},
   {...launch(persistent),REFLECT_XAI_KEY:""}])
   assert.throws(()=>verifySyntheticAiLaunch(bad,"v22.23.5",now),/synthetic-ai-launch-refused/);
+ // Staging owner grant stays identical across ordinary code releases.
+ const unchanged=launch(persistent);
+ const nextSource="e".repeat(40);
+ const nextEnv={...unchanged,RAILWAY_GIT_COMMIT_SHA:nextSource};
+ const next=verifySyntheticAiLaunch(nextEnv,"v22.23.5",now+86400000);
+ assert.equal(next.source,nextSource);
+ assert.deepEqual(next.scope,verifiedPersistent.scope);
+ assert.equal(isSyntheticAiLaunchApproval(next),true);
+ assert.throws(()=>verifySyntheticAiOwnerArtifact(nextEnv,"v22.23.5"),/synthetic-ai-artifact-refused/);
+ assert.throws(()=>verifySyntheticAiLaunch({...approved,RAILWAY_GIT_COMMIT_SHA:nextSource},"v22.23.5",now),/synthetic-ai-launch-refused/);
+ // Simulate the recorded historical code/lock bytes of an earlier release.
+ const historical=bind({...manifest,railwayEntrySha256:"1".repeat(64),railwayCandidateSha256:"2".repeat(64),
+  lockSha256:"3".repeat(64),serverPackageSha256:"4".repeat(64),serverLockSha256:"5".repeat(64)});
+ const anchor=(m)=>{const raw=JSON.stringify({...persistent,manifestSha256:m.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256});
+  return {...m,RAILWAY_GIT_COMMIT_SHA:nextSource,REFLECT_SYNTHETIC_AI_XAI_KEY:"fixture-never-used",
+   REFLECT_SYNTHETIC_AI_LAUNCH_SCOPE:raw,REFLECT_SYNTHETIC_AI_APPROVED_SCOPE_SHA256:hash(raw)};};
+ assert.equal(verifySyntheticAiLaunch(anchor(historical),"v22.23.5",now).source,nextSource);
+ for(const field of ["rulesSha256","rulesConfigSha256","hostingConfigSha256"]){
+  assert.throws(()=>verifySyntheticAiLaunch(anchor(bind({...manifest,[field]:"0".repeat(64)})),"v22.23.5",now),/synthetic-ai-launch-refused/);
+ }
+ for(const bad of [{...nextEnv,REFLECT_AI_APPROVED_PROJECT:"production"},
+  {...nextEnv,REFLECT_AI_ALLOWED_ORIGIN:"https://example.com"},
+  {...nextEnv,REFLECT_AI_APP_CHECK_APP_ID:"wrong"},
+  {...nextEnv,REFLECT_XAI_OUTBOUND_ENABLED:"yes"},
+  {...nextEnv,RAILWAY_GIT_COMMIT_SHA:""},
+  {...nextEnv,REFLECT_SYNTHETIC_AI_RELEASE_APPROVED_SHA:nextSource},
+  {...nextEnv,REFLECT_SYNTHETIC_AI_XAI_KEY:undefined,REFLECT_XAI_KEY:""},
+  anchor(bind({...manifest,publicConfigKind:"synthetic-ci"})),
+  anchor(bind({...manifest,railwayEntrySha256:"not-a-hash"})),
+  anchor(bind({...manifest,flags:{...SYNTHETIC_AI_FLAGS,VITE_ENABLE_REFLECT_AI_RECOVERY:"false"}}))]){
+  assert.throws(()=>verifySyntheticAiLaunch(bad,"v22.23.5",now),/synthetic-ai-launch-refused/);
+ }
+ assert.throws(()=>verifySyntheticAiLaunch(nextEnv,"v25.2.1",now),/synthetic-ai-launch-refused/);
+ console.log("C1_STAGING_PERSISTENT_OWNER_RELEASE_PASS");
  console.log("C1_S3_OWNER_ON_DEMAND_LAUNCH_SCOPE_PASS");
  console.log("C1_S3_SYNTHETIC_AI_LAUNCH_SCOPE_PASS");
 });
