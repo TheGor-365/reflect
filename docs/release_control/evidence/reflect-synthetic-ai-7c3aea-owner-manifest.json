@@ -1,0 +1,36 @@
+{
+  "profile": "synthetic-ai-qa-v1",
+  "deployable": false,
+  "sourceHead": "7c3aea15365f341802a6d0b74cc68c5c471dc77f",
+  "publicConfigKind": "owner-public-config",
+  "publicConfigSha256": "6ace185f5296e653aa1f9c05f8807047ecfbd07db2c0953e433b52e22843a646",
+  "rulesPath": "tests/staging/firestore.prototype-isolation.candidate.rules",
+  "rulesSha256": "324d5f790e8fa0aa69fda039b89b6031ceef299c6747d1f8d513c71d6b60d038",
+  "rulesConfigPath": "firebase.prototype-rules.json",
+  "rulesConfigSha256": "8731582880cd5481a8854ee1e54bacf6cc7a8273080df570facbc55b46d76167",
+  "hostingConfigSha256": "8efd377d0b59682f751e30a0c1f929af2a2f2250e42a461f5f9fc7af206be295",
+  "railwayEntrySha256": "29bf071d0c772d1a6b283167f7428dd9339dacb7801be59e7cf1f4b736b23e70",
+  "railwayCandidateSha256": "54693cdb86e4ca87a5aed714cc73d537bd47e6d26e471569586056a564e29766",
+  "lockSha256": "8f2582030ab7509d3225d3e83985a64886a7c92b4acd3418584f3239c739d7e5",
+  "serverPackageSha256": "f0423438f46daa54f53108abc059f6e294734d64daa540f02ffc331c8ec6b62e",
+  "serverLockSha256": "e327f203620b7a8af06c1896c9818fbd11067c2c1e59b84e5008d08f6e41bf92",
+  "toolchain": {
+    "node": "v22.23.5",
+    "npm": "10.9.9"
+  },
+  "flags": {
+    "VITE_ENABLE_REFLECT_RAILWAY_AI": "true",
+    "VITE_ENABLE_REFLECT_RAILWAY_PRECHECK": "false",
+    "VITE_ENABLE_REFLECT_CLOUD_AI": "false",
+    "VITE_ENABLE_REFLECT_CONTEXT_CONSENT": "true",
+    "VITE_ENABLE_REFLECT_CONTEXT_PREVIEW": "false",
+    "VITE_ENABLE_REFLECT_PREVIEW_GATE5_QA": "false",
+    "VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW": "true",
+    "VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY": "true",
+    "VITE_ENABLE_REFLECT_AI_RECOVERY": "true",
+    "VITE_ENABLE_REFLECT_SESSION_DELETION": "true",
+    "VITE_REFLECT_PROTOTYPE_PRIMARY_COPY": "true"
+  },
+  "distFiles": 5,
+  "distSha256": "e74e09826700a9275ee0c665a428921dc59a7b91116d660e32c5b5db8a113013"
+}
