@@ -6340,17 +6340,14 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
   padding: 5px; min-width: 26px; min-height: 26px;
 }
 
-/* Recommendations: one visible source-session container, not a global status feed.
- * Static grouping; existing disclosure/decision motion and owner admission remain shared. */
+/* Recommendations: reuse Diary's actual rail, heading marker, event markers
+ * and responsive offsets; the source-session section is not a surface/card.
+ * Static grouping; existing disclosure/decision motion remains shared. */
 .reflect-app .reflect-inbox-session {
   display: grid;
   min-width: 0;
   gap: 16px;
-  padding: clamp(12px, 2vw, 24px);
-  margin-block: 8px 12px;
-  border-radius: 20px;
-  background: color-mix(in srgb, var(--reflect-card) 48%, transparent);
-  border: 1px solid var(--reflect-hairline);
+  margin-block: 8px 24px;
 }
 .reflect-app .reflect-inbox-session-header {
   display: flex;
@@ -6358,8 +6355,8 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
-  padding-block-end: 14px;
-  border-block-end: 1px solid var(--reflect-hairline);
+  position: relative;
+  padding-block-end: 4px;
 }
 .reflect-app .reflect-inbox-session-identity { flex: 1 1 260px; min-width: 0; display: grid; gap: 8px; }
 .reflect-app .reflect-inbox-session-label {
@@ -6380,12 +6377,12 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
   font-size: 1.05rem; font-weight: 720; letter-spacing: -.015em;
   margin: 0; overflow-wrap: anywhere;
 }
-.reflect-app .reflect-inbox-session .reflect-inbox-list { gap: 8px; }
+.reflect-app .reflect-inbox-session .reflect-inbox-list { gap: 14px; }
 .reflect-app .reflect-inbox-session .reflect-inbox-card { padding: clamp(12px, 2vw, 19px); }
 .reflect-app .reflect-inbox-session .reflect-inbox-footer { justify-content: flex-end; }
 .reflect-app .reflect-inbox-session-header > .reflect-inbox-source { min-height: 44px; max-width: 100%; }
 @media (max-width: 640px) {
-  .reflect-app .reflect-inbox-session { gap: 12px; padding: 12px; }
+  .reflect-app .reflect-inbox-session { gap: 12px; }
   .reflect-app .reflect-inbox-session-identity { flex-basis: 100%; }
   .reflect-app .reflect-inbox-session-header > .reflect-inbox-source { width: 100%; justify-content: center; }
 }

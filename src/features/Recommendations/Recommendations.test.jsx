@@ -92,6 +92,17 @@ test('A6 groups by exact session identity, keeps related pending and historical 
   render(<Recommendations sessions={[sessionA,sessionB]} onOpenSession={onOpenSession}/>);
   const groups = screen.getAllByRole('region',{name:'Одинаковое название'});
   expect(groups).toHaveLength(2);
+  for (const group of groups) {
+    expect(group).toHaveClass('reflect-diary-group');
+    const headingMarker = group.querySelector(':scope > header > .reflect-diary-day-marker');
+    expect(headingMarker).toHaveAttribute('aria-hidden', 'true');
+    const cards = group.querySelectorAll('.reflect-inbox-card');
+    expect(cards.length).toBeGreaterThan(0);
+    for (const card of cards) {
+      expect(card).toHaveClass('reflect-diary-event');
+      expect(card.querySelector(':scope > .reflect-diary-event-marker')).toHaveAttribute('aria-hidden', 'true');
+    }
+  }
   const a = groups.find(group=>within(group).queryByText('Назначить день публикации'));
   const b = groups.find(group=>within(group).queryByText('Другой план'));
   expect(a).not.toBe(b);

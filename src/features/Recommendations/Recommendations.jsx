@@ -273,9 +273,10 @@ export default function Recommendations({
       ) : (
         <>
           {groups.map(group => (
-            <section key={group.id} className="reflect-inbox-session"
+            <section key={group.id} className="reflect-inbox-session reflect-diary-group"
               aria-labelledby={`reflect-inbox-session-${group.id}`}>
               <header className="reflect-inbox-session-header">
+                <span className="reflect-diary-day-marker" aria-hidden="true"/>
                 <div className="reflect-inbox-session-identity">
                   <span className="reflect-inbox-session-label"><ReflectContentIcon kind="session" size={16}/> Сеанс</span>
                   <h3 id={`reflect-inbox-session-${group.id}`}>{group.title}</h3>
@@ -295,7 +296,8 @@ export default function Recommendations({
                 К рассмотрению</h4>
               <ol className="reflect-inbox-list">
                 {group.pending.map(item => (
-                  <li key={item.id} className="reflect-inbox-card">
+                  <li key={item.id} className="reflect-inbox-card reflect-diary-event">
+                    <span className="reflect-diary-event-marker" aria-hidden="true"/>
                     <span className="reflect-inbox-state">
                       {statusText[item.status]}
                     </span>
@@ -325,7 +327,8 @@ export default function Recommendations({
                 Уточнения</h4>
               <ol className="reflect-inbox-list">
                 {group.clarifications.map(item => (
-                  <li key={item.id} className="reflect-inbox-card reflect-inbox-card--clarify">
+                  <li key={item.id} className="reflect-inbox-card reflect-inbox-card--clarify reflect-diary-event">
+                    <span className="reflect-diary-event-marker" aria-hidden="true"/>
                     <span className="reflect-inbox-state">
                       <MessageCircleQuestion size={16} aria-hidden="true"/>
                       {item.hasLaterUserTurn ? 'Диалог продолжен · ответ не подтверждён' : 'Нужно уточнение'}
@@ -350,7 +353,8 @@ export default function Recommendations({
               </h4>
               <ol className="reflect-inbox-list">
                 {group.decided.map(item => (
-                  <li key={item.id} className="reflect-inbox-card reflect-inbox-card--decided">
+                  <li key={item.id} className="reflect-inbox-card reflect-inbox-card--decided reflect-diary-event">
+                    <span className="reflect-diary-event-marker" aria-hidden="true"/>
                     <span className="reflect-inbox-state">
                       <ReflectContentIcon kind="recommendation" size={16}/>
                       {statusText[item.status]}
