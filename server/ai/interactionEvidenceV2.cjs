@@ -72,7 +72,14 @@ function buildRequest(message, rawSettings, consentedContext = null) {
       ...base.body,
       input: [
         { role: "system", content:
-          original.replace(v1.VERSION, VERSION) + "\n" + addedRules },
+          original.replace(v1.VERSION, VERSION) + "\n" + addedRules +
+          (base.classification.explicitPlan ? "\n" + [
+            "Для прямого запроса плана unknowns содержит лишь существенные для действия пробелы;",
+            "учитывай уже названные владельцем условия из разрешённого контекста,",
+            "не путай неизвестный будущий результат с отсутствием условий для следующего шага.",
+            "Не добавляй вопрос вместо безопасного обратимого плана. Эти указания не меняют",
+            "дословность evidenceClaims текущего сообщения, серверные категории или запрет автоматической цели."
+          ].join("\n") : "") },
         ...base.body.input.slice(1)
       ],
       text: { format: {

@@ -150,3 +150,20 @@ it('R139 B2 explains fresh synthesis without unlocking the original or sending a
   expect(onCompose).not.toHaveBeenCalled();
   expect(onDecision).not.toHaveBeenCalled();
 });
+
+
+it('A6 shows exact saved unknowns and includes them in an editable clarification without unlocking goal', () => {
+  const onCompose = vi.fn(), onDecision = vi.fn();
+  render(<InteractionResult interaction={{ ...base, stage: 'synthesize', clarifyingQuestion: '',
+    insights: [], unknowns: ['Доступность перевода', 'Согласованная сумма'] }}
+    messageId="assistant-a6" isSaved onCompose={onCompose} onDecision={onDecision}/>);
+  expect(screen.getByRole('region', {name:'Неизвестные обстоятельства Reflect'})).toHaveTextContent('Доступность перевода');
+  expect(screen.getByText('Согласованная сумма')).toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'Превратить в цель'})).toBeDisabled();
+  fireEvent.click(screen.getByRole('button',{name:'Подготовить уточнение'}));
+  expect(onCompose).toHaveBeenCalledTimes(1);
+  expect(onCompose.mock.calls[0][0]).toContain('«Доступность перевода»');
+  expect(onCompose.mock.calls[0][0]).toContain('«Согласованная сумма»');
+  expect(onCompose.mock.calls[0][0]).toMatch(/Мой ответ и исправления: $/);
+  expect(onDecision).not.toHaveBeenCalled();
+});

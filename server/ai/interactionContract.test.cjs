@@ -449,3 +449,23 @@ test("A6 planning request does not bypass uncertainty, explicit listening or rec
   }),off.settings,off.classification),{code:"invalid-provider-response"});
   assert.equal(preflight("Почему я тревожусь перед встречей?").explicitPlan,false);
 });
+
+
+test("A6 recovered clarification template still requires a plan and distinguishes material blockers from future uncertainty", () => {
+  const message = "Хочу уточнить предложение Reflect. Планирую уточнить условия и проверяемый результат. Мой ответ и исправления: На основании моих уточнений предложи новую рекомендацию, если данных достаточно; иначе обозначь неизвестное. Прошло ещё 20 минут, осталось 130 минут. Цена и предоплата согласованы, реквизиты отправлены, прямой банковский перевод доступен. Денег пока нет. Составь конкретный план получения хотя бы одной предоплаты за оставшееся время. Если существенное обстоятельство неизвестно, назови его конкретно.";
+  const req = buildRequest(message, enabled);
+  const system = req.body.input[0].content;
+  assert.equal(req.classification.explicitPlan, true);
+  assert.equal(req.classification.recommendationEligible, true);
+  assert.match(system, /обычную неопределённость будущего результата/);
+  assert.match(system, /unknowns — только конкретные существенные пробелы/);
+  assert.match(system, /Не скрывай реальный существенный пробел ради карточки/);
+  assert.doesNotMatch(system, /диагностический для ситуации \(не медицинский\) вопрос/);
+  assert.equal(req.body.text.format.schema.properties.goalCandidates.maxItems, 0);
+  const result = parseInteraction(fixture({intent:"plan",stage:"synthesize",clarifyingQuestion:"",unknowns:["Не подтверждена доступность перевода"],recommendationCandidates:[]}),req.settings,req.classification);
+  assert.deepEqual(result.unknowns, ["Не подтверждена доступность перевода"]);
+  assert.deepEqual(result.goalCandidates, []);
+  const nonplan = buildRequest("Почему я тревожусь перед встречей?",enabled);
+  assert.match(nonplan.body.input[0].content,/диагностический для ситуации/);
+  assert.doesNotMatch(nonplan.body.input[0].content,/unknowns — только конкретные существенные пробелы/);
+});

@@ -204,3 +204,13 @@ test("A6 evidence V2 inherits explicit planning without adding evidence or autom
   assert.equal(req.body.text.format.schema.properties.evidenceClaims.maxItems,2);
   assert.deepEqual(req.body.input.map(x=>x.role),["system","user"]);
 });
+
+
+test("A6 V2 explicit plan keeps evidence and material unknowns distinct",()=>{
+  const req=v2.buildRequest("Составь конкретный план действий на оставшиеся 130 минут. Перевод согласован, но денег пока нет.",settings);
+  assert.match(req.body.input[0].content,/не путай неизвестный будущий результат/);
+  assert.match(req.body.input[0].content,/дословность evidenceClaims текущего сообщения/);
+  assert.equal(req.body.text.format.schema.properties.goalCandidates.maxItems,0);
+  assert.equal(req.body.text.format.schema.properties.evidenceClaims.maxItems,2);
+  assert.equal(req.body.store,false);
+});

@@ -174,6 +174,11 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
               Создание цели пока недоступно: {gate.reason}
             </p>
           )}
+          {!gate.allowed && Array.isArray(item.unknowns) && item.unknowns.length > 0 && (
+            <ul className="reflect-interaction-unknowns" aria-label="Неизвестные обстоятельства Reflect">
+              {item.unknowns.map((value, index) => <li key={index}>{value}</li>)}
+            </ul>
+          )}
           {editingGoal && canCreateGoal && (
             <form className="reflect-interaction-goal-form reflect-inbox-goal-form"
               onSubmit={event => { event.preventDefault(); void decide('goal', goalDraft); }}>

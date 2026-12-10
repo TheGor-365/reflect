@@ -42,6 +42,9 @@ export default function InteractionResult({
     ? interaction.evidenceSummary : null;
   const question = typeof interaction.clarifyingQuestion === 'string'
     ? interaction.clarifyingQuestion : '';
+  const unknowns = Array.isArray(interaction.unknowns)
+    ? interaction.unknowns.filter(value => typeof value === 'string' && value.trim()).slice(0, 2)
+    : [];
   const candidates = Array.isArray(interaction.recommendationCandidates)
     ? interaction.recommendationCandidates : [];
   const insights = Array.isArray(interaction.insights) ? interaction.insights : [];
@@ -219,6 +222,14 @@ export default function InteractionResult({
           </button>}
         </section>
       )}
+      {unknowns.length > 0 && (
+        <section className="reflect-interaction-section" aria-label="Неизвестные обстоятельства Reflect">
+          <strong>Что ещё неизвестно</strong>
+          <ul className="reflect-interaction-unknowns">
+            {unknowns.map((value, index) => <li key={index}>{value}</li>)}
+          </ul>
+        </section>
+      )}
       {candidates.map((item, index) => {
         const decision = messageId ? decisions[`r-${messageId}-${index}`] : null;
         const status = decision?.status;
@@ -260,9 +271,10 @@ export default function InteractionResult({
                 <button type="button" onClick={() => onCompose([
                   'Хочу уточнить предложение Reflect «' + item.title + '».',
                   ...(question.trim() ? ['Вопрос Reflect: «' + question + '».'] : []),
-                  'Планирую уточнить условия и проверяемый результат.',
-                  'Мой ответ и исправления: ',
-                  'На основании моих уточнений предложи новую рекомендацию, если данных достаточно; иначе обозначь неизвестное.'
+                  ...(unknowns.length ? ['Неизвестные обстоятельства по ответу Reflect:',
+                    ...unknowns.map(value => '«' + value + '»')] : []),
+                  'На основании моих уточнений предложи новую рекомендацию, если данных достаточно; иначе назови существенное неизвестное.',
+                  'Мой ответ и исправления: '
                 ].join('\n'))}>
                   <MessageSquareReply size={15} aria-hidden="true"/> Подготовить уточнение
                 </button>

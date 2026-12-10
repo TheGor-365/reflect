@@ -158,3 +158,13 @@ test('R139 B5 old and new proposals remain independent through review and explic
   await waitFor(() => expect(screen.getByText(/Цель подтверждена и связана/)).toBeInTheDocument());
   expect(oldCard().getByRole('button', { name: 'Превратить в цель' })).toBeDisabled();
 });
+
+
+test('A6 inbox exposes exact saved unknowns without permitting goal creation', () => {
+  render(<Recommendations {...props} sessions={makeSessions({
+    ...baseInteraction, unknowns: ['Доступность перевода']
+  })}/>);
+  expect(screen.getByRole('list',{name:'Неизвестные обстоятельства Reflect'})).toHaveTextContent('Доступность перевода');
+  expect(screen.getByRole('button',{name:'Превратить в цель'})).toBeDisabled();
+  expect(applyRecommendationDecision).not.toHaveBeenCalled();
+});
