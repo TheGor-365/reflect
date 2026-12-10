@@ -192,3 +192,15 @@ test("UX R5: v2 inherits complete-sentence instruction without more provider tok
   assert.equal(req.body.text.format.schema.properties.insights.items.maxLength,240);
   assert.equal(req.body.text.format.schema.properties.answer.maxLength,1150);
 });
+
+
+test("A6 evidence V2 inherits explicit planning without adding evidence or automatic goal authority",()=>{
+  const req=v2.buildRequest("Составь конкретный план действий на оставшиеся 2,5 часа.",settings);
+  assert.equal(req.classification.intent,"plan");
+  assert.equal(req.classification.explicitPlan,true);
+  assert.match(req.body.input[0].content,/в answer дай конкретные приоритетные действия/);
+  assert.match(req.body.input[0].content,/не выдумывай данные и не обещай результат/);
+  assert.equal(req.body.text.format.schema.properties.goalCandidates.maxItems,0);
+  assert.equal(req.body.text.format.schema.properties.evidenceClaims.maxItems,2);
+  assert.deepEqual(req.body.input.map(x=>x.role),["system","user"]);
+});

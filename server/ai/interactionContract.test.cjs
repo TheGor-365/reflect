@@ -399,3 +399,53 @@ test("UX R5: v1 asks for complete human sentences without changing structured bu
   assert.equal(request.body.text.format.schema.properties.insights.items.maxLength,240);
   assert.equal(request.body.text.format.schema.properties.answer.maxLength,1150);
 });
+
+
+test("A6 live correction and follow-up explicitly request useful plans without widening source or write authority", () => {
+  const correction = "Уточняю ситуацию. У меня теперь всего 4 часа, а не 6. Из трёх потенциальных клиентов доступны только двое. Одну запись уже удалось подтвердить, но оплаченных заказов пока нет. Проверил мобильную форму — она действительно не работает. Как теперь лучше распределить оставшееся время и какие действия дадут максимальную вероятность коммерческого результата?";
+  const followup = "Оплаченным заказом я считаю только фактическое поступление денег, включая предоплату. Прошло 90 минут, осталось 2,5 часа. Теперь подтверждены две записи, но оплат по-прежнему нет. Составь конкретный план действий на оставшееся время с приоритетами, распределением времени и измеримым критерием успеха.";
+  for (const message of [correction, followup]) {
+    const req = buildRequest(message, {...enabled, interactionMode:"coach"});
+    assert.equal(req.classification.intent, "plan");
+    assert.equal(req.classification.explicitPlan, true);
+    assert.equal(req.classification.recommendationEligible, true);
+    assert.match(req.body.input[0].content, /в answer дай конкретные приоритетные действия/);
+    assert.match(req.body.input[0].content, /Не подменяй план пересказом, гипотезами или очередным вопросом/);
+    assert.equal(req.body.text.format.schema.properties.goalCandidates.maxItems, 0);
+    const response = parseInteraction(fixture({
+      intent:"plan", stage:"synthesize", clarifyingQuestion:"",
+      answer:"Сначала свяжитесь с готовым к оплате клиентом, затем уточните условия второго контакта.",
+      recommendationCandidates:[{title:"Согласовать оплату",rationale:"Есть подтверждённые записи без оплаты.",sourceRefs:["current-message"]}]
+    }), req.settings, req.classification);
+    assert.equal(response.recommendationCandidates.length, 1);
+    assert.deepEqual(response.goalCandidates, []);
+    const noCard = buildRequest(message, {...enabled, interactionMode:"support"});
+    assert.match(noCard.body.input[0].content, /в answer дай конкретные приоритетные действия/);
+    assert.deepEqual(parseInteraction(fixture({
+      intent:"plan",stage:"synthesize",clarifyingQuestion:"",
+      recommendationCandidates:[{title:"Согласовать оплату",rationale:"Есть записи.",sourceRefs:["current-message"]}]
+    }),noCard.settings,noCard.classification).recommendationCandidates,[]);
+  }
+});
+
+test("A6 planning request does not bypass uncertainty, explicit listening or recommendation preferences", () => {
+  const uncertain = buildRequest("Боюсь негативной оценки. Составь конкретный план действий.", enabled);
+  assert.equal(uncertain.classification.explicitPlan,true);
+  assert.equal(uncertain.classification.unverifiedCause,true);
+  assert.equal(uncertain.classification.recommendationEligible,false);
+  assert.match(uncertain.body.input[0].content,/Запрет карточки не запрещает полезный добровольный текстовый план/);
+  assert.deepEqual(parseInteraction(fixture({
+    intent:"plan",stage:"synthesize",clarifyingQuestion:"",
+    recommendationCandidates:[{title:"Действие",rationale:"Гипотеза.",sourceRefs:["current-message"]}]
+  }),uncertain.settings,uncertain.classification).recommendationCandidates,[]);
+  const vent = buildRequest("Просто хочу выговориться. Составь план — это не то, что мне нужно.",enabled);
+  assert.equal(vent.classification.intent,"vent");
+  assert.equal(vent.classification.explicitPlan,false);
+  assert.doesNotMatch(vent.body.input[0].content,/Прямой запрос плана/);
+  const off=buildRequest("Составь конкретный план действий.",{...enabled,recommendationsEnabled:false});
+  assert.throws(()=>parseInteraction(fixture({
+    intent:"plan",stage:"synthesize",clarifyingQuestion:"",
+    recommendationCandidates:[{title:"Действие",rationale:"Причина.",sourceRefs:["current-message"]}]
+  }),off.settings,off.classification),{code:"invalid-provider-response"});
+  assert.equal(preflight("Почему я тревожусь перед встречей?").explicitPlan,false);
+});
