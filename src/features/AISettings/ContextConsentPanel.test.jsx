@@ -29,6 +29,11 @@ const sessions = [
   { id: '../../forbidden', title: 'Invalid path' }
 ];
 
+function chooseSource() {
+  fireEvent.click(screen.getByRole('combobox', {name: 'Выберите сохранённый сеанс'}));
+  fireEvent.click(screen.getByRole('option', {name: 'Synthetic personal topic'}));
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   requestContextConsent.mockResolvedValue({ grants: [] });
@@ -39,7 +44,14 @@ test('list-only action does not issue permission on mount', () => {
   expect(screen.getByText(/По умолчанию доступ закрыт/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Разрешить на 15 минут' })).toBeDisabled();
   expect(requestContextConsent).not.toHaveBeenCalled();
+  expect(document.querySelector('select')).toBeNull();
+  const trigger = screen.getByRole('combobox', {name: 'Выберите сохранённый сеанс'});
+  fireEvent.keyDown(trigger, {key: 'ArrowDown'});
+  expect(screen.getByRole('listbox')).toBeInTheDocument();
   expect(screen.queryByRole('option', { name: 'Invalid path' })).not.toBeInTheDocument();
+  fireEvent.keyDown(trigger, {key: 'Escape'});
+  expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+  expect(requestContextConsent).not.toHaveBeenCalled();
 });
 
 test('grant requires selecting a specific session and a separate confirmation', async () => {
@@ -53,9 +65,7 @@ test('grant requires selecting a specific session and a separate confirmation', 
   ));
   try {
     render(<ContextConsentPanel userId="ownerA" sessions={sessions}/>);
-    fireEvent.change(screen.getByRole('combobox', { name: /Выберите сохранённый сеанс/ }), {
-      target: { value: 'session-001' }
-    });
+    chooseSource();
     expect(screen.getByRole('button', { name: 'Разрешить на 15 минут' })).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox', { name: /Я разрешаю доступ/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Разрешить на 15 минут' }));
@@ -97,7 +107,7 @@ test('revoke is explicit and refreshes owner grants; no message text is transfer
 test('failed consent write never claims access was issued', async () => {
   requestContextConsent.mockRejectedValue(new Error('permission-denied'));
   render(<ContextConsentPanel userId="ownerA" sessions={sessions}/>);
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'session-001' } });
+  chooseSource();
   fireEvent.click(screen.getByRole('checkbox', { name: /Я разрешаю доступ/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Разрешить на 15 минут' }));
   expect(await screen.findByText(/permission-denied/)).toBeInTheDocument();
@@ -124,7 +134,7 @@ test('grant response without matching server grant fails closed instead of repor
     : { grants: [] });
   try {
     render(<ContextConsentPanel userId="ownerA" sessions={sessions}/>);
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'session-001' } });
+    chooseSource();
     fireEvent.click(screen.getByRole('checkbox', { name: /Я разрешаю доступ/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Разрешить на 15 минут' }));
     expect(await screen.findByText(/grant-readback-mismatch/)).toBeInTheDocument();
@@ -144,7 +154,7 @@ test('grant readback must match the exact source and a future expiry', async () 
       scope: 'session-turns', expiresAtMs: 1800000000000 }] });
   try {
     render(<ContextConsentPanel userId="ownerA" sessions={sessions}/>);
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'session-001' } });
+    chooseSource();
     fireEvent.click(screen.getByRole('checkbox', { name: /Я разрешаю доступ/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Разрешить на 15 минут' }));
     expect(await screen.findByText(/grant-readback-mismatch/)).toBeInTheDocument();
@@ -212,7 +222,7 @@ test.each(['grant','readback'])('C1 consent fence tracks %s and suppresses stale
   render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}>
     <ContextConsentPanel userId={owner} sessions={sessions}/>
   </OwnerDeletionBoundary>);
-  fireEvent.change(screen.getByRole('combobox'),{target:{value:'session-001'}});
+  chooseSource();
   fireEvent.click(screen.getByRole('checkbox',{name:/Я разрешаю доступ/}));
   fireEvent.click(screen.getByRole('button',{name:'Разрешить на 15 минут'}));
   const count=phase==='grant'?1:2;
@@ -225,4 +235,18 @@ test.each(['grant','readback'])('C1 consent fence tracks %s and suppresses stale
   expect(drained).toBe(true);
   expect(requestContextConsent).toHaveBeenCalledTimes(count);
   expect(screen.queryByText(/Разрешение подтверждено сервером/)).not.toBeInTheDocument();
+});
+
+
+test('changing styled session selection clears prior explicit consent', () => {
+  render(<ContextConsentPanel userId="ownerA" sessions={sessions}/>);
+  chooseSource();
+  const check = screen.getByRole('checkbox', {name: /Я разрешаю доступ/});
+  fireEvent.click(check);
+  expect(check).toBeChecked();
+  fireEvent.click(screen.getByRole('combobox'));
+  fireEvent.click(screen.getByRole('option', {name:'Synthetic second topic'}));
+  expect(check).not.toBeChecked();
+  expect(screen.getByRole('button', {name:'Разрешить на 15 минут'})).toBeDisabled();
+  expect(requestContextConsent).not.toHaveBeenCalled();
 });

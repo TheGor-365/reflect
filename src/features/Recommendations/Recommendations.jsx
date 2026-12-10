@@ -3,6 +3,7 @@ import ArchiveAction from '../Archive/ArchiveAction';
 import { isArchivedRecommendation } from '../Archive/archiveSelectors';
 import { ArrowUpRight, Lightbulb, MessageCircleQuestion } from 'lucide-react';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
+import AnimatedRegion from '../../components/common/AnimatedRegion';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
 import { buildRecommendationInbox, groupRecommendationInbox } from './recommendationInbox';
 import { applyRecommendationDecision } from '../Sessions/recommendationDecisions';
@@ -54,6 +55,7 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
   const [savedAction, setSavedAction] = useState(null);
   const [confirmedGoalId, setConfirmedGoalId] = useState(null);
   const [editingGoal, setEditingGoal] = useState(false);
+  const manualGoalTrigger = useRef(null);
   const [goalDraft, setGoalDraft] = useState(() => ({
     title: item.title, purpose: '', step: '', dueDay: '', criteria: ''
   }));
@@ -163,7 +165,7 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
             <button type="button" disabled={busy || !userId}
               onClick={() => void decide('dismissed')}>Не подходит</button>
           )}
-          <button type="button"
+          <button type="button" ref={manualGoalTrigger}
             disabled={busy || !canCreateGoal || !['pending', 'saved', 'postponed'].includes(item.status)}
             aria-expanded={editingGoal}
             onClick={() => { setEditingGoal(value => !value); setError(''); }}>
@@ -179,7 +181,8 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
               {item.unknowns.map((value, index) => <li key={index}>{value}</li>)}
             </ul>
           )}
-          {editingGoal && canCreateGoal && (
+          {canCreateGoal && (
+            <AnimatedRegion open={editingGoal} className="reflect-inbox-goal-region">
             <form className="reflect-interaction-goal-form reflect-inbox-goal-form"
               onSubmit={event => { event.preventDefault(); void decide('goal', goalDraft); }}>
               <p>Цель появится только после подтверждения. Нужны конкретный первый шаг и проверяемый критерий.</p>
@@ -212,8 +215,9 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
                 {busy ? 'Создаём…' : 'Подтвердить создание цели'}
               </button>
               <button type="button" disabled={busy}
-                onClick={() => { setEditingGoal(false); setError(''); }}>Отмена</button>
+                onClick={() => { manualGoalTrigger.current?.focus(); setEditingGoal(false); setError(''); }}>Отмена</button>
             </form>
+            </AnimatedRegion>
           )}
         </>
       )}

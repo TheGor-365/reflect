@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
 import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import { Eye, LockKeyhole } from 'lucide-react';
+import ReflectSelect from '../../components/ReflectSelect';
 import { CONTEXT_SCOPE } from '../../api/contextConsentService';
 import {
   contextPreviewUiEnabled, requestContextPreview
@@ -135,20 +136,11 @@ export default function ContextPreviewPanel({
         <p role="status">Действующих разрешений для просмотра нет.</p>
       ) : (
         <>
-          <label htmlFor="reflect-context-preview-select">
-            Выберите один разрешённый сеанс
-          </label>
-          <select id="reflect-context-preview-select" value={selected}
+          <ReflectSelect label="Выберите один разрешённый сеанс" value={selected}
+            className="reflect-context-source-select"
+            options={[['', 'Не выбран'], ...active.map(g => [g.grantId, sourceTitle(g.sourceId)])]}
             disabled={busy || disabled}
-            onChange={e => {
-              clear(); setSelected(e.target.value);
-            }}>
-            <option value="">Не выбран</option>
-            {active.map(g =>
-              <option key={g.grantId} value={g.grantId}>
-                {sourceTitle(g.sourceId)}
-              </option>)}
-          </select>
+            onChange={value => { clear(); setSelected(value); }}/>
           <div className="reflect-context-consent-actions">
             <button type="button" disabled={busy || disabled || !selectedGrant}
               onClick={load}>

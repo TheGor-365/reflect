@@ -35,10 +35,12 @@ const renderPanel = (props = {}) => render(
   <ContextPreviewPanel userId="owner-A" loaded grants={grants}
     choices={choices} {...props}/>
 );
+function chooseGrant() {
+  fireEvent.click(screen.getByRole('combobox', {name: 'Выберите один разрешённый сеанс'}));
+  fireEvent.click(screen.getByRole('option', {name: 'Synthetic example session'}));
+}
 async function openPreview() {
-  fireEvent.change(screen.getByRole('combobox', {
-    name: 'Выберите один разрешённый сеанс'
-  }), { target: { value: GRANT } });
+  chooseGrant();
   fireEvent.click(screen.getByRole('button', { name: 'Показать точный фрагмент' }));
   expect(await screen.findByText(/Точный текст/)).toBeInTheDocument();
 }
@@ -51,6 +53,7 @@ beforeEach(() => {
 test('nothing reads preview on mount, not even a signed list', () => {
   renderPanel();
   expect(requestContextPreview).not.toHaveBeenCalled();
+  expect(document.querySelector('select')).toBeNull();
   expect(screen.getByRole('button', { name: 'Показать точный фрагмент' })).toBeDisabled();
   expect(screen.queryByText(/Точный текст/)).not.toBeInTheDocument();
 });
@@ -113,7 +116,7 @@ test('owner account switch erases preview and local transfer acknowledgement', a
 test('failing App Check, authorization or preview request never shows text', async () => {
   requestContextPreview.mockRejectedValue(new Error('permission-denied'));
   renderPanel();
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: GRANT } });
+  chooseGrant();
   fireEvent.click(screen.getByRole('button', { name: 'Показать точный фрагмент' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('permission-denied');
   expect(screen.queryByText(/Точный текст/)).not.toBeInTheDocument();
@@ -124,7 +127,7 @@ test('failing App Check, authorization or preview request never shows text', asy
 test('unknown private errors are redacted', async () => {
   requestContextPreview.mockRejectedValue(new Error('PRIVATE_SESSION_SECRET'));
   renderPanel();
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: GRANT } });
+  chooseGrant();
   fireEvent.click(screen.getByRole('button', { name: 'Показать точный фрагмент' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('preview-unavailable');
   expect(screen.getByRole('alert')).not.toHaveTextContent('PRIVATE_SESSION_SECRET');
@@ -147,7 +150,7 @@ test('C1 context preview holds owner admission and hides stale excerpts after se
   render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}>
     <ContextPreviewPanel userId={owner} loaded grants={grants} choices={choices}/>
   </OwnerDeletionBoundary>);
-  fireEvent.change(screen.getByRole('combobox'),{target:{value:GRANT}});
+  chooseGrant();
   fireEvent.click(screen.getByRole('button',{name:'Показать точный фрагмент'}));
   await waitFor(()=>expect(requestContextPreview).toHaveBeenCalledOnce());
   expect(requestContextPreview).toHaveBeenCalledWith({grantId:GRANT,sourceId:SOURCE,scope:'session-turns'},expect.objectContaining({expectedOwner:owner}));

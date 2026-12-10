@@ -3836,7 +3836,7 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
 .reflect-app .reflect-ui-select {
   display: grid; gap: .25rem; min-width: 0; position: relative;
 }
-.reflect-app .reflect-ui-select:has(.reflect-preference-menu) { z-index: 160; }
+.reflect-app .reflect-ui-select:has(.reflect-preference-menu.is-open) { z-index: 160; }
 .reflect-app .reflect-ui-select-label {
   color: var(--reflect-muted); font-size: .8rem;
 }
@@ -6385,4 +6385,21 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
   .reflect-app .reflect-inbox-session { gap: 12px; }
   .reflect-app .reflect-inbox-session-identity { flex-basis: 100%; }
   .reflect-app .reflect-inbox-session-header > .reflect-inbox-source { width: 100%; justify-content: center; }
+}
+
+
+/* A6: shared bidirectional motion and full-width context selectors. */
+.reflect-app .reflect-inbox-goal-region { flex-basis: 100%; width: 100%; min-width: 0; }
+.reflect-app .reflect-preference-menu--motion {
+  opacity: 0; visibility: hidden; pointer-events: none; transform: translateY(-4px);
+  transition: opacity var(--reflect-motion-base) ease, transform var(--reflect-motion-base) var(--reflect-ease-out), visibility 0s var(--reflect-motion-base);
+}
+.reflect-app .reflect-preference-menu--motion.is-open {
+  opacity: 1; visibility: visible; pointer-events: auto; transform: translateY(0);
+  transition: opacity var(--reflect-motion-base) ease, transform var(--reflect-motion-base) var(--reflect-ease-out), visibility 0s;
+}
+.reflect-app .reflect-ui-select.reflect-context-source-select { width: 100%; min-width: 0; }
+.reflect-app .reflect-context-source-select .reflect-preference-menu { width: 100%; max-width: 100%; }
+@media (prefers-reduced-motion: reduce) {
+  .reflect-app .reflect-preference-menu--motion { transition: none !important; }
 }

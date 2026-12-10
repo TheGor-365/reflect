@@ -168,3 +168,22 @@ test('A6 inbox exposes exact saved unknowns without permitting goal creation', (
   expect(screen.getByRole('button',{name:'Превратить в цель'})).toBeDisabled();
   expect(applyRecommendationDecision).not.toHaveBeenCalled();
 });
+
+
+test('A6 manual goal form retains DOM and hides controls on cancel', () => {
+  render(<Recommendations sessions={makeSessions()} {...props}/>);
+  const trigger = screen.getByRole('button', {name: 'Превратить в цель'});
+  expect(screen.queryByRole('textbox', {name: 'Название цели'})).not.toBeInTheDocument();
+  fireEvent.click(trigger);
+  const input = screen.getByRole('textbox', {name: 'Название цели'});
+  const region = input.closest('.reflect-motion-region');
+  expect(region).toHaveClass('is-open');
+  fireEvent.click(screen.getByRole('button', {name: 'Отмена'}));
+  expect(region).not.toHaveClass('is-open');
+  expect(region).toHaveAttribute('aria-hidden', 'true');
+  expect(region).toHaveAttribute('inert');
+  expect(trigger).toHaveFocus();
+  fireEvent.click(trigger);
+  expect(screen.getByRole('textbox', {name: 'Название цели'})).toBe(input);
+  expect(applyRecommendationDecision).not.toHaveBeenCalled();
+});

@@ -5,6 +5,7 @@ import {
   contextConsentUiEnabled, requestContextConsent
 } from '../../api/contextConsentService';
 import ContextPreviewPanel from './ContextPreviewPanel';
+import ReflectSelect from '../../components/ReflectSelect';
 import { useConsentInvalidation, notifyConsentInvalidation } from '../../security/consentInvalidation';
 import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
 import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
@@ -156,15 +157,11 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
         </p>
       ) : (
         <div className="reflect-context-consent-controls">
-          <label htmlFor="reflect-consent-source">Выберите сохранённый сеанс</label>
-          <select id="reflect-consent-source" value={selected}
+          <ReflectSelect label="Выберите сохранённый сеанс" value={selected}
+            className="reflect-context-source-select"
+            options={[['', 'Не выбран'], ...choices.map(s => [s.id, String(s.title || 'Сеанс без названия').slice(0, 90)])]}
             disabled={!online || busy || auditRevokePending}
-            onChange={event => { setSelected(event.target.value); setConfirmed(false); }}>
-            <option value="">Не выбран</option>
-            {choices.map(s => <option key={s.id} value={s.id}>
-              {String(s.title || 'Сеанс без названия').slice(0, 90)}
-            </option>)}
-          </select>
+            onChange={value => { setSelected(value); setConfirmed(false); }}/>
           <label className="reflect-context-consent-confirm">
             <input type="checkbox" checked={confirmed} disabled={!online || busy || auditRevokePending || !selected}
               onChange={event => setConfirmed(event.target.checked)}/>
