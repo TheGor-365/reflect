@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { applyRecommendationDecision } from '../Sessions/recommendationDecisions';
+vi.mock('../Sessions/recommendationDecisions',()=>({applyRecommendationDecision:vi.fn()}));
 import GoalSuggestions from './GoalSuggestions';
 
 const sessions=[{
@@ -126,4 +128,32 @@ test('R139 v2 missing or disputed evidence remains blocked in Goals', () => {
     expect(screen.getByRole('button', { name: /Открыть исходный диалог/ })).toBeInTheDocument();
     unmount();
   }
+});
+
+
+const generated={title:'Получить отзыв',purpose:'Проверить MVP',step:'Назначить встречу',criteria:'Получен письменный отзыв',dueDay:'',sourceRefs:['current-message']};
+const generatedSessions=(patch={},decisions={})=>[{...sessions[0],recommendationDecisions:decisions,chatHistory:sessions[0].chatHistory.map(turn=>turn.role==='assistant'?{...turn,interaction:{...turn.interaction,goalCandidates:[generated],...patch}}:turn)}];
+test('A6 Goals owns generated proposal preview and a single explicit linked save',async()=>{
+  vi.mocked(applyRecommendationDecision).mockClear().mockResolvedValue({status:'accepted',goalId:'goal-one'});
+  const onNewGoalId=vi.fn(()=> 'goal-one');
+  render(<GoalSuggestions sessions={generatedSessions()} userId="owner-a" onNewGoalId={onNewGoalId}/>);
+  expect(screen.getByText(generated.criteria,{exact:false})).toBeInTheDocument();
+  expect(applyRecommendationDecision).not.toHaveBeenCalled();
+  const create=screen.getByRole('button',{name:'Создать цель AI'});
+  fireEvent.click(create);fireEvent.click(create);
+  await waitFor(()=>expect(applyRecommendationDecision).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({userId:'owner-a',sessionId:'session-one',assistantMessageId:'assistant-one',candidateIndex:0,action:'goal',goalId:'goal-one',goalTitle:generated.title,goalPurpose:generated.purpose,goalStep:generated.step,goalCriteria:generated.criteria,goalDueDay:''})));
+  expect(onNewGoalId).toHaveBeenCalledTimes(1);
+});
+test('A6 blocked or already accepted generated candidate cannot be saved again in Goals',()=>{
+  const {rerender}=render(<GoalSuggestions sessions={generatedSessions({unknowns:['Неясное условие']})} userId="owner-a" onNewGoalId={()=> 'goal-one'}/>);
+  expect(screen.queryByRole('button',{name:'Создать цель AI'})).not.toBeInTheDocument();
+  rerender(<GoalSuggestions sessions={generatedSessions({}, {'r-assistant-one-0':{status:'accepted',goalId:'goal-one'}})} userId="owner-a" onNewGoalId={()=> 'goal-one'}/>);
+  expect(screen.queryByRole('button',{name:'Создать цель AI'})).not.toBeInTheDocument();
+});
+test('A6 Goals can correct a model criterion in the optional prefilled manual editor',()=>{
+  render(<GoalSuggestions sessions={generatedSessions()} userId="owner-a" onNewGoalId={()=> 'goal-one'}/>);
+  fireEvent.click(screen.getByRole('button',{name:'Изменить цель вручную'}));
+  expect(screen.getByRole('textbox',{name:'Название цели'})).toHaveValue(generated.title);
+  expect(screen.getByRole('textbox',{name:'Как я пойму, что цель достигнута?'})).toHaveValue(generated.criteria);
+  expect(screen.getByRole('textbox',{name:'Первый проверяемый шаг'})).toHaveValue(generated.step);
 });

@@ -44,7 +44,7 @@ function SourceContext({ item }) {
  * The authoritative goal gate and transaction remain shared with Sessions.
  * No optimistic persistence and no implicit retry after ambiguous writes.
  */
-function RecommendationDecisionControls({ item, session, userId, onNewGoalId, onOpenGoals }) {
+export function RecommendationDecisionControls({ item, session, userId, onNewGoalId, onOpenGoals, goalWorkspace = false }) {
   const ownerScope = useOwnerDeletionScope();
   const binding = useMemo(() => ({userId, ownerScope, sessionId: item.sessionId,
     assistantMessageId: item.assistantMessageId, index: item.index}),
@@ -168,15 +168,21 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
             <button type="button" disabled={busy || !userId}
               onClick={() => void decide('dismissed')}>Не подходит</button>
           )}
-          {generatedGoal && gate.allowed && <GeneratedGoalPreview draft={generatedGoal}/>}
-          {generatedGoal && gate.allowed && (
-            <button type="button" disabled={busy || !canCreateGoal}
+          {generatedGoal && gate.allowed && goalWorkspace && <GeneratedGoalPreview draft={generatedGoal}/>}
+          {generatedGoal && gate.allowed && goalWorkspace && (
+            <button type="button" className="reflect-goal-primary" disabled={busy || !canCreateGoal}
               onClick={() => void decide('goal',generatedGoal)}>Создать цель AI</button>
+          )}
+          {generatedGoal && gate.allowed && !goalWorkspace && (
+            <>
+              <p className="reflect-inbox-goal-gate">Reflect AI подготовил цель. Просмотр и принятие — в разделе «Цели».</p>
+              {onOpenGoals && <button type="button" onClick={() => onOpenGoals(null)}>Перейти в цели</button>}
+            </>
           )}
           {gate.allowed && !generatedGoal && <p className="reflect-inbox-goal-gate">
             В исходном ответе нет готовой AI-цели. Можно уточнить её в диалоге или создать вручную.
           </p>}
-          <button type="button" ref={manualGoalTrigger}
+          {(!generatedGoal || goalWorkspace || !gate.allowed) && <button type="button" ref={manualGoalTrigger}
             disabled={busy || !canCreateGoal || !['pending', 'saved', 'postponed'].includes(item.status)}
             aria-expanded={editingGoal}
             onClick={() => {
@@ -184,7 +190,7 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
               setEditingGoal(value => !value); setError('');
             }}>
             {generatedGoal ? 'Изменить цель вручную' : 'Превратить в цель'}
-          </button>
+          </button>}
           {!gate.allowed && (
             <p className="reflect-inbox-goal-gate" role="status">
               Создание цели пока недоступно: {gate.reason}
@@ -195,7 +201,7 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
               {item.unknowns.map((value, index) => <li key={index}>{value}</li>)}
             </ul>
           )}
-          {canCreateGoal && (
+          {canCreateGoal && (!generatedGoal || goalWorkspace) && (
             <AnimatedRegion open={editingGoal} className="reflect-inbox-goal-region">
             <form className="reflect-interaction-goal-form reflect-inbox-goal-form"
               onSubmit={event => { event.preventDefault(); void decide('goal', goalDraft); }}>

@@ -7,7 +7,6 @@ import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import AnimatedCollapse from '../../components/common/AnimatedCollapse';
 import AnimatedRegion from '../../components/common/AnimatedRegion';
 import { readGeneratedGoalDraft } from './generatedGoalDraft';
-import GeneratedGoalPreview from './GeneratedGoalPreview';
 import { recommendationGoalGate } from './recommendationGoalGate';
 import { isSupportedInteraction, INTERACTION_V2, EVIDENCE_SLOT_LABELS }
   from './interactionVersions';
@@ -255,7 +254,7 @@ export default function InteractionResult({
             <p>{item.rationale}</p>
             <small>Предложение Reflect</small>
             {status !== 'accepted' && goalGate.allowed && generatedGoal &&
-              <GeneratedGoalPreview draft={generatedGoal}/>}
+              <p>Reflect AI подготовил цель. Просмотр и принятие — в разделе «Цели».</p>}
             {status !== 'accepted' && goalGate.allowed && !generatedGoal &&
               <p>В исходном ответе нет готовой AI-цели. Можно уточнить её в диалоге или создать вручную.</p>}
             {oldRecommendationWithOpenHypotheses && <p
@@ -305,19 +304,19 @@ export default function InteractionResult({
                         onClick={() => decide(index, 'postponed')}><CalendarClock size={15} aria-hidden="true"/> Отложить</button>}
                       <button type="button" disabled={busyIndex !== null}
                         onClick={() => decide(index, 'dismissed')}><CircleX size={15} aria-hidden="true"/> Не подходит</button>
-                      {generatedGoal && goalGate.allowed && <button type="button"
+                      {generatedGoal && goalGate.allowed && onOpenGoals && <button type="button"
                         disabled={busyIndex !== null}
-                        onClick={() => decide(index,'goal',generatedGoal)}>
-                        <Target size={15} aria-hidden="true"/> Создать цель AI
+                        onClick={() => onOpenGoals(null)}>
+                        <Target size={15} aria-hidden="true"/> Перейти в цели
                       </button>}
-                      <button type="button"
+                      {(!generatedGoal || !goalGate.allowed) && <button type="button"
                         disabled={busyIndex !== null || oldRecommendationWithOpenHypotheses}
                         aria-expanded={editingGoal === index}
                         onClick={() => {
                           setEditingGoal(editingGoal === index ? null : index);
                           if (editingGoal !== index) setGoalDraft(generatedGoal || { title: item.title, purpose: '', step: '', dueDay: '', criteria: '' });
                           setError('');
-                        }}><Target size={15} aria-hidden="true"/> {generatedGoal ? 'Изменить цель вручную' : 'Превратить в цель'}</button>
+                        }}><Target size={15} aria-hidden="true"/> {generatedGoal ? 'Изменить цель вручную' : 'Превратить в цель'}</button>}
                     </>
                   )}
                   {status === 'accepted' && !decision?.goalRemovedAt && onOpenGoals && (
@@ -326,7 +325,7 @@ export default function InteractionResult({
                 </>
               )}
             </div>
-            {onDecision && isSaved && goalGate.allowed && status !== 'accepted' && (
+            {onDecision && isSaved && goalGate.allowed && !generatedGoal && status !== 'accepted' && (
               <AnimatedRegion open={editingGoal === index}>
               <form className="reflect-interaction-goal-form"
                 onSubmit={event => {

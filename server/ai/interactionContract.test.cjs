@@ -492,3 +492,14 @@ test("A6 complete model goal is paired with one eligible recommendation; no inve
   assert.equal(off.body.text.format.schema.properties.goalCandidates.maxItems,0);
   assert.throws(()=>parseInteraction(fixture(payload),off.settings,off.classification),{code:"invalid-provider-response"});
 });
+
+
+test("A6 goal workspace distinguishes goal outcome from first action in the provider prompt",()=>{
+  const req=buildRequest("Составь конкретный план получения предоплаты за оставшиеся 105 минут.",enabled);
+  assert.equal(req.classification.explicitPlan,true);
+  const system=req.body.input[0].content;
+  assert.match(system,/измеримое условие достижения САМОЙ ЦЕЛИ, не шага/);
+  assert.match(system,/отправка напоминания является первым шагом, а не достижением цели/);
+  assert.match(system,/Не придумывай сумму второй предоплаты/);
+  assert.match(system,/распределяет оставшееся время/);
+});

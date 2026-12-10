@@ -617,7 +617,9 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
         return <AISettings key={userId} userId={userId} sessions={sessions}/>;
       case 'goals':
         return <>
-          <GoalSuggestions sessions={sessions} onOpenSession={selectSession}/>
+          <GoalSuggestions key={userId} sessions={sessions} userId={userId}
+            onNewGoalId={() => newGoalId(userId)} onOpenGoals={goalId => setFocusGoalId(goalId || null)}
+            onOpenSession={selectSession}/>
           <Goals key={userId}
             goals={goals}
             sessions={sessions}

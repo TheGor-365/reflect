@@ -6408,3 +6408,8 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
 .reflect-app .reflect-generated-goal { flex-basis: 100%; min-width: 0; width: 100%; padding: .75rem 0; display: grid; gap: .35rem; border-top: 1px solid var(--reflect-border); color: var(--reflect-ink); overflow-wrap: anywhere; }
 .reflect-app .reflect-generated-goal p { margin: 0; }
 .reflect-app .reflect-generated-goal small { color: var(--reflect-muted); }
+
+/* AI proposals are accepted in the existing Goals workspace. */
+.reflect-app .reflect-goal-suggestion-editor { grid-column: 1 / -1; min-width: 0; width: 100%; }
+.reflect-app .reflect-goal-suggestion-editor .reflect-inbox-decision-controls { width: 100%; }
+.reflect-app .reflect-goal-suggestion-editor .reflect-inbox-decision-controls button { margin-left: 0; }
