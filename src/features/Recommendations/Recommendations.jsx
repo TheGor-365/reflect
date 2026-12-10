@@ -4,7 +4,7 @@ import { isArchivedRecommendation } from '../Archive/archiveSelectors';
 import { ArrowUpRight, Lightbulb, MessageCircleQuestion } from 'lucide-react';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
-import { buildRecommendationInbox } from './recommendationInbox';
+import { buildRecommendationInbox, groupRecommendationInbox } from './recommendationInbox';
 import { applyRecommendationDecision } from '../Sessions/recommendationDecisions';
 import { recommendationGoalGate } from '../Sessions/recommendationGoalGate';
 import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
@@ -234,6 +234,7 @@ export default function Recommendations({
   const archivedCount = inbox.recommendations.filter(isArchivedRecommendation).length;
   const activeClarifications = inbox.clarifications.filter(item => !item.sourceSessionArchived);
   const freshClarifications = activeClarifications.filter(item => !item.hasLaterUserTurn);
+  const groups = groupRecommendationInbox(shown, archiveView ? [] : activeClarifications);
   return (
     <section className="reflect-recommendation-inbox" aria-label="Рекомендации Reflect">
       <header className="reflect-inbox-header">
@@ -257,8 +258,9 @@ export default function Recommendations({
         <p>Здесь отображаются предложения и уточнения из сохранённых сеансов.
           Предложения не становятся фактами или целями без вашего решения.</p>
         <p>Новые уточнения учитываются в счётчике. После продолжения диалога вопрос остаётся видимым, но ответ не считается подтверждённым.
-          Сначала идут предложения без решения, затем более свежие.
-          Это сортировка, а не оценка важности темы.</p>
+          Карточки собраны по исходному сеансу. Внутри сеанса сначала предложения без решения,
+          затем уточнения и история решений. Сеансы упорядочены по свежести показанных записей,
+          а не по важности темы.</p>
       </SmoothDisclosure>
       {!pending.length && !decided.length &&
         !(activeClarifications.length && !archiveView) ? (
@@ -270,41 +272,34 @@ export default function Recommendations({
         </div>
       ) : (
         <>
-          {!archiveView && activeClarifications.length > 0 && (
-            <section className="reflect-inbox-group" aria-labelledby="reflect-inbox-clarify">
-              <h3 id="reflect-inbox-clarify"><MessageCircleQuestion size={20} aria-hidden="true" />
-                Уточнения</h3>
+          {groups.map(group => (
+            <section key={group.id} className="reflect-inbox-session"
+              aria-labelledby={`reflect-inbox-session-${group.id}`}>
+              <header className="reflect-inbox-session-header">
+                <div className="reflect-inbox-session-identity">
+                  <span className="reflect-inbox-session-label"><ReflectContentIcon kind="session" size={16}/> Сеанс</span>
+                  <h3 id={`reflect-inbox-session-${group.id}`}>{group.title}</h3>
+                  <div className="reflect-inbox-session-counts" aria-label="Статистика сеанса">
+                    <span><strong>{group.pending.length}</strong> к рассмотрению</span>
+                    {!archiveView && <span><strong>{group.clarifications.filter(item => !item.hasLaterUserTurn).length}</strong> новых уточнений</span>}
+                    {!archiveView && group.clarifications.some(item => item.hasLaterUserTurn) &&
+                      <span>{group.clarifications.filter(item => item.hasLaterUserTurn).length} прежних уточнений</span>}
+                    <span><strong>{group.decided.length}</strong> в истории</span>
+                  </div>
+                </div>
+                <SourceButton item={group.latest} onOpenSession={onOpenSession}>Открыть сеанс</SourceButton>
+              </header>
+          {group.pending.length > 0 && (
+            <section className="reflect-inbox-group" aria-labelledby={`reflect-inbox-pending-${group.id}`}>
+              <h4 id={`reflect-inbox-pending-${group.id}`}><Lightbulb size={20} aria-hidden="true" />
+                К рассмотрению</h4>
               <ol className="reflect-inbox-list">
-                {activeClarifications.map(item => (
-                  <li key={item.id} className="reflect-inbox-card reflect-inbox-card--clarify">
-                    <span className="reflect-inbox-state">
-                      <MessageCircleQuestion size={16} aria-hidden="true"/>
-                      {item.hasLaterUserTurn ? 'Диалог продолжен · ответ не подтверждён' : 'Нужно уточнение'}
-                    </span>
-                    <p className="reflect-inbox-question">{item.question}</p>
-                    <SourceContext item={item}/>
-                    <div className="reflect-inbox-footer">
-                      <small>{item.sessionTitle}</small>
-                      <SourceButton item={item} onOpenSession={onOpenSession}>
-                        Ответить в сеансе
-                      </SourceButton>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </section>
-          )}
-          {pending.length > 0 && (
-            <section className="reflect-inbox-group" aria-labelledby="reflect-inbox-pending">
-              <h3 id="reflect-inbox-pending"><Lightbulb size={20} aria-hidden="true" />
-                К рассмотрению</h3>
-              <ol className="reflect-inbox-list">
-                {pending.map(item => (
+                {group.pending.map(item => (
                   <li key={item.id} className="reflect-inbox-card">
                     <span className="reflect-inbox-state">
                       {statusText[item.status]}
                     </span>
-                    <h4>{item.title}</h4>
+                    <h5>{item.title}</h5>
                     <p>{item.rationale}</p>
                     <SourceContext item={item}/>
                     {onSetArchived && !item.sourceSessionArchived && <ArchiveAction archived={archiveView}
@@ -315,7 +310,6 @@ export default function Recommendations({
                       session={sessions.find(source => source.id === item.sessionId)}
                       onNewGoalId={onNewGoalId} onOpenGoals={onOpenGoals}/>}
                     <div className="reflect-inbox-footer">
-                      <small>{item.sessionTitle}</small>
                       <SourceButton item={item} onOpenSession={onOpenSession}>
                         Обсудить или принять
                       </SourceButton>
@@ -325,20 +319,43 @@ export default function Recommendations({
               </ol>
             </section>
           )}
-          {decided.length > 0 && (
-            <section className="reflect-inbox-group" aria-labelledby="reflect-inbox-decided">
-              <h3 id="reflect-inbox-decided">
+          {!archiveView && group.clarifications.length > 0 && (
+            <section className="reflect-inbox-group" aria-labelledby={`reflect-inbox-clarify-${group.id}`}>
+              <h4 id={`reflect-inbox-clarify-${group.id}`}><MessageCircleQuestion size={20} aria-hidden="true" />
+                Уточнения</h4>
+              <ol className="reflect-inbox-list">
+                {group.clarifications.map(item => (
+                  <li key={item.id} className="reflect-inbox-card reflect-inbox-card--clarify">
+                    <span className="reflect-inbox-state">
+                      <MessageCircleQuestion size={16} aria-hidden="true"/>
+                      {item.hasLaterUserTurn ? 'Диалог продолжен · ответ не подтверждён' : 'Нужно уточнение'}
+                    </span>
+                    <p className="reflect-inbox-question">{item.question}</p>
+                    <SourceContext item={item}/>
+                    <div className="reflect-inbox-footer">
+                      <SourceButton item={item} onOpenSession={onOpenSession}>
+                        Ответить в сеансе
+                      </SourceButton>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          )}
+          {group.decided.length > 0 && (
+            <section className="reflect-inbox-group" aria-labelledby={`reflect-inbox-decided-${group.id}`}>
+              <h4 id={`reflect-inbox-decided-${group.id}`}>
                 <ReflectContentIcon kind="recommendation" size={20}/>
                 История решений
-              </h3>
+              </h4>
               <ol className="reflect-inbox-list">
-                {decided.map(item => (
+                {group.decided.map(item => (
                   <li key={item.id} className="reflect-inbox-card reflect-inbox-card--decided">
                     <span className="reflect-inbox-state">
                       <ReflectContentIcon kind="recommendation" size={16}/>
                       {statusText[item.status]}
                     </span>
-                    <h4>{item.title}</h4>
+                    <h5>{item.title}</h5>
                     <SourceContext item={item}/>
                     {onSetArchived && !item.sourceSessionArchived && <ArchiveAction archived={archiveView}
                       subject={`рекомендация «${item.title}»`}
@@ -350,7 +367,6 @@ export default function Recommendations({
                         onNewGoalId={onNewGoalId} onOpenGoals={onOpenGoals}/>
                     )}
                     <div className="reflect-inbox-footer">
-                      <small>{item.sessionTitle}</small>
                       <SourceButton item={item} onOpenSession={onOpenSession}/>
                       {item.status === 'accepted' && onOpenGoals && (
                         <button type="button" className="reflect-inbox-source"
@@ -365,6 +381,8 @@ export default function Recommendations({
               </ol>
             </section>
           )}
+            </section>
+          ))}
         </>
       )}
     </section>

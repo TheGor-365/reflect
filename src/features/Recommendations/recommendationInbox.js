@@ -100,3 +100,30 @@ export function buildRecommendationInbox(sessions = []) {
     clarifications.filter(x => !x.sourceSessionArchived && !x.hasLaterUserTurn).length;
   return { recommendations, clarifications, pendingCount };
 }
+
+/** Presentation only: group already filtered, source-linked items by stable session ID.
+ * Never merge equal titles or infer a source from text. Preserve item order inside each status.
+ */
+export function groupRecommendationInbox(recommendations, clarifications) {
+  const groups = new Map();
+  for (const [items, kind] of [[recommendations, 'recommendations'], [clarifications, 'clarifications']]) {
+    for (const item of items) {
+      let group = groups.get(item.sessionId);
+      if (!group) {
+        group = { id: item.sessionId, title: item.sessionTitle,
+          pending: [], decided: [], clarifications: [], latest: item };
+        groups.set(item.sessionId, group);
+      }
+      const date = item.date?.getTime() ?? 0;
+      const latestDate = group.latest.date?.getTime() ?? 0;
+      if (date > latestDate || (date === latestDate && item.id.localeCompare(group.latest.id) < 0)) {
+        group.latest = item;
+      }
+      if (kind === 'clarifications') group.clarifications.push(item);
+      else if (item.status === 'pending') group.pending.push(item);
+      else group.decided.push(item);
+    }
+  }
+  return [...groups.values()].sort((a, b) =>
+    (b.latest.date?.getTime() ?? 0) - (a.latest.date?.getTime() ?? 0) || a.id.localeCompare(b.id));
+}

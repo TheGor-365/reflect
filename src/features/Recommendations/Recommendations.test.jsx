@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import Recommendations from './Recommendations';
 
 vi.mock('../Sessions/recommendationDecisions', () => ({
@@ -74,4 +74,35 @@ test('R139 B4 keeps historical question visible without counting it as new', () 
   expect(screen.getByLabelText('Статистика рекомендаций')).toHaveTextContent('0 новых уточнений');
   fireEvent.click(screen.getByRole('button', { name: 'Ответить в сеансе' }));
   expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('r139-session', 'a1');
+});
+
+
+test('A6 groups by exact session identity, keeps related pending and historical items together and preserves source links', () => {
+  const onOpenSession = vi.fn();
+  const sessionA = {...sessions[0], title: 'Одинаковое название',
+    chatHistory: [...sessions[0].chatHistory,
+      {id:'u2',role:'user',content:'Следующий шаг'},
+      {id:'a2',role:'assistant',interaction:{...structured, clarifyingQuestion:'Уточнить срок?',
+        recommendationCandidates:[{...structured.recommendationCandidates[0], title:'Проверить оплату'}]}}],
+    recommendationDecisions:{'r-a2-0':{status:'saved'}}};
+  const sessionB = {id:'other-source',title:'Одинаковое название',chatHistory:[
+    {id:'u3',role:'user',content:'Другая задача'},
+    {id:'a3',role:'assistant',interaction:{...structured,recommendationCandidates:[
+      {...structured.recommendationCandidates[0],title:'Другой план'}]}}]};
+  render(<Recommendations sessions={[sessionA,sessionB]} onOpenSession={onOpenSession}/>);
+  const groups = screen.getAllByRole('region',{name:'Одинаковое название'});
+  expect(groups).toHaveLength(2);
+  const a = groups.find(group=>within(group).queryByText('Назначить день публикации'));
+  const b = groups.find(group=>within(group).queryByText('Другой план'));
+  expect(a).not.toBe(b);
+  expect(within(a).getByText('Проверить оплату')).toBeInTheDocument();
+  expect(within(a).getByText('Уточнить срок?')).toBeInTheDocument();
+  expect(within(a).getByLabelText('Статистика сеанса')).toHaveTextContent('1 к рассмотрению');
+  expect(within(a).getByLabelText('Статистика сеанса')).toHaveTextContent('1 новых уточнений');
+  expect(within(a).getByLabelText('Статистика сеанса')).toHaveTextContent('1 в истории');
+  expect(within(b).queryByText('Проверить оплату')).not.toBeInTheDocument();
+  fireEvent.click(within(b).getByRole('button',{name:'Открыть сеанс'}));
+  expect(onOpenSession).toHaveBeenLastCalledWith('other-source','a3');
+  fireEvent.click(within(a).getByRole('button',{name:'Обсудить или принять'}));
+  expect(onOpenSession).toHaveBeenLastCalledWith('saved-source','assistant-1');
 });
