@@ -214,3 +214,17 @@ test("A6 V2 explicit plan keeps evidence and material unknowns distinct",()=>{
   assert.equal(req.body.text.format.schema.properties.evidenceClaims.maxItems,2);
   assert.equal(req.body.store,false);
 });
+
+test("A6 V2 inherits eligible goal draft schema and source-bound parsed output",()=>{
+  const prefs={...settings,recommendationsEnabled:true};
+  const given="Составь конкретный план действий на оставшиеся 45 минут.";
+  const req=v2.buildRequest(given,prefs);
+  assert.equal(req.body.text.format.schema.properties.goalCandidates.maxItems,1);
+  const goal={title:"Уточнить условия за 45 минут",purpose:"",step:"Отправить запрос",
+    criteria:"Ответ или отсутствие ответа зафиксированы",dueDay:"",sourceRefs:["current-message"]};
+  const result=v2.parseInteraction(payload({stage:"synthesize",clarifyingQuestion:"",
+    clarificationSlot:"none",unknowns:[],safetyFlags:[],evidenceClaims:[],
+    recommendationCandidates:[{title:"Уточнить условия",rationale:"Запрошен план",sourceRefs:["current-message"]}],
+    goalCandidates:[goal]}),req.settings,req.classification,{...attempt(),message:given});
+  assert.deepEqual(result.goalCandidates,[goal]);
+});

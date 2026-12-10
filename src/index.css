@@ -6403,3 +6403,8 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
 @media (prefers-reduced-motion: reduce) {
   .reflect-app .reflect-preference-menu--motion { transition: none !important; }
 }
+
+/* A6 complete model proposal: existing semantic tokens, no new palette. */
+.reflect-app .reflect-generated-goal { flex-basis: 100%; min-width: 0; width: 100%; padding: .75rem 0; display: grid; gap: .35rem; border-top: 1px solid var(--reflect-border); color: var(--reflect-ink); overflow-wrap: anywhere; }
+.reflect-app .reflect-generated-goal p { margin: 0; }
+.reflect-app .reflect-generated-goal small { color: var(--reflect-muted); }

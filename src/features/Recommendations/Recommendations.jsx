@@ -8,6 +8,8 @@ import ReflectContentIcon from '../../components/common/ReflectContentIcon';
 import { buildRecommendationInbox, groupRecommendationInbox } from './recommendationInbox';
 import { applyRecommendationDecision } from '../Sessions/recommendationDecisions';
 import { recommendationGoalGate } from '../Sessions/recommendationGoalGate';
+import { readGeneratedGoalDraft } from '../Sessions/generatedGoalDraft';
+import GeneratedGoalPreview from '../Sessions/GeneratedGoalPreview';
 import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
 import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 
@@ -81,6 +83,7 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
     reviews: session?.hypothesisReviews
   });
   const canCreateGoal = Boolean(userId && typeof onNewGoalId === 'function' && gate.allowed);
+  const generatedGoal = readGeneratedGoalDraft(message?.interaction,item.index);
   const confirmation = {
     saved: 'Идея сохранена', postponed: 'Идея отложена',
     dismissed: 'Идея отклонена', goal: 'Цель подтверждена и связана с сеансом'
@@ -165,11 +168,22 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
             <button type="button" disabled={busy || !userId}
               onClick={() => void decide('dismissed')}>Не подходит</button>
           )}
+          {generatedGoal && gate.allowed && <GeneratedGoalPreview draft={generatedGoal}/>}
+          {generatedGoal && gate.allowed && (
+            <button type="button" disabled={busy || !canCreateGoal}
+              onClick={() => void decide('goal',generatedGoal)}>Создать цель AI</button>
+          )}
+          {gate.allowed && !generatedGoal && <p className="reflect-inbox-goal-gate">
+            В исходном ответе нет готовой AI-цели. Можно уточнить её в диалоге или создать вручную.
+          </p>}
           <button type="button" ref={manualGoalTrigger}
             disabled={busy || !canCreateGoal || !['pending', 'saved', 'postponed'].includes(item.status)}
             aria-expanded={editingGoal}
-            onClick={() => { setEditingGoal(value => !value); setError(''); }}>
-            Превратить в цель
+            onClick={() => {
+              if (!editingGoal && generatedGoal) setGoalDraft(generatedGoal);
+              setEditingGoal(value => !value); setError('');
+            }}>
+            {generatedGoal ? 'Изменить цель вручную' : 'Превратить в цель'}
           </button>
           {!gate.allowed && (
             <p className="reflect-inbox-goal-gate" role="status">

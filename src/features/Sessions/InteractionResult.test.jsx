@@ -167,3 +167,16 @@ it('A6 shows exact saved unknowns and includes them in an editable clarification
   expect(onCompose.mock.calls[0][0]).toMatch(/Мой ответ и исправления: $/);
   expect(onDecision).not.toHaveBeenCalled();
 });
+
+it('A6 session uses persisted model goal fields directly and keeps explicit owner action',async()=>{
+  const onDecision=vi.fn().mockResolvedValue({status:'accepted',goalId:'goal-a'});
+  const draft={title:'Сравнить условия',purpose:'',step:'Записать условия',
+    criteria:'Получено два сравнимых предложения',dueDay:'',sourceRefs:['current-message']};
+  render(<InteractionResult messageId="assistant-a" isSaved onDecision={onDecision}
+    interaction={{...base,stage:'synthesize',clarifyingQuestion:'',unknowns:[],insights:[],
+      goalCandidates:[draft]}}/>);
+  expect(onDecision).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button',{name:'Создать цель AI'}));
+  expect(onDecision).toHaveBeenCalledExactlyOnceWith(0,'goal',
+    {title:draft.title,purpose:'',step:draft.step,criteria:draft.criteria,dueDay:''});
+});

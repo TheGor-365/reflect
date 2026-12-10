@@ -25,11 +25,11 @@ const t1 = "Мне предложили работу в небольшой ко�
 const t2 = "Три недели не могу закончить сайт. Начинаю менять дизайн вместо того, чтобы опубликовать. Хочу выпустить MVP за десять дней, но свободен только по вечерам";
 const t4 = "Сегодня был тяжёлый день. Я просто хочу записать, что меня расстроило, не нужно давать решение";
 
-test("structured goal schema matches PRODUCT-02 fail-closed policy", () => {
+test("structured goal schema admits only complete linked proposals, not writes", () => {
   const plan = buildRequest(t2, enabled);
   const schema = plan.body.text.format.schema;
-  assert.equal(schema.properties.goalCandidates.maxItems, 0);
-  assert.match(plan.body.input[0].content, /goalCandidates ВСЕГДА \[\]/);
+  assert.equal(schema.properties.goalCandidates.maxItems, 1);
+  assert.match(plan.body.input[0].content, /НЕ разрешение на запись/);
   assert.throws(() => parseInteraction(fixture({
     intent: "plan", stage: "synthesize", clarifyingQuestion: "",
     goalCandidates: [{ title: "Запуск MVP", sourceRefs: ["current-message"] }]
@@ -411,7 +411,7 @@ test("A6 live correction and follow-up explicitly request useful plans without w
     assert.equal(req.classification.recommendationEligible, true);
     assert.match(req.body.input[0].content, /в answer дай конкретные приоритетные действия/);
     assert.match(req.body.input[0].content, /Не подменяй план пересказом, гипотезами или очередным вопросом/);
-    assert.equal(req.body.text.format.schema.properties.goalCandidates.maxItems, 0);
+    assert.equal(req.body.text.format.schema.properties.goalCandidates.maxItems, 1);
     const response = parseInteraction(fixture({
       intent:"plan", stage:"synthesize", clarifyingQuestion:"",
       answer:"Сначала свяжитесь с готовым к оплате клиентом, затем уточните условия второго контакта.",
@@ -461,11 +461,34 @@ test("A6 recovered clarification template still requires a plan and distinguishe
   assert.match(system, /unknowns — только конкретные существенные пробелы/);
   assert.match(system, /Не скрывай реальный существенный пробел ради карточки/);
   assert.doesNotMatch(system, /диагностический для ситуации \(не медицинский\) вопрос/);
-  assert.equal(req.body.text.format.schema.properties.goalCandidates.maxItems, 0);
+  assert.equal(req.body.text.format.schema.properties.goalCandidates.maxItems, 1);
   const result = parseInteraction(fixture({intent:"plan",stage:"synthesize",clarifyingQuestion:"",unknowns:["Не подтверждена доступность перевода"],recommendationCandidates:[]}),req.settings,req.classification);
   assert.deepEqual(result.unknowns, ["Не подтверждена доступность перевода"]);
   assert.deepEqual(result.goalCandidates, []);
   const nonplan = buildRequest("Почему я тревожусь перед встречей?",enabled);
   assert.match(nonplan.body.input[0].content,/диагностический для ситуации/);
   assert.doesNotMatch(nonplan.body.input[0].content,/unknowns — только конкретные существенные пробелы/);
+});
+
+test("A6 complete model goal is paired with one eligible recommendation; no invented deadline or gate bypass", () => {
+  const req = buildRequest("Составь конкретный план действий на оставшиеся 45 минут.", {...enabled,interactionMode:"coach"});
+  const recommendation = {title:"Уточнить условия",rationale:"Владелец просит план",sourceRefs:["current-message"]};
+  const goal = {title:"Уточнить условия за 45 минут",purpose:"Получить ясный следующий шаг",
+    step:"Отправить один запрос",criteria:"Получен ответ или зафиксировано отсутствие ответа",
+    dueDay:"",sourceRefs:["current-message"]};
+  const payload = {intent:"plan",stage:"synthesize",clarifyingQuestion:"",unknowns:[],
+    insights:[],safetyFlags:[],recommendationCandidates:[recommendation],goalCandidates:[goal]};
+  const parse = patch => parseInteraction(fixture({...payload,...patch}),req.settings,req.classification);
+  assert.deepEqual(parse({}).goalCandidates,[goal]);
+  assert.deepEqual(parse({unknowns:["Неясно условие"]}).goalCandidates,[]);
+  assert.deepEqual(parse({insights:["Возможно, причина иная"]}).goalCandidates,[]);
+  assert.deepEqual(parse({stage:"clarify",clarifyingQuestion:"Какое условие?"}).goalCandidates,[]);
+  assert.deepEqual(parse({safetyFlags:["support-needed"]}).goalCandidates,[]);
+  assert.throws(()=>parse({goalCandidates:[{...goal,step:""}]}),{code:"invalid-provider-response"});
+  assert.throws(()=>parse({goalCandidates:[{...goal,dueDay:"2026-02-30"}]}),{code:"invalid-provider-response"});
+  assert.throws(()=>parse({goalCandidates:[{...goal,sourceRefs:[]}]}),{code:"invalid-provider-response"});
+  assert.throws(()=>parse({recommendationCandidates:[]}),{code:"invalid-provider-response"});
+  const off=buildRequest("Составь конкретный план.",{...enabled,interactionMode:"support"});
+  assert.equal(off.body.text.format.schema.properties.goalCandidates.maxItems,0);
+  assert.throws(()=>parseInteraction(fixture(payload),off.settings,off.classification),{code:"invalid-provider-response"});
 });

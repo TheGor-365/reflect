@@ -59,7 +59,7 @@ const addedRules = [
   "хуже обоснован. Не пересказывай уже данные факты как утверждения AI.",
   "Если человек хочет только выговориться — ни вопросов, ни советов.",
   "unknowns — то, чего нельзя надёжно узнать из текущего текста;",
-  "не выдавай догадку за проверенную причину. Никогда не создавай цель."
+  "не выдавай догадку за проверенную причину. Полная цель — только предложение, не запись."
 ].join("\n");
 
 function buildRequest(message, rawSettings, consentedContext = null) {
@@ -78,13 +78,17 @@ function buildRequest(message, rawSettings, consentedContext = null) {
             "учитывай уже названные владельцем условия из разрешённого контекста,",
             "не путай неизвестный будущий результат с отсутствием условий для следующего шага.",
             "Не добавляй вопрос вместо безопасного обратимого плана. Эти указания не меняют",
-            "дословность evidenceClaims текущего сообщения, серверные категории или запрет автоматической цели."
+            "дословность evidenceClaims текущего сообщения, серверные категории или необходимость согласия на запись цели."
           ].join("\n") : "") },
         ...base.body.input.slice(1)
       ],
       text: { format: {
         type: "json_schema", name: "reflect_interaction_v2",
-        strict: true, schema
+        strict: true, schema: {
+          ...schema, properties: { ...schema.properties,
+            goalCandidates: base.body.text.format.schema.properties.goalCandidates
+          }
+        }
       } }
     }
   });
@@ -143,6 +147,7 @@ function parseInteraction(text, settings, classification, {
 
   return Object.freeze({
     ...parsed, version: VERSION,
+    goalCandidates: evidence.disputedSlots.length ? [] : parsed.goalCandidates,
     evidenceClaims: Object.freeze(claims),
     clarificationSlot: raw.clarificationSlot,
     // All three lists are from a validated, private owner session, NOT model.

@@ -81,6 +81,19 @@ const candidate = {
   },
   required: ["title", "rationale", "sourceRefs"]
 };
+const goalCandidate = {
+  type: "object", additionalProperties: false,
+  properties: {
+    title: short(120), purpose: short(350), step: short(240),
+    criteria: short(350), dueDay: short(10),
+    sourceRefs: list({ type: "string", enum: ["current-message"] }, 1)
+  },
+  required: ["title", "purpose", "step", "criteria", "dueDay", "sourceRefs"]
+};
+const goalDraftAllowed = (settings, classification) =>
+  settings.recommendationsEnabled === true &&
+  classification?.recommendationEligible === true &&
+  modePolicy(settings.interactionMode || "reflection")?.allowRecommendationCards === true;
 const schema = Object.freeze({
   type: "object", additionalProperties: false,
   properties: {
@@ -91,11 +104,8 @@ const schema = Object.freeze({
     clarifyingQuestion: short(220),
     insights: list(short(240)),
     recommendationCandidates: list(candidate, 1),
-    // Product-02 goals are not wired to owner approval yet. Never ask xAI to
-    // generate a field that parseInteraction always rejects (hard 502).
-    goalCandidates: list({ type: "object", additionalProperties: false,
-      properties: { title: short(120), sourceRefs: list({ type: "string", enum: ["current-message"] }, 1) },
-      required: ["title", "sourceRefs"] }, 0),
+    // A complete proposal paired with the single recommendation; never a write authorization.
+    goalCandidates: list(goalCandidate, 1),
     sourceRefs: list({ type: "string", enum: ["current-message"] }, 1),
     unknowns: list(short(160)),
     safetyFlags: list({ type: "string", enum: ["support-needed", "uncertain", "none"] }, 2)
@@ -205,8 +215,18 @@ const prompt = (settings, classification, hasConsentedHistory = false) => [
     : ["Не утверждай, что помнишь предыдущие сообщения: передано ТОЛЬКО текущее сообщение."]),
   "sourceRefs всегда только current-message — это слова пользователя, НЕ внешний проверенный источник.",
   "Кандидаты рекомендаций — предложения, не факты и не разрешения на запись.",
-  "Пока нет подтверждённой механики принятия целей: goalCandidates ВСЕГДА [];",
-  "пользователь может запросить цель, но обсуждай её только как предложение в answer.",
+  ...(goalDraftAllowed(settings, classification) ? [
+    "Если есть одна обоснованная рекомендация, stage=synthesize, нет существенных unknowns,",
+    "открытого вопроса, непроверенных гипотез или флагов риска, сформируй один goalCandidates.",
+    "Это готовая цель для этой же единственной рекомендации, НЕ разрешение на запись.",
+    "title — конкретный результат; purpose — зачем (или пустая строка); step — первый",
+    "выполнимый проверяемый шаг; criteria — измеримое условие успеха, не обещание результата.",
+    "dueDay — только явно известная календарная дата YYYY-MM-DD или пустая строка.",
+    "Относительный срок (например 45 минут) сохрани в title/step/criteria, не выдумывай дату.",
+    "sourceRefs ровно [current-message]. Не выдумывай факты, сроки, платежи или завершение.",
+    "Без подходящей рекомендации, при неопределённости, вопросе, гипотезах или риске goalCandidates=[].",
+    "Сохранение цели требует действия владельца; не заявляй, что она уже создана."
+  ] : ["goalCandidates ВСЕГДА []; обсуждай цели только в answer, не создавай карточку."]),
   "Для каждого текстового поля пиши ЗАКОНЧЕННОЕ предложение. Не обрывай слово,",
   "мысль или цитату на середине. Сохраняй естественное обращение на выбранные «ты/вы».",
   "Поле insight — желательно не более 180 символов (жёсткий лимит схемы 240).",
@@ -238,7 +258,11 @@ function buildRequest(message, rawSettings, consentedContext = null) {
       store: false,
       max_output_tokens: MAX_STRUCTURED_OUTPUT_TOKENS,
       text: { format: { type: "json_schema", name: "reflect_interaction_v1",
-        strict: true, schema } }
+        strict: true, schema: {
+          ...schema, properties: { ...schema.properties,
+            goalCandidates: list(goalCandidate, goalDraftAllowed(settings, classification) ? 1 : 0)
+          }
+        } } }
     },
     settings, classification
   });
@@ -252,6 +276,21 @@ function arrayOk(x, max, check) {
 }
 function refsOk(x) {
   return arrayOk(x, 1, r => r === "current-message");
+}
+function validDueDay(value) {
+  if (value === "") return true;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value + "T00:00:00.000Z");
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0,10) === value;
+}
+function goalText(value, max, empty = false) {
+  return textOk(value, max, empty) && !/[\u0000-\u001f\u007f]/.test(value);
+}
+function validGoal(c) {
+  return plain(c) && Object.keys(c).length === 6 &&
+    goalText(c.title,120) && goalText(c.purpose,350,true) &&
+    goalText(c.step,240) && goalText(c.criteria,350) &&
+    validDueDay(c.dueDay) && refsOk(c.sourceRefs) && c.sourceRefs.length === 1;
 }
 function parseInteraction(text, settings, classification) {
   let x;
@@ -271,9 +310,7 @@ function parseInteraction(text, settings, classification) {
       !arrayOk(x.recommendationCandidates, 1, c =>
         plain(c) && Object.keys(c).length === 3 && textOk(c.title, 120) &&
         textOk(c.rationale, 350) && refsOk(c.sourceRefs)) ||
-      !arrayOk(x.goalCandidates, 1, c =>
-        plain(c) && Object.keys(c).length === 2 && textOk(c.title, 120) &&
-        refsOk(c.sourceRefs))) fail();
+      !arrayOk(x.goalCandidates, 1, validGoal)) fail();
   const question = x.clarifyingQuestion.trim();
   if ((question.length > 0) !== (x.stage === "clarify") ||
       (question && !/[?？]$/.test(question)) ||
@@ -283,7 +320,8 @@ function parseInteraction(text, settings, classification) {
         (x.intent !== "vent" || question || x.recommendationCandidates.length ||
          x.goalCandidates.length)) ||
       (x.recommendationCandidates.length && !x.recommendationCandidates[0].sourceRefs.length) ||
-      x.goalCandidates.length) fail(); // goal creation is reserved for PRODUCT-02
+      (x.goalCandidates.length && (!goalDraftAllowed(settings,classification) ||
+        x.recommendationCandidates.length !== 1))) fail();
   // Fail-safe promotion gate: the model cannot create a new actionable card
   // from unverified explanations or open-ended personal inquiry. Preserve
   // the harmless answer/alternatives but discard any accidental candidate.
@@ -291,6 +329,11 @@ function parseInteraction(text, settings, classification) {
   const recommendationCandidates = classification?.recommendationEligible &&
     modePolicy(settings.interactionMode || "reflection")?.allowRecommendationCards
     ? x.recommendationCandidates : [];
-  return Object.freeze({ ...x, clarifyingQuestion: question, recommendationCandidates });
+  // Retain the useful response, but never expose a draft with unresolved premises.
+  const goalCandidates = recommendationCandidates.length === 1 &&
+    x.intent === "plan" && x.stage === "synthesize" && !question &&
+    x.unknowns.length === 0 && x.insights.length === 0 &&
+    !x.safetyFlags.some(flag => flag !== "none") ? x.goalCandidates : [];
+  return Object.freeze({ ...x, clarifyingQuestion: question, recommendationCandidates, goalCandidates });
 }
 module.exports = { VERSION, schema, normalizeSettings, preflight, buildRequest, parseInteraction };

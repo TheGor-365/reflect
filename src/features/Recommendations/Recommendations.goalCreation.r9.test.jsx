@@ -187,3 +187,26 @@ test('A6 manual goal form retains DOM and hides controls on cancel', () => {
   expect(screen.getByRole('textbox', {name: 'Название цели'})).toBe(input);
   expect(applyRecommendationDecision).not.toHaveBeenCalled();
 });
+
+test('A6 persisted AI goal can be created directly without manual field entry', async () => {
+  vi.mocked(applyRecommendationDecision).mockResolvedValue({status:'accepted',goalId:'goal-local-1'});
+  const draft={title:'Проверить MVP',purpose:'Получить отзыв',step:'Назначить встречу',
+    criteria:'Получен один письменный отзыв',dueDay:'',sourceRefs:['current-message']};
+  render(<Recommendations sessions={makeSessions({...baseInteraction,goalCandidates:[draft]})} {...props}/>);
+  expect(screen.getByText(draft.criteria,{exact:false})).toBeInTheDocument();
+  expect(applyRecommendationDecision).not.toHaveBeenCalled();
+  expect(screen.queryByRole('textbox',{name:'Название цели'})).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:'Создать цель AI'}));
+  await waitFor(()=>expect(applyRecommendationDecision).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({action:'goal',goalTitle:draft.title,goalStep:draft.step,
+      goalPurpose:draft.purpose,goalCriteria:draft.criteria,goalDueDay:''})));
+});
+test('A6 blocked source cannot be turned into an AI goal even with a complete stored draft',()=>{
+  const draft={title:'Проверить MVP',purpose:'',step:'Назначить встречу',
+    criteria:'Получен отзыв',dueDay:'',sourceRefs:['current-message']};
+  render(<Recommendations sessions={makeSessions({...baseInteraction,
+    unknowns:['Неясно условие'],goalCandidates:[draft]})} {...props}/>);
+  expect(screen.queryByRole('button',{name:'Создать цель AI'})).not.toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'Изменить цель вручную'})).toBeDisabled();
+  expect(applyRecommendationDecision).not.toHaveBeenCalled();
+});

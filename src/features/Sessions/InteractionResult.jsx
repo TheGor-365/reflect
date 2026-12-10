@@ -5,6 +5,9 @@ import { BookmarkPlus, CalendarClock, CheckCircle2, CircleX,
 import { HYPOTHESIS_GRADES } from './hypothesisReviewModel';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import AnimatedCollapse from '../../components/common/AnimatedCollapse';
+import AnimatedRegion from '../../components/common/AnimatedRegion';
+import { readGeneratedGoalDraft } from './generatedGoalDraft';
+import GeneratedGoalPreview from './GeneratedGoalPreview';
 import { recommendationGoalGate } from './recommendationGoalGate';
 import { isSupportedInteraction, INTERACTION_V2, EVIDENCE_SLOT_LABELS }
   from './interactionVersions';
@@ -233,6 +236,7 @@ export default function InteractionResult({
       {candidates.map((item, index) => {
         const decision = messageId ? decisions[`r-${messageId}-${index}`] : null;
         const status = decision?.status;
+        const generatedGoal = readGeneratedGoalDraft(interaction,index);
         if (status === 'dismissed' && reconsiderIndex !== index) {
           return (
             <section className="reflect-interaction-section" key={index}
@@ -250,6 +254,10 @@ export default function InteractionResult({
             <strong>{item.title}</strong>
             <p>{item.rationale}</p>
             <small>Предложение Reflect</small>
+            {status !== 'accepted' && goalGate.allowed && generatedGoal &&
+              <GeneratedGoalPreview draft={generatedGoal}/>}
+            {status !== 'accepted' && goalGate.allowed && !generatedGoal &&
+              <p>В исходном ответе нет готовой AI-цели. Можно уточнить её в диалоге или создать вручную.</p>}
             {oldRecommendationWithOpenHypotheses && <p
               className="reflect-hypothesis-uncertainty" role="status">
               Цель пока недоступна: {goalGate.reason}
@@ -297,14 +305,19 @@ export default function InteractionResult({
                         onClick={() => decide(index, 'postponed')}><CalendarClock size={15} aria-hidden="true"/> Отложить</button>}
                       <button type="button" disabled={busyIndex !== null}
                         onClick={() => decide(index, 'dismissed')}><CircleX size={15} aria-hidden="true"/> Не подходит</button>
+                      {generatedGoal && goalGate.allowed && <button type="button"
+                        disabled={busyIndex !== null}
+                        onClick={() => decide(index,'goal',generatedGoal)}>
+                        <Target size={15} aria-hidden="true"/> Создать цель AI
+                      </button>}
                       <button type="button"
                         disabled={busyIndex !== null || oldRecommendationWithOpenHypotheses}
                         aria-expanded={editingGoal === index}
                         onClick={() => {
                           setEditingGoal(editingGoal === index ? null : index);
-                          setGoalDraft({ title: item.title, purpose: '', step: '', dueDay: '', criteria: '' });
+                          if (editingGoal !== index) setGoalDraft(generatedGoal || { title: item.title, purpose: '', step: '', dueDay: '', criteria: '' });
                           setError('');
-                        }}><Target size={15} aria-hidden="true"/> Превратить в цель</button>
+                        }}><Target size={15} aria-hidden="true"/> {generatedGoal ? 'Изменить цель вручную' : 'Превратить в цель'}</button>
                     </>
                   )}
                   {status === 'accepted' && !decision?.goalRemovedAt && onOpenGoals && (
@@ -313,7 +326,8 @@ export default function InteractionResult({
                 </>
               )}
             </div>
-            {onDecision && isSaved && editingGoal === index && status !== 'accepted' && (
+            {onDecision && isSaved && goalGate.allowed && status !== 'accepted' && (
+              <AnimatedRegion open={editingGoal === index}>
               <form className="reflect-interaction-goal-form"
                 onSubmit={event => {
                   event.preventDefault();
@@ -353,6 +367,7 @@ export default function InteractionResult({
                 <button type="button" disabled={busyIndex !== null}
                   onClick={() => setEditingGoal(null)}><Undo2 size={15} aria-hidden="true"/> Отмена</button>
               </form>
+              </AnimatedRegion>
             )}
           </section>
         );
