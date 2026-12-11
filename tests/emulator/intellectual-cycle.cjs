@@ -374,7 +374,7 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
    const all=page.getByRole("button",{name:"Все сеансы",exact:true});
    const search=page.getByRole("button",{name:"Открыть полный список сеансов",exact:true});
    const a=await all.boundingBox(),b=await search.boundingBox();
-   assert.ok(a&&b&&Math.abs(a.height-b.height)<=1&&a.x+a.width<=b.x+1,"sidebar controls align without overlap");
+   assert.ok(a&&b&&Math.abs(a.height-b.height)<=1&&Math.abs(a.y-b.y)<=1&&a.x+a.width<=b.x+1,"sidebar controls align without overlap: "+JSON.stringify({all:a,search:b}));
    assert.equal(await all.evaluate(el=>getComputedStyle(el).textDecorationLine),"none");
    assert.equal(await all.locator("svg").getAttribute("aria-hidden"),"true");
    console.log("SIDEBAR_LIBRARY_BUTTON_GEOMETRY_PASS");

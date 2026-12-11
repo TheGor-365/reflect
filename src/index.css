@@ -6317,9 +6317,13 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
   display: inline-flex; align-items: center; justify-content: flex-end;
   flex: none; gap: 4px;
 }
-.reflect-session-library-link {
+.reflect-session-history-actions > .reflect-session-picker-trigger {
+  box-sizing: border-box; height: 26px; min-height: 26px;
   display: inline-flex; align-items: center; justify-content: center;
-  gap: 5px; min-height: 26px; padding: 5px 7px;
+  line-height: 14px; padding-block: 0;
+}
+.reflect-session-library-link {
+  gap: 5px; padding-inline: 7px;
   font-size: 11px; font-weight: 650; text-decoration: none;
 }
 .reflect-session-library-link > svg { flex: none; }
@@ -6327,7 +6331,7 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
 .reflect-session-library-link:focus-visible { color: var(--reflect-accent); }
 .reflect-session-picker-trigger--icon {
   display: inline-flex; align-items: center; justify-content: center;
-  padding: 5px; min-width: 26px; min-height: 26px;
+  padding-inline: 5px; min-width: 26px;
 }
 
 /* Recommendations: reuse Diary's actual rail, heading marker, event markers
