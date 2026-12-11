@@ -6413,3 +6413,24 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
 .reflect-app .reflect-goal-suggestion-editor { grid-column: 1 / -1; min-width: 0; width: 100%; }
 .reflect-app .reflect-goal-suggestion-editor .reflect-inbox-decision-controls { width: 100%; }
 .reflect-app .reflect-goal-suggestion-editor .reflect-inbox-decision-controls button { margin-left: 0; }
+
+/* Goals workspace: shared Diary rail per real source, no enclosing surface. */
+.reflect-app .reflect-goal-source-group { display:grid; min-width:0; gap:16px; }
+.reflect-app .reflect-goal-source-group--standalone { margin-block:8px 24px; }
+.reflect-app .reflect-goal-source-heading { position:relative; }
+.reflect-app .reflect-goal-source-group .reflect-goal-suggestions {
+  width:100%; margin:0; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none;
+}
+.reflect-app .reflect-goal-source-group .reflect-goal-suggestions h4 {font-size:.9rem; font-weight:700; color:var(--reflect-muted);}
+.reflect-app .reflect-goal-source-group .reflect-goal-suggestions ol {margin:10px 0 0; gap:14px;}
+.reflect-app .reflect-goal-source-group .reflect-goal-suggestions li.reflect-goal-proposal-card {
+  padding:clamp(13px,2vw,19px); background:var(--reflect-card); border:1px solid var(--reflect-hairline); border-radius:14px;
+}
+.reflect-app .reflect-goal-proposal-card .reflect-goal-suggestion-main {min-width:0;}
+.reflect-app .reflect-goal-proposal-card .reflect-generated-goal {order:-1; padding:12px 0; border-top:0;}
+.reflect-app .reflect-goal-proposal-card .reflect-generated-goal > p:first-of-type {font-size:1.05rem; font-weight:750; color:var(--reflect-ink);}
+.reflect-app .reflect-goal-proposal-card .reflect-goal-primary {background:var(--reflect-accent); color:var(--reflect-bg); border-color:transparent;}
+.reflect-app .reflect-goal-source-group .reflect-goal-outcome-note {font-size:.8rem; color:var(--reflect-muted); margin:8px 0;}
+.reflect-app .reflect-goal-create-heading {display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:6px; margin-bottom:10px;}
+.reflect-app .reflect-goal-create-heading span {font-size:.78rem; color:var(--reflect-muted);}
+@media(max-width:640px){.reflect-app .reflect-goal-source-group {gap:12px;}}

@@ -16,7 +16,6 @@ import Mindspace from './features/Mindspace/Mindspace';
 import AISettings from './features/AISettings/AISettings';
 import { currentTabFromLocation, pushTabToHistory } from './navigation/tabRoute';
 import Goals from './features/Goals/Goals';
-import GoalSuggestions from './features/Goals/GoalSuggestions';
 import Sessions from './features/Sessions/Sessions';
 import Recommendations from './features/Recommendations/Recommendations';
 import { isArchivedRecord } from './features/Archive/archiveSelectors';
@@ -616,11 +615,7 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
       case 'aiSettings':
         return <AISettings key={userId} userId={userId} sessions={sessions}/>;
       case 'goals':
-        return <>
-          <GoalSuggestions key={userId} sessions={sessions} userId={userId}
-            onNewGoalId={() => newGoalId(userId)} onOpenGoals={goalId => setFocusGoalId(goalId || null)}
-            onOpenSession={selectSession}/>
-          <Goals key={userId}
+        return <Goals key={userId}
             goals={goals}
             sessions={sessions}
             userId={userId}
@@ -630,8 +625,8 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
             onOpenSession={selectSession}
             onOpenGoalReturn={openGoalReturn}
             focusGoalId={focusGoalId}
-          />
-        </>;
+            onOpenGoals={goalId => setFocusGoalId(goalId || null)}
+          />;
       case 'sessionSchema':
         return <SessionSchema 
           sessions={sessions} 

@@ -1,5 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ArchiveAction from '../Archive/ArchiveAction';
+import GoalSuggestions, { buildGoalSuggestionItems } from './GoalSuggestions';
+import { groupGoalWorkspace } from './goalWorkspaceGroups';
+import ReflectContentIcon from '../../components/common/ReflectContentIcon';
 import { isArchivedRecord } from '../Archive/archiveSelectors';
 import {
   CalendarDays, Check, CirclePause, ClipboardList, Pencil, Plus, SlidersHorizontal,
@@ -147,7 +150,7 @@ function GoalCard({
           <div className="reflect-goal-type">
             {goal.type === 'reflection' ? <Sparkles size={16} /> : <ClipboardList size={16} />}
             {goal.type === 'reflection' ? 'Рефлексия' : 'Задачи'}
-            {goal.sessionTitle && <span>· {goal.sessionTitle}</span>}
+            <span>· {goal.sessionId ? 'Цель сеанса' : 'Самостоятельная цель'}</span>
           </div>
           <h4>{goal.text || 'Цель без названия'}</h4>
           {goal.purpose && <p className="reflect-goal-purpose">{goal.purpose}</p>}
@@ -227,6 +230,12 @@ function GoalCard({
         </div>
       )}
 
+      {goal.type !== 'reflection' && goal.successCriteria && (
+        <p className="reflect-goal-outcome-note">
+          {status === 'completed' ? 'Цель отмечена завершённой владельцем. Проверьте итог по критерию.' :
+            'Прогресс шагов не подтверждает достижение результата.'}
+        </p>
+      )}
       <div className="reflect-goal-status-actions" role="group" aria-label="Статус цели">
         {STATUS.map(([value, label]) => (
           <button key={value} type="button" disabled={busy}
@@ -365,7 +374,7 @@ function GoalCard({
 
 export default function Goals({
   goals = [], sessions = [], userId, onAppend, onFeedback,
-  onOpenSession, onOpenGoalReturn, onSetArchived, focusGoalId = null
+  onOpenSession, onOpenGoalReturn, onSetArchived, onOpenGoals, focusGoalId = null
 }) {
   const writer = useGoalWriter(userId);
   const [draft, setDraft] = useState(DEFAULT_DRAFT);
@@ -413,6 +422,8 @@ export default function Goals({
     { status: 'archive', title: 'Архив', items: visibleGoals.filter(isArchivedRecord) }
   ], [visibleGoals]);
   const currentGroup = groups.find(group => group.status === selectedStatus) || groups[0];
+  const proposals = useMemo(() => buildGoalSuggestionItems(sessions), [sessions]);
+  const workspaceGroups = groupGoalWorkspace(currentGroup.items, selectedStatus === 'active' ? proposals : [], sessions);
   useEffect(() => {
     if (!focusGoalId) return;
     const goal = visibleGoals.find(item => item.id === focusGoalId);
@@ -474,14 +485,57 @@ export default function Goals({
     }
   };
 
+  const renderGoal = goal => {
+            const source = sessions.find(session => session.id === goal.sessionId);
+            const decision = source?.recommendationDecisions?.[goal.sourceRecommendationKey];
+            const canOpenReturn = !isArchivedRecord(goal) &&
+              source && !isArchivedRecord(source) &&
+              goal.sourceType === 'user-accepted-ai-recommendation' &&
+              decision?.status === 'accepted' && !decision.goalRemovedAt &&
+              decision.goalId === goal.id &&
+              decision.assistantMessageId === goal.sourceAssistantMessageId;
+            const returnEntries = Array.isArray(source?.returnCheckIns)
+              ? source.returnCheckIns.filter(entry =>
+                entry?.type === 'return-check-in' &&
+                entry.author === 'user' &&
+                entry.goalId === goal.id &&
+                typeof entry.text === 'string'
+              ) : [];
+            if (selectedStatus === 'archive') return (
+              <article key={`${userId}:${goal.id}`} className="reflect-goal-card reflect-goal-archived"
+                aria-label={goal.text || 'Архивная цель'}>
+                <h4>{goal.text || 'Архивная цель'}</h4>
+                {goal.purpose && <p className="reflect-goal-purpose">{goal.purpose}</p>}
+                <p>Статус на момент архива: {STATUS.find(([key]) => key === statusOf(goal))?.[1] || 'Не указан'}</p>
+                {goal.checklistFeedback?.comment && <p className="reflect-goal-purpose">
+                  Ваш итог: {goal.checklistFeedback.comment}</p>}
+                {goal.sessionId && onOpenSession && <button type="button"
+                  onClick={() => onOpenSession(goal.sessionId, goal.sourceAssistantMessageId || null)}>
+                  Открыть исходный сеанс</button>}
+                {onSetArchived && <ArchiveAction archived subject={`цель «${goal.text}»`}
+                  onCommit={next => onSetArchived(goal.id, next)}/>}
+              </article>
+            );
+            return <GoalCard key={`${userId}:${goal.id}`}
+              goal={goal} userId={userId}
+              returnEntries={returnEntries}
+              onAppend={onAppend} onFeedback={onFeedback}
+              onSetArchived={onSetArchived}
+              onOpenSession={onOpenSession}
+              onOpenGoalReturn={canOpenReturn ? onOpenGoalReturn : undefined}
+              focused={goal.id === focusGoalId}/>;
+
+  };
+
   return (
     <section className="reflect-goals-workspace reflect-goals-focused" aria-label="Цели и задачи">
       <header className="reflect-goals-focus-header">
         <h2><Target size={19} aria-hidden="true" /> Ваши цели</h2>
-        <span aria-label="Количество целей">Всего {visibleGoals.length}</span>
+        <span aria-label="Количество целей">Всего {visibleGoals.length} · предложений {proposals.length}</span>
       </header>
 
-      <form onSubmit={submit} className="reflect-goals-creator reflect-goals-creator--compact">
+      <form onSubmit={submit} className="reflect-goals-creator reflect-goals-creator--compact" aria-label="Самостоятельная цель вручную">
+        <div className="reflect-goal-create-heading"><strong>Самостоятельная цель</strong><span>Ручное создание</span></div>
         <div className="reflect-goals-compose-row">
           <label className="sr-only" htmlFor="reflect-goal-name">Название цели</label>
           <input id="reflect-goal-name" type="text" required maxLength={240}
@@ -571,53 +625,43 @@ export default function Goals({
         id="reflect-goals-current-panel" role="tabpanel"
         aria-labelledby={'reflect-goals-tab-' + currentGroup.status}>
         <div key={selectedStatus} className="reflect-goals-column reflect-goals-column--animate">
-          {currentGroup.items.length === 0 && (
+          {workspaceGroups.length === 0 && (
             <p className="reflect-goals-empty">
               {selectedStatus === 'active'
                 ? 'Активных целей пока нет. Добавьте первую выше.'
                 : 'В этом разделе пока нет целей.'}
             </p>
           )}
-          {currentGroup.items.map(goal => {
-            const source = sessions.find(session => session.id === goal.sessionId);
-            const decision = source?.recommendationDecisions?.[goal.sourceRecommendationKey];
-            const canOpenReturn = !isArchivedRecord(goal) &&
-              source && !isArchivedRecord(source) &&
-              goal.sourceType === 'user-accepted-ai-recommendation' &&
-              decision?.status === 'accepted' && !decision.goalRemovedAt &&
-              decision.goalId === goal.id &&
-              decision.assistantMessageId === goal.sourceAssistantMessageId;
-            const returnEntries = Array.isArray(source?.returnCheckIns)
-              ? source.returnCheckIns.filter(entry =>
-                entry?.type === 'return-check-in' &&
-                entry.author === 'user' &&
-                entry.goalId === goal.id &&
-                typeof entry.text === 'string'
-              ) : [];
-            if (selectedStatus === 'archive') return (
-              <article key={`${userId}:${goal.id}`} className="reflect-goal-card reflect-goal-archived"
-                aria-label={goal.text || 'Архивная цель'}>
-                <h4>{goal.text || 'Архивная цель'}</h4>
-                {goal.purpose && <p className="reflect-goal-purpose">{goal.purpose}</p>}
-                <p>Статус на момент архива: {STATUS.find(([key]) => key === statusOf(goal))?.[1] || 'Не указан'}</p>
-                {goal.checklistFeedback?.comment && <p className="reflect-goal-purpose">
-                  Ваш итог: {goal.checklistFeedback.comment}</p>}
-                {goal.sessionId && onOpenSession && <button type="button"
-                  onClick={() => onOpenSession(goal.sessionId, goal.sourceAssistantMessageId || null)}>
-                  Открыть исходный сеанс</button>}
-                {onSetArchived && <ArchiveAction archived subject={`цель «${goal.text}»`}
-                  onCommit={next => onSetArchived(goal.id, next)}/>}
-              </article>
-            );
-            return <GoalCard key={`${userId}:${goal.id}`}
-              goal={goal} userId={userId}
-              returnEntries={returnEntries}
-              onAppend={onAppend} onFeedback={onFeedback}
-              onSetArchived={onSetArchived}
-              onOpenSession={onOpenSession}
-              onOpenGoalReturn={canOpenReturn ? onOpenGoalReturn : undefined}
-              focused={goal.id === focusGoalId}/>;
-          })}
+          {workspaceGroups.map(group => (
+            <section key={group.key}
+              className={`reflect-goal-source-group ${group.sessionId ? 'reflect-inbox-session reflect-diary-group' : 'reflect-goal-source-group--standalone'}`}
+              aria-label={group.sessionId ? 'Цели сеанса: ' + group.title : group.title}>
+              <header className="reflect-inbox-session-header reflect-goal-source-heading">
+                {group.sessionId && <span className="reflect-diary-day-marker" aria-hidden="true"/>}
+                <div className="reflect-inbox-session-identity">
+                  <span className="reflect-inbox-session-label">
+                    <ReflectContentIcon kind={group.sessionId ? 'session' : 'goal'} size={16}/>
+                    {group.sessionId ? 'Цели сеанса' : 'Без привязки к сеансу'}
+                  </span>
+                  <h3>{group.title}</h3>
+                  <div className="reflect-inbox-session-counts">
+                    <span>Сохранено: <strong>{group.goals.length}</strong></span>
+                    {group.proposals.length > 0 && <span>Предложения: <strong>{group.proposals.length}</strong></span>}
+                  </div>
+                </div>
+                {group.source && onOpenSession && <button type="button" className="reflect-inbox-source"
+                  onClick={() => onOpenSession(group.sessionId,null)}>Открыть сеанс</button>}
+              </header>
+              {group.goals.map(goal => <div key={goal.id} className={group.sessionId ? 'reflect-diary-event' : 'reflect-goal-standalone-entry'}>
+                {group.sessionId && <span className="reflect-diary-event-marker" data-kind="goal" aria-hidden="true"/>}
+                {renderGoal(goal)}
+              </div>)}
+              <GoalSuggestions items={group.proposals} userId={userId}
+                onNewGoalId={() => newGoalId(userId)}
+                onOpenGoals={id => {setSelectedStatus('active'); onOpenGoals?.(id);}}
+                onOpenSession={onOpenSession}/>
+            </section>
+          ))}
         </div>
       </section>
     </section>

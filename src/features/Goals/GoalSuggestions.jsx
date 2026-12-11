@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useId, useMemo } from 'react';
 import { ArrowUpRight } from 'lucide-react';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
@@ -14,18 +14,15 @@ import { isArchivedRecord, isArchivedRecommendation } from '../Archive/archiveSe
  * use the Goals workspace for complete model proposals and explicit linked save.
  * Legacy recommendations retain their original source navigation.
  */
-export default function GoalSuggestions({ sessions = [], userId, onNewGoalId, onOpenGoals, onOpenSession }) {
-  const inbox = useMemo(() => buildRecommendationInbox(sessions), [sessions]);
+export function buildGoalSuggestionItems(sessions = []) {
+  const inbox = buildRecommendationInbox(sessions);
   const candidates = inbox.recommendations.filter(item =>
     ['pending','saved','postponed'].includes(item.status) && !isArchivedRecommendation(item));
-  const currentSessions = useMemo(() => sessions.filter(s => !isArchivedRecord(s)), [sessions]);
-  const currentRecommendations = useMemo(() => inbox.recommendations.filter(item =>
-    !isArchivedRecommendation(item)), [inbox]);
-  const automaticDrafts = useMemo(() =>
-    buildDeepGoalDrafts(currentSessions, currentRecommendations),
-    [currentSessions, currentRecommendations]);
+  const currentSessions = sessions.filter(s => !isArchivedRecord(s));
+  const currentRecommendations = inbox.recommendations.filter(item => !isArchivedRecommendation(item));
+  const automaticDrafts = buildDeepGoalDrafts(currentSessions, currentRecommendations);
   const preparedIds = new Set(automaticDrafts.map(item => item.id));
-  const candidateItems = candidates.map(item => {
+  return candidates.map(item => {
     const session = currentSessions.find(candidate => candidate.id === item.sessionId);
     const assistant = session?.chatHistory?.find(turn =>
       turn?.role === 'assistant' && turn.id === item.assistantMessageId);
@@ -38,26 +35,32 @@ export default function GoalSuggestions({ sessions = [], userId, onNewGoalId, on
         reviews: session?.hypothesisReviews
       })
     };
-  }).filter(item => item.status === 'pending' || Boolean(item.generatedGoal));
+  }).filter(item => item.status === 'pending' || Boolean(item.generatedGoal)).map(item => ({...item, prepared: preparedIds.has(item.id)}));
+}
+
+export default function GoalSuggestions({ sessions = [], items, userId, onNewGoalId, onOpenGoals, onOpenSession }) {
+  const candidateItems = useMemo(() => items ?? buildGoalSuggestionItems(sessions), [items, sessions]);
+  const headingId = useId();
   if (!candidateItems.length) return null;
   return (
     <section className="reflect-goal-suggestions"
-      aria-labelledby="reflect-goal-suggestions-title">
+      aria-labelledby={headingId}>
       <header>
         <ReflectContentIcon kind="recommendation" size={19}/>
-        <h3 id="reflect-goal-suggestions-title">Предложения Reflect</h3>
+        <h4 id={headingId}>Предложения Reflect</h4>
         <span className="reflect-goal-suggestions-count">{candidateItems.length}</span>
       </header>
       <ol>
         {candidateItems.map(item => (
-          <li key={item.id}>
+          <li key={item.id} className="reflect-goal-proposal-card reflect-diary-event">
+            <span className="reflect-diary-event-marker" data-kind="goal" aria-hidden="true"/>
             <div className="reflect-goal-suggestion-main">
               <div>
                 <strong>{item.title}</strong>
-                <small>{item.sessionTitle}</small>
-                {preparedIds.has(item.id) && !item.generatedGoal && (
+                <small>{item.generatedGoal ? 'AI-цель · ожидает принятия' : 'Рекомендация · цель ещё не сформирована'}</small>
+                {item.prepared && !item.generatedGoal && (
                   <small className="reflect-auto-goal-draft">
-                    Черновик подготовлен автоматически · нужен ваш выбор
+                    Достаточно проработки для предложения · готовой AI-цели ещё нет
                   </small>
                 )}
                 {!item.gate.allowed && (

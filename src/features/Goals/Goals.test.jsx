@@ -388,3 +388,40 @@ test('C1 confirmed goal deletion is admitted and blocked if intent arrives in qu
     expect(removeGoal).not.toHaveBeenCalled();
   } finally {confirm.mockRestore();}
 });
+
+
+test('Goals workspace groups actual session IDs, keeps standalone goals separate and retains progress',()=>{
+  render(<Goals userId="synthetic-uid" sessions={[{id:'s1',title:'Одинаковый заголовок'},{id:'s2',title:'Одинаковый заголовок'}]}
+    goals={[{...goal,id:'g-a',text:'Первая цель',sessionId:'s1'},
+      {...goal,id:'g-b',text:'Вторая цель',sessionId:'s1'},
+      {...goal,id:'g-c',text:'Другой сеанс',sessionId:'s2'},
+      {...goal,id:'g-d',text:'Своя цель'}]}/>);
+  const linked=screen.getAllByRole('region',{name:'Цели сеанса: Одинаковый заголовок'});
+  expect(linked).toHaveLength(2);
+  expect(linked[0].querySelectorAll('.reflect-diary-event-marker')).toHaveLength(2);
+  expect(linked[0]).toHaveTextContent('Первая цель');
+  expect(linked[0]).toHaveTextContent('Вторая цель');
+  expect(linked[0]).not.toHaveTextContent('Другой сеанс');
+  expect(linked[1]).toHaveTextContent('Другой сеанс');
+  expect(screen.getByRole('region',{name:'Самостоятельные цели'})).toHaveTextContent('Своя цель');
+  expect(screen.getAllByRole('progressbar',{name:'Выполнено подзадач'})).toHaveLength(4);
+  expect(createGoal).not.toHaveBeenCalled();
+  expect(updateGoal).not.toHaveBeenCalled();
+});
+test('Goals groups stored AI proposal and active goal under the same rail and never shows pending proposals in completed filter',()=>{
+  const draft={title:'Проверить оплату',purpose:'Подтвердить результат',step:'Проверить счёт',criteria:'Деньги поступили',dueDay:'',sourceRefs:['current-message']};
+  const sessions=[{id:'s1',title:'Коммерческий тест',chatHistory:[
+    {id:'u1',role:'user',content:'Проверить поступление денег'},
+    {id:'a1',role:'assistant',interaction:{version:'reflect.interaction.v1',stage:'synthesize',intent:'plan',clarifyingQuestion:'',unknowns:[],insights:[],safetyFlags:['none'],recommendationCandidates:[{title:'Проверить счёт',rationale:'Ожидается оплата',sourceRefs:['current-message']}],goalCandidates:[draft]}}
+  ]}];
+  render(<Goals userId="synthetic-uid" sessions={sessions}
+    goals={[{...goal,id:'g-a',text:'Сохранённая цель',sessionId:'s1'}]}/>);
+  const group=screen.getByRole('region',{name:'Цели сеанса: Коммерческий тест'});
+  expect(group).toHaveTextContent('Сохранённая цель');
+  expect(group).toHaveTextContent(draft.title);
+  expect(group.querySelectorAll('.reflect-diary-event-marker')).toHaveLength(2);
+  expect(screen.getByRole('button',{name:'Создать цель AI'})).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('tab',{name:/Завершены/}));
+  expect(screen.queryByRole('button',{name:'Создать цель AI'})).not.toBeInTheDocument();
+  expect(createGoal).not.toHaveBeenCalled();
+});
