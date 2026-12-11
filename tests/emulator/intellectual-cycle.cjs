@@ -285,6 +285,108 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
   await goal.getByText(observation,{exact:true}).waitFor();
   await goal.getByText(nextStep,{exact:false}).waitFor();
   console.log("S2_PROGRESS_FOLLOWUP_PASS");
+  // Targeted qualification of the new icon-led review rows. Append only
+  // to this disposable S2 fixture; no provider, new goal or product write.
+  const reviewMeta=map({version:string("reflect.goal-review.v1"),goalId:string(id),
+   sourceAssistantMessageId:string("s2-new-a")});
+  const reviewTurn=(turnId,minute)=>map({...turn(turnId,"user","Synthetic saved goal review",minute).mapValue.fields,
+   goalReview:reviewMeta});
+  const reviewAnswer=(turnId,sourceId,content,minute,instructor)=>map({
+   ...turn(turnId,"assistant",content,minute).mapValue.fields,sourceTurnId:string(sourceId),
+   ...(instructor?{goalInstructorVersion:string("reflect.goal-instructor.v1")}:{})});
+  const reviewText="Synthetic instructor: first step complete; outcome not confirmed. Verify the actual result before closing the goal. ".repeat(3).trim();
+  const reviewHistory=[...final.chatHistory.arrayValue.values,
+   reviewTurn("s2-review-u1","04"),reviewAnswer("s2-review-a1","s2-review-u1","Synthetic historical assessment","05",false),
+   reviewTurn("s2-review-u2","06"),reviewAnswer("s2-review-a2","s2-review-u2",reviewText,"07",true)];
+  await request(url+"?updateMask.fieldPaths=chatHistory&currentDocument.exists=true",
+   {method:"PATCH",body:{fields:{chatHistory:array(reviewHistory)}}});
+  const reviewTrigger=goal.getByRole("button",{name:"Анализ Reflect (2)",exact:true});
+  await reviewTrigger.waitFor({state:"visible",timeout:30000});
+  async function detailGeometry(panel){
+   const geometry=await panel.locator(".reflect-detail-row").evaluateAll(rows=>rows.map(row=>{
+    const icon=row.querySelector(":scope > svg"),content=row.querySelector(":scope > .reflect-detail-row-content");
+    if(!icon||!content)return null;
+    const a=icon.getBoundingClientRect(),b=content.getBoundingClientRect(),r=row.getBoundingClientRect();
+    return {iconWidth:a.width,gap:b.left-a.right,top:a.top-b.top,
+     fits:b.right<=r.right+1&&b.width>0,hidden:icon.getAttribute("aria-hidden")};
+   }));
+   assert.ok(geometry.length>0,"actual detail rows present");
+   for(const g of geometry)assert.ok(g&&Math.abs(g.iconWidth-17)<=1&&Math.abs(g.gap-11)<=1&&
+    Math.abs(g.top-3)<=1&&g.fits&&g.hidden==="true","icon-left geometry and decorative semantics: "+JSON.stringify(g));
+  }
+  async function qualifyDisclosure(trigger,panel){
+   await page.emulateMedia({reducedMotion:"no-preference"});
+   assert.equal(await trigger.getAttribute("aria-expanded"),"false");
+   const samples=await trigger.evaluate(async el=>{
+    const body=document.getElementById(el.getAttribute("aria-controls"));
+    const sample=async()=>{
+     const values=[],start=performance.now();
+     while(performance.now()-start<440){await new Promise(resolve=>requestAnimationFrame(resolve));
+      values.push(body.getBoundingClientRect().height);}
+     return values;
+    };
+    const closed=body.getBoundingClientRect().height;
+    el.click();const opening=await sample();el.click();const closing=await sample();
+    el.click();await new Promise(resolve=>setTimeout(resolve,70));el.click();const reversed=await sample();
+    return {closed,opening,closing,reversed};
+   });
+   const full=samples.opening.at(-1);
+   assert.ok(samples.closed<1&&full>15&&samples.opening.some(v=>v>1&&v<full-1),"detail opening interpolates");
+   assert.ok(samples.closing.some(v=>v>1&&v<full-1)&&samples.closing.at(-1)<1,"detail closing interpolates");
+   assert.ok(samples.reversed.at(-1)<1,"rapid reversal settles closed");
+   await page.emulateMedia({reducedMotion:"reduce"});
+   await trigger.focus();await page.keyboard.press("Space");
+   assert.equal(await trigger.getAttribute("aria-expanded"),"true");
+   assert.equal(await panel.getAttribute("aria-hidden"),"false");
+   assert.equal(await panel.evaluate(el=>getComputedStyle(el).transitionDuration.split(",").every(v=>parseFloat(v)===0)),true);
+   await detailGeometry(panel);
+   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth<=2),"no horizontal page overflow");
+   await page.keyboard.press("Space");
+   assert.equal(await panel.getAttribute("aria-hidden"),"true");
+   assert.equal(await trigger.evaluate(el=>document.activeElement===el),true);
+  }
+  async function reviewMatrix(trigger,panel,marker){
+   for(const width of [1440,390]){
+    await page.setViewportSize({width,height:width===390?844:900});
+    for(const mode of ["dark","light"]){
+     await theme(mode);
+     await qualifyDisclosure(trigger,panel);
+     console.log(marker+" "+width+"-"+mode);
+    }
+   }
+  }
+  try{
+   const reviewPanel=goal.locator(".reflect-goal-review-log").filter({has:reviewTrigger}).locator(".reflect-disclosure-content");
+   await reviewMatrix(reviewTrigger,reviewPanel,"GOALS_INSTRUCTOR_DISCLOSURE_BROWSER_PASS");
+   await page.setViewportSize({width:1440,height:900});
+   await reviewTrigger.click();
+   const articles=reviewPanel.locator(".reflect-goal-review-entry");
+   assert.equal(await articles.count(),2);
+   assert.match(await articles.nth(0).innerText(),/Инструктор цели/);
+   assert.match(await articles.nth(1).innerText(),/Synthetic historical assessment/);
+   assert.doesNotMatch(await articles.nth(1).innerText(),/Инструктор цели/);
+   await articles.nth(0).getByRole("button",{name:"Открыть ответ Reflect",exact:true}).click();
+   const savedAnswer=page.getByRole("log",{name:"История сообщений"}).locator('[data-reflect-turn-id="s2-review-a2"]');
+   await savedAnswer.waitFor({state:"visible"});
+   const answerTrigger=savedAnswer.getByRole("button",{name:"Результат анализа",exact:true});
+   await reviewMatrix(answerTrigger,savedAnswer.locator(".reflect-disclosure-content"),"SESSIONS_INSTRUCTOR_DISCLOSURE_BROWSER_PASS");
+   await page.setViewportSize({width:1440,height:900});
+   const all=page.getByRole("button",{name:"Все сеансы",exact:true});
+   const search=page.getByRole("button",{name:"Открыть полный список сеансов",exact:true});
+   const a=await all.boundingBox(),b=await search.boundingBox();
+   assert.ok(a&&b&&Math.abs(a.height-b.height)<=1&&a.x+a.width<=b.x+1,"sidebar controls align without overlap");
+   assert.equal(await all.evaluate(el=>getComputedStyle(el).textDecorationLine),"none");
+   assert.equal(await all.locator("svg").getAttribute("aria-hidden"),"true");
+   console.log("SIDEBAR_LIBRARY_BUTTON_GEOMETRY_PASS");
+   const unchanged=await read();
+   assert.deepEqual(unchanged.chatHistory.arrayValue.values,reviewHistory,"read-only UI leaves saved transcript unchanged");
+   assert.equal((await linkedGoals()).length,1,"review does not duplicate goal");
+  }finally{
+   await page.setViewportSize({width:1440,height:900});
+   await theme(originalTheme);
+   await page.emulateMedia({reducedMotion:originalMotion?"reduce":null});
+  }
+
   console.log("C1_S2_SYNTHETIC_INTELLECTUAL_CYCLE_PASS");
  }finally{
   try{
