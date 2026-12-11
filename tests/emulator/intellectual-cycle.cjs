@@ -356,7 +356,7 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
    }
   }
   try{
-   const reviewPanel=goal.locator(".reflect-goal-review-log").filter({has:reviewTrigger}).locator(".reflect-disclosure-content");
+   const reviewPanel=goal.locator(".reflect-goal-review-log:not(.reflect-goal-return-log) > .reflect-disclosure-content");
    await reviewMatrix(reviewTrigger,reviewPanel,"GOALS_INSTRUCTOR_DISCLOSURE_BROWSER_PASS");
    await page.setViewportSize({width:1440,height:900});
    await reviewTrigger.click();
