@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ArchiveAction from '../Archive/ArchiveAction';
+import ReflectDatePicker from '../../components/common/ReflectDatePicker';
 import GoalSuggestions, { buildGoalSuggestionItems } from './GoalSuggestions';
 import { groupGoalWorkspace } from './goalWorkspaceGroups';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
@@ -197,10 +198,8 @@ function GoalCard({
             <textarea rows={2} maxLength={1000} value={editDraft.purpose}
               onChange={e => setEditDraft(v => ({ ...v, purpose: e.target.value }))} />
           </label>
-          <label>Срок выполнения <span>(необязательно)</span>
-            <input type="date" value={editDraft.dueDay}
-              onChange={e => setEditDraft(v => ({ ...v, dueDay: e.target.value }))} />
-          </label>
+          <ReflectDatePicker label="Срок выполнения (необязательно)" value={editDraft.dueDay}
+            disabled={busy} onChange={dueDay => setEditDraft(v => ({ ...v, dueDay }))}/>
           <div className="reflect-goal-controls">
             <button type="submit" disabled={busy} className="reflect-goal-primary"><Check size={15}/> Сохранить</button>
             <button type="button" onClick={() => setEditing(false)} disabled={busy}>Отмена</button>
@@ -578,10 +577,8 @@ export default function Goals({
                   value={draft.purpose} onChange={event =>
                     setDraft(value => ({ ...value, purpose: event.target.value }))} />
               </label>
-              <label>Срок <span>(необязательно)</span>
-                <input type="date" value={draft.dueDay} onChange={event =>
-                  setDraft(value => ({ ...value, dueDay: event.target.value }))}/>
-              </label>
+              <ReflectDatePicker label="Срок (необязательно)" value={draft.dueDay}
+                onChange={dueDay => setDraft(value => ({ ...value, dueDay }))}/>
             </div>
             {draft.type === 'checklist' && (
               <div className="reflect-goals-draft-steps">

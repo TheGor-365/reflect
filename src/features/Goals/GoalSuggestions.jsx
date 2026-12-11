@@ -1,5 +1,5 @@
 import React, { useId, useMemo } from 'react';
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight, CircleAlert } from 'lucide-react';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import { buildRecommendationInbox } from '../Recommendations/recommendationInbox';
@@ -57,30 +57,25 @@ export default function GoalSuggestions({ sessions = [], items, userId, onNewGoa
             <div className="reflect-goal-suggestion-main">
               <div>
                 <strong>{item.title}</strong>
-                <small>{item.generatedGoal ? 'AI-цель · ожидает принятия' : 'Рекомендация · цель ещё не сформирована'}</small>
-                {item.prepared && !item.generatedGoal && (
-                  <small className="reflect-auto-goal-draft">
-                    Достаточно проработки для предложения · готовой AI-цели ещё нет
-                  </small>
-                )}
+                {!item.generatedGoal && item.gate.allowed && <small>Рекомендация</small>}
                 {!item.gate.allowed && (
-                  <small className="reflect-auto-goal-draft" role="status">
-                    Цель пока недоступна: {item.gate.reason}
-                  </small>
+                  <div className="reflect-goal-blocked" role="status">
+                    <CircleAlert size={20} aria-hidden="true"/>
+                    <span>Цель пока недоступна: {item.gate.code === 'unknown' ? 'Уточните неизвестные обстоятельства в сеансе.' : item.gate.reason}</span>
+                  </div>
                 )}
               </div>
             </div>
             <SmoothDisclosure label="Вспомнить контекст предложения"
               iconKind="information" className="reflect-goal-suggestion-context">
               <p><ReflectContentIcon kind="session" size={15}/>
-                Сеанс: <strong>{item.sessionTitle}</strong></p>
+                <strong>{item.sessionTitle}</strong></p>
               {item.sourceExcerpt && (
-                <blockquote>Вы писали: «{item.sourceExcerpt}
+                <blockquote>«{item.sourceExcerpt}
                   {item.sourceExcerpt.length >= 260 ? '…' : ''}»</blockquote>
               )}
               <p><ReflectContentIcon kind="recommendation" size={15}/>
-                Почему Reflect предложил это: {item.rationale}</p>
-              <small>Это предложение AI, а не созданная вами цель.</small>
+                {item.rationale}</p>
             </SmoothDisclosure>
             <button type="button"
               onClick={() => onOpenSession?.(item.sessionId, item.assistantMessageId)}>

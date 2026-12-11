@@ -6,6 +6,7 @@ import { HYPOTHESIS_GRADES } from './hypothesisReviewModel';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import AnimatedCollapse from '../../components/common/AnimatedCollapse';
 import AnimatedRegion from '../../components/common/AnimatedRegion';
+import ReflectDatePicker from '../../components/common/ReflectDatePicker';
 import { readGeneratedGoalDraft } from './generatedGoalDraft';
 import { recommendationGoalGate } from './recommendationGoalGate';
 import { isSupportedInteraction, INTERACTION_V2, EVIDENCE_SLOT_LABELS }
@@ -348,11 +349,8 @@ export default function InteractionResult({
                     disabled={busyIndex !== null}
                     onChange={event => setGoalDraft(value => ({ ...value, step: event.target.value }))}/>
                 </label>
-                <label>Срок (необязательно)
-                  <input type="date" value={goalDraft.dueDay}
-                    disabled={busyIndex !== null}
-                    onChange={event => setGoalDraft(value => ({ ...value, dueDay: event.target.value }))}/>
-                </label>
+                <ReflectDatePicker label="Срок (необязательно)" value={goalDraft.dueDay}
+                  disabled={busyIndex !== null} onChange={dueDay => setGoalDraft(value => ({ ...value, dueDay }))}/>
                 <label>Как я пойму, что цель достигнута?
                   <textarea required maxLength={500} rows={2} value={goalDraft.criteria}
                     disabled={busyIndex !== null}

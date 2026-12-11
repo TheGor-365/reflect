@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ArchiveAction from '../Archive/ArchiveAction';
 import { isArchivedRecommendation } from '../Archive/archiveSelectors';
-import { ArrowUpRight, Lightbulb, MessageCircleQuestion } from 'lucide-react';
+import { ArrowUpRight, Lightbulb, MessageCircleQuestion, BookmarkPlus, Clock, X, Pencil, Sparkles, Check, Target, ListChecks, Flag, CircleAlert, Compass } from 'lucide-react';
+import ReflectDatePicker from '../../components/common/ReflectDatePicker';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import AnimatedRegion from '../../components/common/AnimatedRegion';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
@@ -31,9 +32,9 @@ function SourceContext({ item }) {
     <SmoothDisclosure className="reflect-inbox-context"
       label="Источник и контекст" iconKind="session">
       <p><ReflectContentIcon kind="session" size={15}/>
-        Сеанс: <strong>{item.sessionTitle}</strong></p>
+        <strong>{item.sessionTitle}</strong></p>
       {item.sourceExcerpt ? (
-        <blockquote>Ваше сообщение: «{item.sourceExcerpt}
+        <blockquote>«{item.sourceExcerpt}
           {item.sourceExcerpt.length >= 260 ? '…' : ''}»</blockquote>
       ) : <p>Исходное сообщение доступно в сохранённом сеансе.</p>}
     </SmoothDisclosure>
@@ -150,50 +151,52 @@ export function RecommendationDecisionControls({ item, session, userId, onNewGoa
           </p>
           {savedAction === 'goal' && confirmedGoalId && onOpenGoals && (
             <button type="button" onClick={() => onOpenGoals(confirmedGoalId)}>
-              Открыть цели
+              <Target size={16} aria-hidden="true"/>Открыть цели
             </button>
           )}
         </>
       ) : (
         <>
+          {generatedGoal && gate.allowed && goalWorkspace && <GeneratedGoalPreview draft={generatedGoal}/>}
+          <div className="reflect-goal-action-row">
           {(isPending || isPostponed) && (
             <button type="button" disabled={busy || !userId}
-              onClick={() => void decide('saved')}>Сохранить идею</button>
+              onClick={() => void decide('saved')}><BookmarkPlus size={16} aria-hidden="true"/>Сохранить идею</button>
           )}
           {(isPending || isSaved) && (
             <button type="button" disabled={busy || !userId}
-              onClick={() => void decide('postponed')}>Отложить</button>
+              onClick={() => void decide('postponed')}><Clock size={16} aria-hidden="true"/>Отложить</button>
           )}
           {(isPending || isSaved || isPostponed) && (
             <button type="button" disabled={busy || !userId}
-              onClick={() => void decide('dismissed')}>Не подходит</button>
+              onClick={() => void decide('dismissed')}><X size={16} aria-hidden="true"/>Не подходит</button>
           )}
-          {generatedGoal && gate.allowed && goalWorkspace && <GeneratedGoalPreview draft={generatedGoal}/>}
+          {(!generatedGoal || goalWorkspace || !gate.allowed) && <button type="button" ref={manualGoalTrigger}
+            disabled={busy || !canCreateGoal || !['pending', 'saved', 'postponed'].includes(item.status)}
+            aria-expanded={editingGoal} className="reflect-goal-edit-trigger"
+            onClick={() => {
+              if (!editingGoal && generatedGoal) setGoalDraft(generatedGoal);
+              setEditingGoal(value => !value); setError('');
+            }}>
+            <Pencil size={16} aria-hidden="true"/>{generatedGoal ? 'Изменить цель вручную' : 'Превратить в цель'}
+          </button>}
           {generatedGoal && gate.allowed && goalWorkspace && (
-            <button type="button" className="reflect-goal-primary" disabled={busy || !canCreateGoal}
-              onClick={() => void decide('goal',generatedGoal)}>Создать цель AI</button>
+            <button type="button" className="reflect-goal-primary reflect-goal-ai-action" disabled={busy || !canCreateGoal || editingGoal}
+              onClick={() => void decide('goal',generatedGoal)}><Sparkles size={16} aria-hidden="true"/>Создать цель AI</button>
           )}
+          </div>
           {generatedGoal && gate.allowed && !goalWorkspace && (
             <>
               <p className="reflect-inbox-goal-gate">Reflect AI подготовил цель. Просмотр и принятие — в разделе «Цели».</p>
-              {onOpenGoals && <button type="button" onClick={() => onOpenGoals(null)}>Перейти в цели</button>}
+              {onOpenGoals && <button type="button" onClick={() => onOpenGoals(null)}><Target size={16} aria-hidden="true"/>Перейти в цели</button>}
             </>
           )}
           {gate.allowed && !generatedGoal && <p className="reflect-inbox-goal-gate">
             В исходном ответе нет готовой AI-цели. Можно уточнить её в диалоге или создать вручную.
           </p>}
-          {(!generatedGoal || goalWorkspace || !gate.allowed) && <button type="button" ref={manualGoalTrigger}
-            disabled={busy || !canCreateGoal || !['pending', 'saved', 'postponed'].includes(item.status)}
-            aria-expanded={editingGoal}
-            onClick={() => {
-              if (!editingGoal && generatedGoal) setGoalDraft(generatedGoal);
-              setEditingGoal(value => !value); setError('');
-            }}>
-            {generatedGoal ? 'Изменить цель вручную' : 'Превратить в цель'}
-          </button>}
           {!gate.allowed && (
             <p className="reflect-inbox-goal-gate" role="status">
-              Создание цели пока недоступно: {gate.reason}
+              <CircleAlert size={18} aria-hidden="true"/> Создание цели пока недоступно: {gate.reason}
             </p>
           )}
           {!gate.allowed && Array.isArray(item.unknowns) && item.unknowns.length > 0 && (
@@ -205,37 +208,35 @@ export function RecommendationDecisionControls({ item, session, userId, onNewGoa
             <AnimatedRegion open={editingGoal} className="reflect-inbox-goal-region">
             <form className="reflect-interaction-goal-form reflect-inbox-goal-form"
               onSubmit={event => { event.preventDefault(); void decide('goal', goalDraft); }}>
-              <p>Цель появится только после подтверждения. Нужны конкретный первый шаг и проверяемый критерий.</p>
-              <label>Название цели
+              <h5 className="reflect-goal-form-heading"><Pencil size={17} aria-hidden="true"/>{generatedGoal ? 'Изменить цель вручную' : 'Превратить в цель'}</h5>
+              <label><span className="reflect-goal-field-label"><Target size={16} aria-hidden="true"/>Название цели</span>
                 <input required maxLength={240} disabled={busy}
                   value={goalDraft.title}
                   onChange={event => setGoalDraft(previous => ({ ...previous, title: event.target.value }))}/>
               </label>
-              <label>Зачем это нужно? (необязательно)
+              <label><span className="reflect-goal-field-label"><Compass size={16} aria-hidden="true"/>Зачем это нужно? (необязательно)</span>
                 <textarea maxLength={1000} rows={2} disabled={busy}
                   value={goalDraft.purpose}
                   onChange={event => setGoalDraft(previous => ({ ...previous, purpose: event.target.value }))}/>
               </label>
-              <label>Первый проверяемый шаг
+              <label><span className="reflect-goal-field-label"><ListChecks size={16} aria-hidden="true"/>Первый проверяемый шаг</span>
                 <input required maxLength={240} disabled={busy}
                   value={goalDraft.step}
                   onChange={event => setGoalDraft(previous => ({ ...previous, step: event.target.value }))}/>
               </label>
-              <label>Срок (необязательно)
-                <input type="date" disabled={busy} value={goalDraft.dueDay}
-                  onChange={event => setGoalDraft(previous => ({ ...previous, dueDay: event.target.value }))}/>
-              </label>
-              <label>Как я пойму, что цель достигнута?
+              <ReflectDatePicker label="Срок (необязательно)" disabled={busy} value={goalDraft.dueDay}
+                onChange={dueDay => setGoalDraft(previous => ({ ...previous, dueDay }))}/>
+              <label><span className="reflect-goal-field-label"><Flag size={16} aria-hidden="true"/>Как я пойму, что цель достигнута?</span>
                 <textarea required maxLength={500} rows={2} disabled={busy}
                   value={goalDraft.criteria}
                   onChange={event => setGoalDraft(previous => ({ ...previous, criteria: event.target.value }))}/>
               </label>
-              <button type="submit" disabled={busy || !goalDraft.title.trim() ||
+              <div className="reflect-goal-action-row reflect-goal-form-actions"><button type="submit" className="reflect-goal-primary" disabled={busy || !goalDraft.title.trim() ||
                   !goalDraft.step.trim() || !goalDraft.criteria.trim()}>
-                {busy ? 'Создаём…' : 'Подтвердить создание цели'}
+                <Check size={16} aria-hidden="true"/>{busy ? 'Создаём…' : 'Подтвердить создание цели'}
               </button>
               <button type="button" disabled={busy}
-                onClick={() => { manualGoalTrigger.current?.focus(); setEditingGoal(false); setError(''); }}>Отмена</button>
+                onClick={() => { manualGoalTrigger.current?.focus(); setEditingGoal(false); setError(''); }}><X size={16} aria-hidden="true"/>Отмена</button></div>
             </form>
             </AnimatedRegion>
           )}

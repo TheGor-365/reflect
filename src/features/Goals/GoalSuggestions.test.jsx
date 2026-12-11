@@ -157,3 +157,20 @@ test('A6 Goals can correct a model criterion in the optional prefilled manual ed
   expect(screen.getByRole('textbox',{name:'Как я пойму, что цель достигнута?'})).toHaveValue(generated.criteria);
   expect(screen.getByRole('textbox',{name:'Первый проверяемый шаг'})).toHaveValue(generated.step);
 });
+
+
+test('Goals polish uses structured rubrics, selected editor and final AI action without redundant prose',()=>{
+  const {container}=render(<GoalSuggestions sessions={generatedSessions()} userId="owner-a" onNewGoalId={()=> 'goal-one'}/>);
+  const trigger=screen.getByRole('button',{name:'Изменить цель вручную'});
+  const create=screen.getByRole('button',{name:'Создать цель AI'});
+  expect(create.parentElement.lastElementChild).toBe(create);
+  expect(container.querySelectorAll('.reflect-goal-rubric')).toHaveLength(3);
+  expect(screen.queryByText(/Будет сохранена после вашего действия|AI-цель · ожидает принятия|Цель появится только после подтверждения|Это предложение AI/)).not.toBeInTheDocument();
+  fireEvent.click(trigger);
+  expect(trigger).toHaveAttribute('aria-expanded','true');
+  expect(create).toBeDisabled();
+  expect(container.querySelector('input[type="date"]')).toBeNull();
+  fireEvent.click(screen.getByRole('button',{name:'Отмена'}));
+  expect(trigger).toHaveAttribute('aria-expanded','false');
+  expect(create).not.toBeDisabled();
+});
