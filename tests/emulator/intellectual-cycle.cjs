@@ -385,6 +385,16 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
    assert.equal(await all.evaluate(el=>getComputedStyle(el).textDecorationLine),"none");
    assert.equal(await all.locator("svg").getAttribute("aria-hidden"),"true");
    console.log("SIDEBAR_LIBRARY_BUTTON_GEOMETRY_PASS");
+   // The same saved reply must reach the dated Diary event without another send.
+   await nav("Дневник");
+   const diaryReview=page.locator(".reflect-journal-session-return").filter({hasText:"Инструктор цели"});
+   await diaryReview.waitFor({state:"visible",timeout:30000});
+   await diaryReview.getByRole("button",{name:"Ответ Reflect",exact:true}).click();
+   await diaryReview.getByText("Synthetic next action",{exact:true}).waitFor({state:"visible"});
+   await diaryReview.getByText("Synthetic criterion not verified",{exact:true}).waitFor({state:"visible"});
+   await diaryReview.getByRole("button",{name:"Открыть ответ Reflect",exact:true}).click();
+   await savedAnswer.waitFor({state:"visible"});
+   console.log("DIARY_INSTRUCTOR_ASSESSMENT_SOURCE_PASS");
    const unchanged=await read();
    assert.deepEqual(unchanged.chatHistory.arrayValue.values,reviewHistory,"read-only UI leaves saved transcript unchanged");
    assert.equal((await linkedGoals()).length,1,"review does not duplicate goal");

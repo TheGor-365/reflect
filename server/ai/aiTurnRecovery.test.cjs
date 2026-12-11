@@ -752,3 +752,74 @@ test("A5 ordinary recovery composes real selector, receipt, budget and adapter w
   assert.equal(calls,mode==="no-dispatch"?1:2);
  }
 });
+
+test("A6 Instructor structured result crosses real ordinary executor, signed receipt and recovery without duplicate dispatch",async()=>{
+ const {createHostedBudget}=require("./hostedBudget.cjs");
+ const {createSessionMemoryAdapter}=require("./sessionMemory.cjs");
+ const {createMemoryReplyExecutor,APP_ID}=require("./memoryReply.cjs");
+ const {createXaiProviderAdapter}=require("./xaiProviderAdapter.cjs");
+ const {CONSENT_VERSION}=require("./policy.cjs");
+ const {verify}=require("./recommendationProvenance.cjs");
+ const question="Анализ сохранённой цели";
+ const prefs={schemaVersion:1,contextLevel:"deep",sessionContextEnabled:true,askClarifyingQuestions:true};
+ const visitId="private-visit-exact-123",goalId="private-goal-456",recordedAt=new Date("2026-11-13T12:00:00Z");
+ for(const evidenceV2Enabled of [false,true]){
+  const {store,db}=setup(signingOptions,true),clock=()=>Date.parse("2026-11-13T13:00:00Z");
+  const path=sessionPath(UID),root="artifacts/reflect-8fdc8/users/"+UID;
+  const goal={text:"Проверить оплату",status:"active",sessionId:SID,sourceType:"user-accepted-ai-recommendation",
+   sourceRecommendationKey:"r",sourceAssistantMessageId:"assistant-prior",successCriteria:"Оплата получена",subItems:[{text:"Напомнить",completed:true}]};
+  const history=[{id:"user-prior",role:"user",content:"Ожидаю оплату"},
+   {id:"assistant-prior",role:"assistant",content:"Напомните о переводе"},
+   {id:USER_ID,role:"user",content:question,contextMode:"current-session",goalReview:{version:"reflect.goal-review.v1",goalId,sourceAssistantMessageId:"assistant-prior"}}];
+  db.docs.set(path,{ownerUid:UID,chatHistory:history,recommendationDecisions:{r:{status:"accepted",goalId,assistantMessageId:"assistant-prior"}},
+   returnCheckIns:[{id:visitId,author:"user",type:"return-check-in",goalId,text:"Проверил счёт, оплата пока не подтверждена.",nextStep:"Проверить позднее",recordedAtClient:recordedAt}]});
+  db.docs.set(root+"/goals/"+goalId,goal);
+  db.docs.set(root+"/aiSettings/preferences",prefs);
+  db.docs.set("_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai",{enabled:true});
+  const memory=createSessionMemoryAdapter({db,projectId:"reflect-ai-staging",allowCurrentSession:true,accountFenceEnabled:true,
+   consentStore:{check:async()=>{throw Error("legacy consent not allowed");}}});
+  const budget=createHostedBudget(db,"reflect-ai-staging",{accountFenceEnabled:true,quotaEnv:{}});
+  const assessment={version:"reflect.goal-assessment.v1",criterionStatus:"unconfirmed",outcome:"Оплата не подтверждена.",nextAction:"Проверьте счёт.",evidenceRefs:["observation-1"]};
+  const raw={version:evidenceV2Enabled?"reflect.interaction.v2":"reflect.interaction.v1",answer:"Шаг выполнен, оплата не подтверждена.",
+   intent:"plan",stage:"synthesize",clarifyingQuestion:"",insights:[],recommendationCandidates:[],goalCandidates:[],sourceRefs:[],
+   unknowns:["Поступление"],safetyFlags:[],goalAssessment:assessment,...(evidenceV2Enabled?{evidenceClaims:[],clarificationSlot:"none"}:{})};
+  let calls=0;
+  const adapter=createXaiProviderAdapter({readSecret:()=>"xai-"+"A".repeat(40),evidenceV2Enabled,requireOwnerActive:async()=>true,
+   transport:async(_url,options)=>{
+    calls++;
+    const wire=JSON.parse(options.body);
+    assert(!options.body.includes(visitId));assert(!options.body.includes(goalId));
+    const snap=wire.input.map(x=>{try{return JSON.parse(x.content)}catch{return null}}).find(x=>x?.kind==="reflect.goal-instructor.snapshot.v1");
+    assert.deepEqual(snap.evidenceRefs,["observation-1"]);
+    assert.equal(snap.steps[0].checked,true);
+    return new Response(JSON.stringify({model:"grok-4.3",status:"completed",output:[{type:"message",role:"assistant",
+     content:[{type:"output_text",text:JSON.stringify(raw)}]}],usage:{input_tokens:120,output_tokens:100,cost_in_usd_ticks:195000}}),
+     {status:200,headers:{"content-type":"application/json"}});
+   }});
+  const execute=createMemoryReplyExecutor({budget,recovery:store,memory,adapter,readSettings:async()=>prefs,clock,evidenceV2Enabled,
+   allowCurrentSession:true,requireKnownSettlement:true,requireOwnerActive:async()=>true,
+   admitted:async(_uid,work)=>work({markDispatched(){},markCompleted(){}})});
+  const request=(id,retry=false)=>({auth:{uid:UID},app:{appId:APP_ID,alreadyConsumed:false},data:{
+   requestId:id,sourceTurnId:USER_ID,sessionId:SID,message:question,consent:{granted:true,scope:"one-message",version:CONSENT_VERSION},
+   contextLevel:"deep",currentSessionContext:true,...(retry?{retryConfirmed:true}:{})}});
+  const result=await execute(request(ID1));
+  const saved=db.docs.get(path).chatHistory;
+  assert.equal(saved.length,4);
+  const answer=saved.at(-1);
+  assert.equal(answer.goalInstructorVersion,"reflect.goal-instructor.v1");
+  assert.equal(answer.sourceTurnId,USER_ID);
+  assert.deepEqual(answer.interaction,result.interaction);
+  assert.deepEqual(answer.interaction.goalAssessment,{...assessment,sources:[{ref:"observation-1",recordId:visitId,recordedAt:recordedAt.toISOString()}]});
+  assert.deepEqual(db.docs.get(root+"/goals/"+goalId),goal,"assessment cannot mutate goal");
+  const receipt=db.docs.get(receiptPath(UID));
+  assert(!JSON.stringify(receipt).includes(visitId));
+  assert(!JSON.stringify(receipt).includes(assessment.outcome));
+  assert.equal(verify({projectId:"reflect-ai-staging",uid:UID,sessionId:SID,sourceTurnId:USER_ID,assistantTurnId:answer.id,
+   sourceText:question,assistantText:answer.content,interaction:answer.interaction},receipt.provenance,signingKey),true);
+  const reopened=createAiTurnRecovery({db,projectId:"reflect-ai-staging",clock,provenance:signingOptions,accountFenceEnabled:true});
+  const status=await reopened.status(statusInput);
+  assert.equal(status.status,"persisted_reply");assert.equal(status.assistantTurnId,answer.id);assert.equal(status.canRetry,false);
+  await forbid(()=>execute(request(ID2,true)),"permission-denied");
+  assert.equal(calls,1);assert.deepEqual(db.docs.get(path).chatHistory,saved);
+ }
+});
