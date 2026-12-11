@@ -88,7 +88,8 @@ function buildRequest(message, rawSettings, consentedContext = null) {
       text: { format: {
         type: "json_schema", name: "reflect_interaction_v2",
         strict: true, schema: {
-          ...schema, properties: base.classification.goalInstructor ? {
+          ...schema, required: base.classification.goalInstructor ? [...schema.required,"goalAssessment"] : schema.required,
+          properties: base.classification.goalInstructor ? {
             ...base.body.text.format.schema.properties,
             version: schema.properties.version,
             evidenceClaims: {...schema.properties.evidenceClaims,maxItems:0},
@@ -113,7 +114,7 @@ function parseInteraction(text, settings, classification, {
   }
   let raw;
   try { raw = JSON.parse(text); } catch { fail(); }
-  const keys = Object.keys(schema.properties);
+  const keys = [...Object.keys(schema.properties),...(classification?.goalInstructor?["goalAssessment"]:[])];
   if (!plain(raw) || Object.keys(raw).length !== keys.length ||
       keys.some(key => !Object.hasOwn(raw, key)) ||
       raw.version !== VERSION ||
@@ -127,6 +128,7 @@ function parseInteraction(text, settings, classification, {
   for (const key of Object.keys(v1.schema.properties)) {
     inherited[key] = key === "version" ? v1.VERSION : raw[key];
   }
+  if(classification?.goalInstructor)inherited.goalAssessment=raw.goalAssessment;
   const parsed = v1.parseInteraction(
     JSON.stringify(inherited), settings, classification
   );

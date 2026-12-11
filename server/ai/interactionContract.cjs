@@ -6,7 +6,7 @@ const { PolicyError } = require("./policy.cjs");
 const { MODEL, ENDPOINT, MAX_STRUCTURED_OUTPUT_TOKENS } = require("./xaiContract.cjs");
 const { approvedProviderHistory } = require("./providerSessionContext.cjs");
 const { modePolicy, modePrompt } = require("./interactionModes.cjs");
-const { instructorFromContext, instructorPrompt } = require("./goalInstructor.cjs");
+const { instructorFromContext, instructorPrompt, instructorEvidenceRefs, instructorAssessmentSchema, validInstructorAssessment } = require("./goalInstructor.cjs");
 const VERSION = "reflect.interaction.v1";
 const plain = v => !!v && typeof v === "object" && !Array.isArray(v) &&
   Object.getPrototypeOf(v) === Object.prototype;
@@ -248,7 +248,7 @@ const prompt = (settings, classification, hasConsentedHistory = false) => [
 ].join("\n");
 // Match role-specific provider schema to the server's strict parser.
 // A goal review is a bounded assessment, not a session clarification turn.
-function instructorProperties(properties) {
+function instructorProperties(properties,refs) {
   return {
     ...properties,
     intent: {type:"string",enum:["plan"]},
@@ -257,7 +257,8 @@ function instructorProperties(properties) {
     insights: {...properties.insights,maxItems:0},
     recommendationCandidates: {...properties.recommendationCandidates,maxItems:0},
     goalCandidates: {...properties.goalCandidates,maxItems:0},
-    sourceRefs: {...properties.sourceRefs,maxItems:0}
+    sourceRefs: {...properties.sourceRefs,maxItems:0},
+    goalAssessment: instructorAssessmentSchema(refs)
   };
 }
 function buildRequest(message, rawSettings, consentedContext = null) {
@@ -267,7 +268,8 @@ function buildRequest(message, rawSettings, consentedContext = null) {
     ? null : approvedProviderHistory(consentedContext);
   const settings = normalizeSettings(rawSettings);
   const instructor = instructorFromContext(consentedContext);
-  const classification = instructor ? Object.freeze({intent:"plan",explicitPlan:false,unverifiedCause:false,recommendationEligible:false,goalInstructor:true}) : preflight(message);
+  const evidenceRefs = instructor ? instructorEvidenceRefs(instructor.snapshot) : [];
+  const classification = instructor ? Object.freeze({intent:"plan",explicitPlan:false,unverifiedCause:false,recommendationEligible:false,goalInstructor:true,instructorEvidenceRefs:evidenceRefs}) : preflight(message);
   return Object.freeze({
     endpoint: ENDPOINT,
     body: {
@@ -275,14 +277,15 @@ function buildRequest(message, rawSettings, consentedContext = null) {
       input: [
         { role: "system", content: instructor ? instructorPrompt(settings, VERSION) : prompt(settings, classification, !!prior) },
         ...(prior ? [prior] : []),
-        ...(instructor?[{role:"user",content:JSON.stringify({kind:"reflect.goal-instructor.snapshot.v1",...instructor.snapshot})}]:[]),
+        ...(instructor?[{role:"user",content:JSON.stringify({kind:"reflect.goal-instructor.snapshot.v1",...instructor.snapshot,evidenceRefs})}]:[]),
         { role: "user", content: message }
       ],
       store: false,
       max_output_tokens: MAX_STRUCTURED_OUTPUT_TOKENS,
       text: { format: { type: "json_schema", name: "reflect_interaction_v1",
         strict: true, schema: {
-          ...schema, properties: instructor ? instructorProperties(schema.properties) : {
+          ...schema, required: instructor ? [...schema.required,"goalAssessment"] : schema.required,
+          properties: instructor ? instructorProperties(schema.properties,evidenceRefs) : {
             ...schema.properties,
             goalCandidates: list(goalCandidate, goalDraftAllowed(settings, classification) ? 1 : 0)
           }
@@ -319,7 +322,7 @@ function validGoal(c) {
 function parseInteraction(text, settings, classification) {
   let x;
   try { x = JSON.parse(text); } catch { fail(); }
-  const keys = Object.keys(schema.properties);
+  const keys = [...Object.keys(schema.properties),...(classification?.goalInstructor?["goalAssessment"]:[])];
   if (!plain(x) || Object.keys(x).length !== keys.length ||
       keys.some(k => !Object.hasOwn(x, k)) ||
       x.version !== VERSION ||
@@ -335,7 +338,7 @@ function parseInteraction(text, settings, classification) {
         plain(c) && Object.keys(c).length === 3 && textOk(c.title, 120) &&
         textOk(c.rationale, 350) && refsOk(c.sourceRefs)) ||
       !arrayOk(x.goalCandidates, 1, validGoal)) fail();
-  if(classification?.goalInstructor&&(x.intent!=="plan"||x.stage!=="synthesize"||x.clarifyingQuestion!==""||x.recommendationCandidates.length||x.goalCandidates.length||x.insights.length||x.sourceRefs.length))fail();
+  if(classification?.goalInstructor&&(x.intent!=="plan"||x.stage!=="synthesize"||x.clarifyingQuestion!==""||x.recommendationCandidates.length||x.goalCandidates.length||x.insights.length||x.sourceRefs.length||!validInstructorAssessment(x.goalAssessment,classification.instructorEvidenceRefs||[])))fail();
   const question = x.clarifyingQuestion.trim();
   if ((question.length > 0) !== (x.stage === "clarify") ||
       (question && !/[?？]$/.test(question)) ||
