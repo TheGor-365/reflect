@@ -248,6 +248,39 @@ async function runVisualStateMatrix(page,kind){
      await settle();
      const bounds=await goal.evaluate(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,width:document.documentElement.clientWidth}});
      assert.ok(bounds.left>=-2&&bounds.right<=bounds.width+2,label+": goal horizontal bounds");
+     // Shared date picker: real browser, no goal creation or saved-date mutation.
+     const creator=page.getByRole("form",{name:"Самостоятельная цель вручную"});
+     const options=creator.getByRole("button",{name:"Дополнительные параметры цели"});
+     const wasOpen=await options.getAttribute("aria-expanded")==="true";
+     if(!wasOpen)await options.click();
+     const picker=creator.locator(".reflect-date-picker");
+     const trigger=picker.getByRole("button",{name:"Срок (необязательно)",exact:true});
+     assert.equal(await creator.locator('input[type="date"]').count(),0,label+": no native date picker");
+     await trigger.click();
+     const calendar=picker.getByRole("group",{name:"Календарь",exact:true});
+     await calendar.waitFor({state:"visible"});
+     const dateBounds=await calendar.evaluate(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,width:document.documentElement.clientWidth};});
+     assert.ok(dateBounds.left>=-2&&dateBounds.right<=dateBounds.width+2,label+": calendar fits viewport");
+     const previousMonth=await calendar.locator(".reflect-date-month strong").textContent();
+     await calendar.getByRole("button",{name:"Следующий месяц"}).click();
+     assert.notEqual(await calendar.locator(".reflect-date-month strong").textContent(),previousMonth,label+": month navigation");
+     await calendar.getByRole("button",{name:"Предыдущий месяц"}).click();
+     assert.equal(await calendar.locator(".reflect-date-month strong").textContent(),previousMonth,label+": month reversal");
+     await page.screenshot({path:path.join(dir,"goal-calendar-"+width+"-"+mode+".png"),animations:"disabled",caret:"hide"});
+     await calendar.getByRole("button",{name:"Сегодня",exact:true}).click();
+     assert.equal(await trigger.getAttribute("aria-expanded"),"false",label+": date selection closes");
+     assert.match(await trigger.textContent(),/\d{2}\.\d{2}\.\d{4}/,label+": selected date visible");
+     await trigger.click();
+     await calendar.getByRole("button",{name:"Без срока",exact:true}).click();
+     assert.match(await trigger.textContent(),/Выбрать дату/,label+": date cleared");
+     await trigger.click();
+     await calendar.getByRole("button",{name:"Следующий месяц"}).focus();
+     await page.keyboard.press("Escape");
+     assert.equal(await trigger.getAttribute("aria-expanded"),"false",label+": Escape closes calendar");
+     assert.equal(await trigger.evaluate(el=>document.activeElement===el),true,label+": focus restored");
+     if(!wasOpen)await options.click();
+     console.log("GOALS_DATE_PICKER_BROWSER_PASS "+width+"-"+mode);
+
     }
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth<=2),label+": no horizontal page overflow");
     await page.screenshot({path:path.join(dir,label+".png"),animations:"disabled",caret:"hide"});
@@ -495,7 +528,8 @@ async function runVisualPopulatedRecommendationMatrix(page,title){
     await disclosure.focus();
     await page.keyboard.press("Enter");
     assert.equal(await disclosure.getAttribute("aria-expanded"),"true");
-    await card.getByText("Ваше сообщение: «Synthetic saved question»",{exact:true}).waitFor({state:"visible"});
+    await card.locator("blockquote").getByText("«Synthetic saved question»",{exact:true}).waitFor({state:"visible"});
+    assert.equal(await card.getByText(/Ваше сообщение:|Сеанс:/).count(),0,"redundant source prefixes forbidden");
     await card.getByRole("button",{name:"Обсудить или принять"}).waitFor({state:"visible"});
     await page.evaluate(async()=>{await document.fonts.ready;await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));});
     const bounds=await card.evaluate(el=>{const a=el.getBoundingClientRect();return {left:a.left,right:a.right,width:document.documentElement.clientWidth};});
