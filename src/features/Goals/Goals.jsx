@@ -1,9 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import ArchiveAction from '../Archive/ArchiveAction';
 import ReflectDatePicker from '../../components/common/ReflectDatePicker';
 import GoalSuggestions, { buildGoalSuggestionItems } from './GoalSuggestions';
 import { groupGoalWorkspace } from './goalWorkspaceGroups';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
+import SmoothDisclosure from '../../components/common/SmoothDisclosure';
+import AnimatedRegion from '../../components/common/AnimatedRegion';
 import { isArchivedRecord } from '../Archive/archiveSelectors';
 import {
   CalendarDays, Check, CirclePause, ClipboardList, Pencil, Plus, SlidersHorizontal,
@@ -79,6 +81,20 @@ function GoalCard({
   const [editSub, setEditSub] = useState(null);
   const [editSubText, setEditSubText] = useState('');
   const pendingSubId = useRef(null);
+  const editPanelId = useId();
+  const outcomeNoteId = useId();
+  const editOpener = useRef(null);
+  const stepOpener = useRef(null);
+  const editField = useRef(null);
+  const linkedAI = goal.sourceType === 'user-accepted-ai-recommendation';
+  useEffect(() => {
+    if (editing) editField.current?.focus();
+    else if (editOpener.current) { editOpener.current.focus(); editOpener.current = null; }
+  }, [editing]);
+  useEffect(() => {
+    if (editSub !== null) goalElementRef.current?.querySelector('.reflect-goal-subedit-region.is-open input')?.focus();
+    else if (stepOpener.current) { stepOpener.current.focus(); stepOpener.current = null; }
+  }, [editSub]);
 
   const execute = async (action, after) => {
     if (busyRef.current) return false;
@@ -115,11 +131,11 @@ function GoalCard({
 
   const saveGoalEdits = async event => {
     event.preventDefault();
-    if (!editDraft) return;
+    if (!editing || !editDraft) return;
     await execute({
       kind: 'edit', text: editDraft.text, purpose: editDraft.purpose,
       dueDay: editDraft.dueDay, expected: editDraft.expected
-    }, () => { setEditing(false); setEditDraft(null); });
+    }, () => setEditing(false));
   };
 
   const deleteGoal = async () => {
@@ -154,33 +170,20 @@ function GoalCard({
             <span>· {goal.sessionId ? 'Цель сеанса' : 'Самостоятельная цель'}</span>
           </div>
           <h4>{goal.text || 'Цель без названия'}</h4>
-          {goal.purpose && <p className="reflect-goal-purpose">{goal.purpose}</p>}
-          {goal.successCriteria && (
-            <p className="reflect-goal-purpose">
-              <strong>Критерий выполнения:</strong> {goal.successCriteria}
-            </p>
-          )}
-          {goal.sessionId && onOpenSession && (
-            <button type="button" className="reflect-goal-source-link"
-              onClick={() => onOpenSession(goal.sessionId, goal.sourceAssistantMessageId || null)}>
-              {goal.sourceAssistantMessageId
-                ? 'Источник: открыть ответ Reflect' : 'Источник: открыть сеанс'}
-            </button>
-          )}
-          {onOpenGoalReturn && (
-            <button type="button" className="reflect-goal-source-link"
-              onClick={() => onOpenGoalReturn(goal.id)}>
-              Записать результат по цели
-            </button>
-          )}
+          {!linkedAI && goal.purpose && <p className="reflect-goal-purpose">{goal.purpose}</p>}
         </div>
         <div className="reflect-goal-card-actions">
           <button type="button" disabled={busy} aria-label="Редактировать цель"
-            onClick={() => { setEditing(true); setEditDraft({
-              text: goal.text || '', purpose: goal.purpose || '', dueDay: dueDay || '',
-              expected: { text: goal.text || '', purpose: goal.purpose || '',
-                dueDay: dueDay || '' }
-            }); }}>
+            className="reflect-goal-edit-trigger" aria-expanded={editing} aria-controls={editPanelId}
+            onClick={event => {
+              if (editing) { setEditing(false); return; }
+              editOpener.current = event.currentTarget;
+              setEditDraft({
+                text: goal.text || '', purpose: goal.purpose || '', dueDay: dueDay || '',
+                expected: { text: goal.text || '', purpose: goal.purpose || '', dueDay: dueDay || '' }
+              });
+              setEditing(true);
+            }}>
             <Pencil size={17} aria-hidden="true" />
           </button>
           <button type="button" disabled={busy} aria-label="Удалить цель"
@@ -188,10 +191,45 @@ function GoalCard({
         </div>
       </div>
 
-      {editing && editDraft && (
-        <form className="reflect-goal-edit" onSubmit={saveGoalEdits}>
+      {goal.successCriteria && (
+        <SmoothDisclosure label="Критерий выполнения" iconKind="evidence"
+          className="reflect-goal-criterion">
+          <blockquote>{goal.successCriteria}</blockquote>
+        </SmoothDisclosure>
+      )}
+      {(goal.sessionId && onOpenSession || onOpenGoalReturn || onSetArchived) && (
+        <div className="reflect-goal-action-row reflect-goal-saved-actions">
+          {goal.sessionId && onOpenSession && (
+            <button type="button" className="reflect-goal-source-link"
+              onClick={() => onOpenSession(goal.sessionId, goal.sourceAssistantMessageId || null)}>
+              <ReflectContentIcon kind="session" size={16}/>
+              {goal.sourceAssistantMessageId
+                ? 'Источник: открыть ответ Reflect' : 'Источник: открыть сеанс'}
+            </button>
+          )}
+          {onOpenGoalReturn && (
+            <button type="button" className="reflect-goal-source-link"
+              onClick={() => onOpenGoalReturn(goal.id)}>
+              <ReflectContentIcon kind="return" size={16}/>
+              Записать результат по цели
+            </button>
+          )}
+          {onSetArchived && (
+            <ArchiveAction compact archived={false} subject={`цель «${goal.text}»`}
+              disabled={busy} onCommit={next => onSetArchived(goal.id, next)}/>
+          )}
+        </div>
+      )}
+      <AnimatedRegion id={editPanelId} open={editing} className="reflect-goal-edit-region">
+        {editDraft && (
+        <form className="reflect-goal-edit" onSubmit={saveGoalEdits}
+          onKeyDown={event => {
+            if (event.key === 'Escape' && !event.defaultPrevented && !busy) {
+              event.preventDefault(); setEditing(false);
+            }
+          }}>
           <label>Название цели
-            <input type="text" required maxLength={240} value={editDraft.text}
+            <input ref={editField} type="text" required maxLength={240} value={editDraft.text}
               onChange={e => setEditDraft(v => ({ ...v, text: e.target.value }))} />
           </label>
           <label>Зачем это нужно? <span>(необязательно)</span>
@@ -205,12 +243,8 @@ function GoalCard({
             <button type="button" onClick={() => setEditing(false)} disabled={busy}>Отмена</button>
           </div>
         </form>
-      )}
-
-      {onSetArchived && (
-        <ArchiveAction archived={false} subject={`цель «${goal.text}»`}
-          disabled={busy} onCommit={next => onSetArchived(goal.id, next)}/>
-      )}
+        )}
+      </AnimatedRegion>
       <div className="reflect-goal-meta">
         <span className={`reflect-goal-deadline ${due === 'overdue' ? 'reflect-goal-overdue' : ''}`}>
           <CalendarDays size={15} aria-hidden="true"/>
@@ -224,13 +258,14 @@ function GoalCard({
 
       {goal.type !== 'reflection' && progress.percent !== null && (
         <div className="reflect-goal-progress" role="progressbar" aria-label="Выполнено подзадач"
+          aria-describedby={goal.successCriteria ? outcomeNoteId : undefined}
           aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent}>
           <div style={{ width: `${progress.percent}%` }} />
         </div>
       )}
 
       {goal.type !== 'reflection' && goal.successCriteria && (
-        <p className="reflect-goal-outcome-note">
+        <p id={outcomeNoteId} className={status === 'completed' ? 'reflect-goal-outcome-note' : 'sr-only'}>
           {status === 'completed' ? 'Цель отмечена завершённой владельцем. Проверьте итог по критерию.' :
             'Прогресс шагов не подтверждает достижение результата.'}
         </p>
@@ -297,13 +332,18 @@ function GoalCard({
               Не удалось прочитать подзадачу. Исходные данные не изменены.
             </p>
           ) : (
-            <div key={item.id || `legacy-${index}`} className="reflect-goal-subtask">
-              {editSub === (item.id || `legacy-${index}`) ? (
+            <div key={item.id || `legacy-${index}`} className="reflect-goal-subtask reflect-goal-subtask-motion">
+              <AnimatedRegion open={editSub === (item.id || `legacy-${index}`)} className="reflect-goal-subedit-region">
                 <form className="reflect-goal-subedit" onSubmit={event => {
                   event.preventDefault();
+                  if (editSub !== (item.id || `legacy-${index}`)) return;
                   execute({
                     kind: 'editSubtask', target: targetFor(item, index), text: editSubText
                   }, () => setEditSub(null));
+                }} onKeyDown={event => {
+                  if (event.key === 'Escape' && !busy) {
+                    event.preventDefault(); setEditSub(null);
+                  }
                 }}>
                   <input type="text" aria-label="Изменить подзадачу" required maxLength={240}
                     value={editSubText} onChange={e => setEditSubText(e.target.value)} />
@@ -311,8 +351,9 @@ function GoalCard({
                   <button type="button" disabled={busy} aria-label="Отменить редактирование"
                     onClick={() => setEditSub(null)}><X size={16}/></button>
                 </form>
-              ) : (
-                <>
+              </AnimatedRegion>
+              <AnimatedRegion open={editSub !== (item.id || `legacy-${index}`)} className="reflect-goal-subview-region">
+                <div className="reflect-goal-subtask-view">
                   <label className="reflect-goal-check">
                     <input type="checkbox" checked={item.completed === true} disabled={busy}
                       onChange={e => execute({
@@ -322,7 +363,10 @@ function GoalCard({
                     <span className={item.completed === true ? 'reflect-goal-checked' : ''}>{item.text}</span>
                   </label>
                   <button type="button" disabled={busy} aria-label={`Изменить: ${item.text}`}
-                    onClick={() => { setEditSub(item.id || `legacy-${index}`); setEditSubText(item.text); }}>
+                    onClick={event => {
+                      stepOpener.current = event.currentTarget;
+                      setEditSub(item.id || `legacy-${index}`); setEditSubText(item.text);
+                    }}>
                     <Pencil size={15}/>
                   </button>
                   <button type="button" disabled={busy} aria-label={`Удалить: ${item.text}`}
@@ -331,8 +375,8 @@ function GoalCard({
                         kind: 'deleteSubtask', target: targetFor(item, index)
                       });
                     }}><X size={16}/></button>
-                </>
-              )}
+                </div>
+              </AnimatedRegion>
             </div>
           ))}
           <form className="reflect-goal-subcreate" onSubmit={addSubtask}>

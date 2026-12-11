@@ -139,6 +139,86 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
 
   await fresh.getByRole("button",{name:"Открыть цели",exact:true}).click();
   await goal.waitFor({state:"visible"});
+  // Exercise the saved card itself, on the existing isolated linked goal.
+  // No new writes: disclosures, edit cancel and theme changes only.
+  const app=page.locator(".reflect-app");
+  const originalTheme=await app.getAttribute("data-theme");
+  const originalMotion=await page.evaluate(()=>matchMedia("(prefers-reduced-motion: reduce)").matches);
+  async function theme(mode){
+   if(await app.getAttribute("data-theme")!==mode)
+    await page.getByRole("button",{name:mode==="light"?"Включить светлую тему":"Включить тёмную тему"}).click();
+  }
+  try{
+   for(const width of [1440,390]){
+    await page.setViewportSize({width,height:width===390?844:900});
+    for(const mode of ["dark","light"]){
+     await theme(mode);
+     await page.emulateMedia({reducedMotion:"no-preference"});
+     const trigger=goal.getByRole("button",{name:"Критерий выполнения",exact:true});
+     const panel=goal.locator(".reflect-goal-criterion .reflect-disclosure-content");
+     assert.equal(await trigger.getAttribute("aria-expanded"),"false");
+     assert.equal(await panel.getAttribute("aria-hidden"),"true");
+     const samples=await trigger.evaluate(async el=>{
+      const panel=document.getElementById(el.getAttribute("aria-controls"));
+      async function sample(){
+       const values=[];const start=performance.now();
+       while(performance.now()-start<440){
+        await new Promise(resolve=>requestAnimationFrame(resolve));
+        values.push(panel.getBoundingClientRect().height);
+       }
+       return values;
+      }
+      const closed=panel.getBoundingClientRect().height;
+      el.click();const opening=await sample();el.click();const closing=await sample();
+      return {closed,opening,closing};
+     });
+     const full=samples.opening.at(-1);
+     assert.ok(samples.closed<1&&full>15,"criterion expands from zero");
+     assert.ok(samples.opening.some(v=>v>1&&v<full-1),"opening has intermediate geometry");
+     assert.ok(samples.closing.some(v=>v>1&&v<full-1)&&samples.closing.at(-1)<1,"closing interpolates to zero");
+     await page.emulateMedia({reducedMotion:"reduce"});
+     await trigger.focus();await page.keyboard.press("Space");
+     assert.equal(await trigger.getAttribute("aria-expanded"),"true");
+     await panel.getByText("Synthetic written criterion",{exact:true}).waitFor({state:"visible"});
+     assert.equal(await panel.evaluate(el=>getComputedStyle(el).transitionDuration.split(",").every(v=>parseFloat(v)===0)),true);
+     await page.keyboard.press("Space");
+     assert.equal(await panel.getAttribute("aria-hidden"),"true");
+     const actions=goal.locator(".reflect-goal-saved-actions");
+     const bounds=await actions.evaluate(el=>{
+      const buttons=[...el.querySelectorAll("button")];
+      const r=el.getBoundingClientRect();
+      return {count:buttons.length,icons:buttons.every(b=>b.querySelector("svg")),
+       fits:buttons.every(b=>{const q=b.getBoundingClientRect();return q.left>=r.left-1&&q.right<=r.right+1}),
+       overlap:buttons.some((b,i)=>buttons.slice(i+1).some(c=>{const x=b.getBoundingClientRect(),y=c.getBoundingClientRect();return x.left<y.right-1&&x.right>y.left+1&&x.top<y.bottom-1&&x.bottom>y.top+1}))};
+     });
+     assert.ok(bounds.count>=2&&bounds.icons&&bounds.fits&&!bounds.overlap,"separate icon-led actions fit");
+     const edit=goal.getByRole("button",{name:"Редактировать цель"});
+     await edit.click();
+     const input=goal.locator(".reflect-goal-edit input").first();
+     await input.waitFor({state:"visible"});
+     assert.equal(await input.evaluate(el=>document.activeElement===el),true);
+     const focus=await input.evaluate(el=>{const s=getComputedStyle(el);return {width:s.outlineWidth,offset:s.outlineOffset}});
+     assert.deepEqual(focus,{width:"1px",offset:"-1px"},"contained field focus");
+     await page.keyboard.press("Escape");
+     assert.equal(await edit.getAttribute("aria-expanded"),"false");
+     assert.equal(await edit.evaluate(el=>document.activeElement===el),true);
+     const stepEdit=goal.getByRole("button",{name:"Изменить: "+step,exact:true});
+     await stepEdit.click();
+     const field=goal.getByRole("textbox",{name:"Изменить подзадачу",exact:true});
+     await field.waitFor({state:"visible"});
+     assert.equal(await field.inputValue(),step);
+     await page.keyboard.press("Escape");
+     assert.equal(await stepEdit.evaluate(el=>document.activeElement===el),true);
+     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth<=2),"no page overflow");
+     console.log("GOALS_SAVED_CARD_POLISH_BROWSER_PASS "+width+"-"+mode);
+    }
+   }
+  }finally{
+   await page.setViewportSize({width:1440,height:900});
+   await theme(originalTheme);
+   await page.emulateMedia({reducedMotion:originalMotion?"reduce":null});
+  }
+  assert.equal((await linkedGoals()).length,1,"UI polish inspection does not create a goal");
   const checkbox=goal.getByRole("checkbox",{name:step,exact:true});
   // Like the existing accepted independent-goal journey, do not require
   // the controlled checkbox to change synchronously at the click boundary.

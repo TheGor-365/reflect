@@ -6488,3 +6488,68 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
   .reflect-app input[type="checkbox"]:checked::after { background:HighlightText; }
   .reflect-app input[type="checkbox"]:focus-visible { outline-color:Highlight; }
 }
+
+/* Applied goal card: owner-approved quiet hierarchy; reuse shared motion and icons. */
+.reflect-app .reflect-goal-card .reflect-goal-card-top { margin-bottom: 16px; }
+.reflect-app .reflect-goal-card .reflect-goal-criterion { margin: 0 0 12px; }
+.reflect-app .reflect-goal-criterion .reflect-disclosure-trigger {
+  padding: 5px 10px; min-height: 38px; border-radius: 10px;
+  color: var(--reflect-muted); background: color-mix(in srgb, var(--reflect-ink) 4%, transparent);
+}
+.reflect-app .reflect-goal-criterion .reflect-disclosure-trigger[aria-expanded="true"],
+.reflect-app .reflect-goal-criterion .reflect-disclosure-trigger:hover { color: var(--reflect-ink); }
+.reflect-app .reflect-goal-criterion blockquote {
+  margin: 8px 0 4px; color: var(--reflect-ink); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.reflect-app .reflect-goal-saved-actions { gap: 8px; margin: 0 0 8px; align-items: flex-start; }
+.reflect-app .reflect-goal-saved-actions > button,
+.reflect-app .reflect-goal-saved-actions .reflect-archive-action--compact > button {
+  display: inline-flex; align-items: center; justify-content: flex-start; gap: 7px;
+  height: auto; min-height: 38px; margin: 0; padding: 8px 10px;
+  border: 1px solid var(--reflect-hairline); border-radius: 10px;
+  background: transparent; color: var(--reflect-muted); line-height: 1.35; font-size: .8rem;
+  text-align: left; white-space: normal; max-width: 100%;
+  transition: color var(--reflect-motion-base) ease, background var(--reflect-motion-base) ease,
+    border-color var(--reflect-motion-base) ease;
+}
+.reflect-app .reflect-goal-saved-actions > button svg { flex: none; color: var(--reflect-accent); }
+.reflect-app .reflect-goal-saved-actions .reflect-archive-action--compact { margin: 0 0 0 auto; min-width: 0; max-width: 100%; }
+.reflect-app .reflect-goal-saved-actions .reflect-archive-action--compact > button { border-color: transparent; }
+.reflect-app .reflect-goal-saved-actions .reflect-archive-action--compact > button svg { flex: none; }
+.reflect-app .reflect-goal-saved-actions button:hover:not(:disabled) {
+  color: var(--reflect-ink); border-color: var(--reflect-focus);
+  background: color-mix(in srgb, var(--reflect-ink) 5%, transparent);
+}
+.reflect-app .reflect-goal-saved-actions button:focus-visible,
+.reflect-app .reflect-goal-criterion button:focus-visible { outline: 1px solid var(--reflect-focus); outline-offset: -1px; }
+.reflect-app .reflect-goal-card .reflect-goal-status-actions { margin-block: 20px 12px; }
+.reflect-app .reflect-goal-card .reflect-goal-status-actions button,
+.reflect-app .reflect-goal-card .reflect-goal-card-actions button,
+.reflect-app .reflect-goal-subtask-view > button {
+  transition: color var(--reflect-motion-base) ease, background var(--reflect-motion-base) ease,
+    border-color var(--reflect-motion-base) ease, box-shadow var(--reflect-motion-base) ease;
+}
+.reflect-app .reflect-goal-subtask-motion { display: grid; gap: 0; }
+.reflect-app .reflect-goal-subtask-view { display: flex; align-items: center; min-width: 0; gap: 8px; padding: 2px; }
+.reflect-app .reflect-goal-subtask-view > button {
+  display: grid; place-items: center; flex: none; color: var(--reflect-muted);
+  width: 32px; height: 36px; border-radius: 9px;
+}
+.reflect-app .reflect-goal-subtask-view > button:hover { color: var(--reflect-ink); background: color-mix(in srgb, var(--reflect-ink) 7%, transparent); }
+.reflect-app .reflect-goal-subedit-region .reflect-goal-subedit { width: 100%; padding: 2px; }
+.reflect-app .reflect-goal-subedit-region input { flex: 1; width: 0; }
+.reflect-app .reflect-goal-edit-region .reflect-goal-edit { margin-top: 5px; padding-bottom: 12px; }
+.reflect-app .reflect-goal-source-group > .reflect-diary-event + .reflect-goal-suggestions,
+.reflect-app .reflect-goal-source-group > .reflect-goal-standalone-entry + .reflect-goal-suggestions { margin-top: 16px; }
+@media (max-width:640px) {
+  .reflect-app .reflect-goal-saved-actions > button { max-width: 100%; }
+  .reflect-app .reflect-goal-saved-actions .reflect-archive-action--compact { margin-inline-start: 0; }
+  .reflect-app .reflect-goal-source-group > .reflect-diary-event + .reflect-goal-suggestions { margin-top: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reflect-app .reflect-goal-saved-actions button,
+  .reflect-app .reflect-goal-card .reflect-goal-status-actions button,
+  .reflect-app .reflect-goal-card .reflect-goal-card-actions button,
+  .reflect-app .reflect-goal-subtask-view > button,
+  .reflect-app .reflect-goal-criterion button { transition: none !important; }
+}

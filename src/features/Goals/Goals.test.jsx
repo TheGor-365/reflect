@@ -206,13 +206,45 @@ test('source-linked goal opens the exact saved assistant answer without mutation
   expect(updateGoal).not.toHaveBeenCalled();
 });
 
-test('authored success criterion is visible but never marks goal complete', () => {
+test('authored criterion is a collapsed, reversible disclosure and never marks goal complete', () => {
   render(<Goals userId="synthetic-uid" goals={[{
     ...goal, successCriteria: 'URL открывается и форма работает',
-    completed: false, status: 'active'
+    purpose: 'Избыточное объяснение', sourceType: 'user-accepted-ai-recommendation',
+    sessionId: 's1', completed: false, status: 'active'
   }]}/>);
-  expect(screen.getByText(/URL открывается и форма работает/)).toBeInTheDocument();
+  const trigger=screen.getByRole('button',{name:'Критерий выполнения'});
+  const panel=document.getElementById(trigger.getAttribute('aria-controls'));
+  expect(trigger).toHaveAttribute('aria-expanded','false');
+  expect(panel).toHaveAttribute('aria-hidden','true');
+  expect(panel).toHaveTextContent('URL открывается и форма работает');
+  expect(screen.queryByText('Избыточное объяснение')).toBeNull();
+  fireEvent.click(trigger);
+  expect(trigger).toHaveAttribute('aria-expanded','true');
+  expect(panel).toHaveAttribute('aria-hidden','false');
+  fireEvent.click(trigger);
+  expect(panel).toHaveAttribute('aria-hidden','true');
+  expect(screen.getByRole('progressbar')).toHaveAccessibleDescription('Прогресс шагов не подтверждает достижение результата.');
   expect(screen.getByRole('button', { name: 'В работе' })).toHaveAttribute('aria-pressed', 'true');
+  expect(updateGoal).not.toHaveBeenCalled();
+});
+test('saved goal edit and step edit cancel retain semantic focus and do not mutate',()=>{
+  render(<Goals userId="synthetic-uid" goals={[goal]}/>);
+  const card=screen.getByRole('article',{name:goal.text});
+  const edit=screen.getByRole('button',{name:'Редактировать цель'});
+  fireEvent.click(edit);
+  expect(edit).toHaveAttribute('aria-expanded','true');
+  expect(card.querySelector('.reflect-goal-edit input')).toHaveFocus();
+  fireEvent.keyDown(card.querySelector('.reflect-goal-edit input'),{key:'Escape'});
+  expect(edit).toHaveAttribute('aria-expanded','false');
+  expect(edit).toHaveFocus();
+  const step=screen.getByRole('button',{name:'Изменить: Второй шаг'});
+  fireEvent.click(step);
+  const input=screen.getByRole('textbox',{name:'Изменить подзадачу'});
+  expect(input).toHaveValue('Второй шаг');
+  expect(input).toHaveFocus();
+  fireEvent.keyDown(input,{key:'Escape'});
+  expect(step).toHaveFocus();
+  expect(updateGoal).not.toHaveBeenCalled();
 });
 
 test('M7b: only a current accepted linked goal offers direct return to its source session', () => {
