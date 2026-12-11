@@ -4,6 +4,7 @@ import ReflectDatePicker from '../../components/common/ReflectDatePicker';
 import GoalSuggestions, { buildGoalSuggestionItems } from './GoalSuggestions';
 import { groupGoalWorkspace } from './goalWorkspaceGroups';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
+import ReflectDetailRow from '../../components/common/ReflectDetailRow';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import AnimatedRegion from '../../components/common/AnimatedRegion';
 import { savedGoalReviews } from '../Sessions/goalReview';
@@ -195,7 +196,7 @@ function GoalCard({
       {goal.successCriteria && (
         <SmoothDisclosure label="Критерий выполнения" iconKind="evidence"
           className="reflect-goal-criterion">
-          <blockquote>{goal.successCriteria}</blockquote>
+          <ReflectDetailRow kind="evidence"><blockquote>{goal.successCriteria}</blockquote></ReflectDetailRow>
         </SmoothDisclosure>
       )}
       {(goal.sessionId && onOpenSession || onOpenGoalReturn || onSetArchived) && (
@@ -285,6 +286,7 @@ function GoalCard({
 
       {status === 'completed' && (
         <section className="reflect-goal-completion-summary" aria-label="Итог по цели">
+          <ReflectDetailRow kind="evidence">
           {goal.checklistFeedback && typeof goal.checklistFeedback === 'object' ? (
             <>
               <strong>Итог выполнения</strong>
@@ -304,9 +306,10 @@ function GoalCard({
               )}
             </>
           ) : <p>Итог выполнения ещё не записан.</p>}
+          </ReflectDetailRow>
           {onFeedback && <button type="button" disabled={busy}
             onClick={() => onFeedback(goal)}>
-            {goal.checklistFeedback ? 'Изменить итог' : 'Добавить итог'}
+            <ReflectContentIcon kind="return" size={15}/><span>{goal.checklistFeedback ? 'Изменить итог' : 'Добавить итог'}</span>
           </button>}
         </section>
       )}
@@ -391,35 +394,35 @@ function GoalCard({
       )}
 
       {goalReviews.length > 0 && (
-        <SmoothDisclosure label={`Анализ Reflect (${goalReviews.length})`} iconKind="analytic">
-          {[...goalReviews].reverse().map(review => <article key={review.id} className="reflect-goal-return-entry">
-            <strong>{review.instructor ? 'Инструктор цели' : 'Анализ Reflect'}</strong>
-            <p>{review.text}</p>
-            {review.question && <p><strong>Нужно уточнить:</strong> {review.question}</p>}
-            {onOpenSession && <button type="button" className="reflect-goal-secondary"
+        <SmoothDisclosure label={`Анализ Reflect (${goalReviews.length})`} iconKind="analytic" className="reflect-goal-review-log">
+          {[...goalReviews].reverse().map(review => <article key={review.id} className="reflect-goal-return-entry reflect-goal-review-entry">
+            <ReflectDetailRow kind={review.instructor ? 'coach' : 'analytic'}>
+              <strong>{review.instructor ? 'Инструктор цели' : 'Анализ Reflect'}</strong>
+              <p>{review.text}</p>
+            </ReflectDetailRow>
+            {review.question && <ReflectDetailRow kind="information"><p><strong>Нужно уточнить:</strong> {review.question}</p></ReflectDetailRow>}
+            {onOpenSession && <button type="button" className="reflect-goal-source-link reflect-detail-source-link"
               onClick={() => onOpenSession(goal.sessionId, review.id)}>
-              <ReflectContentIcon kind="session" size={16}/> Открыть ответ Reflect
+              <ReflectContentIcon kind="session" size={16}/><span>Открыть ответ Reflect</span>
             </button>}
           </article>)}
         </SmoothDisclosure>
       )}
       {returnEntries.length > 0 && (
-        <details className="reflect-goal-return-log">
-          <summary>Ваши возвращения к цели ({returnEntries.length})</summary>
+        <SmoothDisclosure label={`Ваши возвращения к цели (${returnEntries.length})`} iconKind="return" className="reflect-goal-return-log reflect-goal-review-log">
           <p className="reflect-goal-purpose">
             Это ваши записи из сохранённого сеанса. Они не меняют статус цели
             и не считаются независимой проверкой результата.
           </p>
           {[...returnEntries].reverse().map((entry, index) => (
             <article key={entry.id || `return-${index}`} className="reflect-goal-return-entry">
-              <strong>Что изменилось (по вашим словам)</strong>
-              <p>{entry.text}</p>
+              <ReflectDetailRow kind="return"><strong>Что изменилось (по вашим словам)</strong><p>{entry.text}</p></ReflectDetailRow>
               {typeof entry.nextStep === 'string' && entry.nextStep.trim() && (
-                <p><strong>Ваш следующий шаг:</strong> {entry.nextStep}</p>
+                <ReflectDetailRow kind="goal"><p><strong>Ваш следующий шаг:</strong> {entry.nextStep}</p></ReflectDetailRow>
               )}
             </article>
           ))}
-        </details>
+        </SmoothDisclosure>
       )}
 
       {error && <p role="alert" className="reflect-goal-error">{error}</p>}

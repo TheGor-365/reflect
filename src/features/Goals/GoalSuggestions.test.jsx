@@ -35,6 +35,12 @@ test('UX R2 goal suggestions recall recommendation and saved owner source on dem
   expect(screen.getByText(/У меня десять дней до релиза/)).toBeInTheDocument();
   expect(screen.getByText(/Ограниченный срок требует малого объёма/))
     .toBeInTheDocument();
+  const rows=document.getElementById(detail.getAttribute('aria-controls')).querySelectorAll('.reflect-detail-row');
+  expect(rows).toHaveLength(3);
+  for(const row of rows) {
+    expect(row.firstElementChild.tagName.toLowerCase()).toBe('svg');
+    expect(row.lastElementChild).toHaveClass('reflect-detail-row-content');
+  }
   fireEvent.click(screen.getByRole('button', {name:/Просмотреть и подтвердить/}));
   expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('session-one','assistant-one');
 });

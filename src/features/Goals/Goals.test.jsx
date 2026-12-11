@@ -457,3 +457,36 @@ test('Goals groups stored AI proposal and active goal under the same rail and ne
   expect(screen.queryByRole('button',{name:'Создать цель AI'})).not.toBeInTheDocument();
   expect(createGoal).not.toHaveBeenCalled();
 });
+
+
+test('saved review rows preserve distinct roles and exact source navigation without writes', () => {
+  const linked={...goal,sessionId:'session-review',sourceType:'user-accepted-ai-recommendation',
+    sourceRecommendationKey:'r',sourceAssistantMessageId:'a0',status:'active'};
+  const meta={version:'reflect.goal-review.v1',goalId:'g1',sourceAssistantMessageId:'a0'};
+  const session={id:'session-review',title:'Тест анализа',recommendationDecisions:{r:{status:'accepted',goalId:'g1',assistantMessageId:'a0'}},
+    chatHistory:[
+      {id:'a0',role:'assistant',content:'Источник'},
+      {id:'u1',role:'user',goalReview:meta,content:'Первый обзор'},
+      {id:'a1',role:'assistant',sourceTurnId:'u1',content:'Исторический ответ'},
+      {id:'u2',role:'user',goalReview:meta,content:'Второй обзор'},
+      {id:'a2',role:'assistant',sourceTurnId:'u2',content:'Новая оценка',goalInstructorVersion:'reflect.goal-instructor.v1'}
+    ]};
+  const onOpenSession=vi.fn();
+  render(<Goals goals={[linked]} sessions={[session]} userId="synthetic-uid" onOpenSession={onOpenSession}/>);
+  const trigger=screen.getByRole('button',{name:'Анализ Reflect (2)'});
+  expect(trigger).toHaveAttribute('aria-expanded','false');
+  fireEvent.click(trigger);
+  const panel=document.getElementById(trigger.getAttribute('aria-controls'));
+  const articles=panel.querySelectorAll('.reflect-goal-review-entry');
+  expect(articles).toHaveLength(2);
+  expect(articles[0]).toHaveTextContent('Инструктор цели');
+  expect(articles[1]).toHaveTextContent('Исторический ответ');
+  for(const article of articles){
+    const row=article.querySelector('.reflect-detail-row');
+    expect(row.firstElementChild.tagName.toLowerCase()).toBe('svg');
+    expect(row.lastElementChild).toHaveClass('reflect-detail-row-content');
+  }
+  fireEvent.click(articles[0].querySelector('button'));
+  expect(onOpenSession).toHaveBeenCalledWith('session-review','a2');
+  expect(updateGoal).not.toHaveBeenCalled();
+});

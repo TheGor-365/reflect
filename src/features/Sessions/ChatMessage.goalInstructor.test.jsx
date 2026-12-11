@@ -18,6 +18,14 @@ test('new saved instructor result has its own role and links to exact goal; hist
  expect(screen.queryByText('Инструктор цели')).not.toBeInTheDocument();
  rerender(<ChatMessage message={{...message,goalInstructorVersion:'reflect.goal-instructor.v1'}} goalReviewSource={meta} onOpenGoals={onOpenGoals}/>);
  expect(screen.getByText('Инструктор цели')).toBeInTheDocument();
+ const result=screen.getByRole('button',{name:'Результат анализа'});
+ expect(result).toHaveAttribute('aria-expanded','false');
+ fireEvent.click(result);
+ const detail=screen.getByText('Проверить поступление').closest('.reflect-detail-row');
+ expect(detail.firstElementChild.tagName.toLowerCase()).toBe('svg');
+ expect(detail.lastElementChild).toHaveClass('reflect-detail-row-content');
+ fireEvent.click(result);
+ expect(result).toHaveAttribute('aria-expanded','false');
  fireEvent.click(screen.getByRole('button',{name:'Открыть цель'}));
  expect(onOpenGoals).toHaveBeenCalledWith('g1');
 });

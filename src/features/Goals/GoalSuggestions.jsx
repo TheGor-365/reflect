@@ -1,6 +1,7 @@
 import React, { useId, useMemo } from 'react';
 import { ArrowUpRight, CircleAlert } from 'lucide-react';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
+import ReflectDetailRow from '../../components/common/ReflectDetailRow';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import { buildRecommendationInbox } from '../Recommendations/recommendationInbox';
 import { RecommendationDecisionControls } from '../Recommendations/Recommendations';
@@ -68,14 +69,12 @@ export default function GoalSuggestions({ sessions = [], items, userId, onNewGoa
             </div>
             <SmoothDisclosure label="Вспомнить контекст предложения"
               iconKind="information" className="reflect-goal-suggestion-context">
-              <p><ReflectContentIcon kind="session" size={15}/>
-                <strong>{item.sessionTitle}</strong></p>
+              <ReflectDetailRow kind="session"><strong>{item.sessionTitle}</strong></ReflectDetailRow>
               {item.sourceExcerpt && (
-                <blockquote>«{item.sourceExcerpt}
-                  {item.sourceExcerpt.length >= 260 ? '…' : ''}»</blockquote>
+                <ReflectDetailRow kind="context"><blockquote>«{item.sourceExcerpt}
+                  {item.sourceExcerpt.length >= 260 ? '…' : ''}»</blockquote></ReflectDetailRow>
               )}
-              <p><ReflectContentIcon kind="recommendation" size={15}/>
-                {item.rationale}</p>
+              <ReflectDetailRow kind="recommendation"><p>{item.rationale}</p></ReflectDetailRow>
             </SmoothDisclosure>
             <button type="button"
               onClick={() => onOpenSession?.(item.sessionId, item.assistantMessageId)}>

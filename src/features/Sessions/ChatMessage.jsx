@@ -2,6 +2,8 @@ import React from 'react';
 import { Bot, Volume2, PauseCircle, UserRound } from 'lucide-react';
 import InteractionResult from './InteractionResult';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
+import ReflectContentIcon from '../../components/common/ReflectContentIcon';
+import ReflectDetailRow from '../../components/common/ReflectDetailRow';
 import { isSupportedInteraction } from './interactionVersions';
 import { normalizeContextCoverage } from '../../api/contextLevels';
 
@@ -47,13 +49,17 @@ const ChatMessage = React.memo(({ message, onPlayAudio, isSpeaking, currentlySpe
           {reviewCommand ? (
             <>
               <p>Запущен анализ сохранённой цели.</p>
-              <SmoothDisclosure label="Данные запроса" iconKind="information"><blockquote>{message.content}</blockquote></SmoothDisclosure>
+              <SmoothDisclosure label="Данные запроса" iconKind="information" className="reflect-chat-review-disclosure">
+                <ReflectDetailRow kind="context"><blockquote>{message.content}</blockquote></ReflectDetailRow>
+              </SmoothDisclosure>
             </>
           ) : reviewReply ? (
             <>
               <p>{instructorReply ? 'Инструктор подготовил оценку цели.' : 'Reflect подготовил анализ цели.'}</p>
-              <SmoothDisclosure label="Результат анализа" iconKind="analytic"><p>{message.content}</p></SmoothDisclosure>
-              {onOpenGoals && <button type="button" className="reflect-goal-source-link" onClick={()=>onOpenGoals(goalReviewSource.goalId)}>Открыть цель</button>}
+              <SmoothDisclosure label="Результат анализа" iconKind="analytic" className="reflect-chat-review-disclosure">
+                <ReflectDetailRow kind={instructorReply ? 'coach' : 'analytic'}><p>{message.content}</p></ReflectDetailRow>
+              </SmoothDisclosure>
+              {onOpenGoals && <button type="button" className="reflect-goal-source-link reflect-detail-source-link" onClick={()=>onOpenGoals(goalReviewSource.goalId)}><ReflectContentIcon kind="goal" size={16}/><span>Открыть цель</span></button>}
               {instructorReply && message.interaction?.clarifyingQuestion && onCompose && <button type="button" className="reflect-goal-source-link" onClick={()=>onCompose('Ответ на уточнение инструктора: '+message.interaction.clarifyingQuestion+'\n')}>Ответить на уточнение</button>}
             </>
           ) : legacy ? (
