@@ -293,7 +293,11 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
    goalReview:reviewMeta});
   const reviewAnswer=(turnId,sourceId,content,minute,instructor)=>map({
    ...turn(turnId,"assistant",content,minute).mapValue.fields,sourceTurnId:string(sourceId),
-   ...(instructor?{goalInstructorVersion:string("reflect.goal-instructor.v1")}:{})});
+   ...(instructor?{goalInstructorVersion:string("reflect.goal-instructor.v1"),
+    interaction:map({version:string("reflect.interaction.v2"),unknowns:array([string("Synthetic outcome unconfirmed")]),
+     goalAssessment:map({version:string("reflect.goal-assessment.v1"),criterionStatus:string("unconfirmed"),
+      outcome:string("Synthetic criterion not verified"),nextAction:string("Synthetic next action"),
+      evidenceRefs:array([]),sources:array([])})})}:{})});
   const reviewText="Synthetic instructor: first step complete; outcome not confirmed. Verify the actual result before closing the goal. ".repeat(3).trim();
   const reviewHistory=[...final.chatHistory.arrayValue.values,
    reviewTurn("s2-review-u1","04"),reviewAnswer("s2-review-a1","s2-review-u1","Synthetic historical assessment","05",false),
@@ -363,6 +367,9 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
    const articles=reviewPanel.locator(".reflect-goal-review-entry");
    assert.equal(await articles.count(),2);
    assert.match(await articles.nth(0).innerText(),/Инструктор цели/);
+   assert.match(await articles.nth(0).innerText(),/Synthetic next action/);
+   assert.match(await articles.nth(0).innerText(),/Synthetic outcome unconfirmed/);
+   assert.doesNotMatch(await articles.nth(1).innerText(),/Synthetic next action/);
    assert.match(await articles.nth(1).innerText(),/Synthetic historical assessment/);
    assert.doesNotMatch(await articles.nth(1).innerText(),/Инструктор цели/);
    await articles.nth(0).getByRole("button",{name:"Открыть ответ Reflect",exact:true}).click();

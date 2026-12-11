@@ -47,6 +47,38 @@ export function buildGoalReviewRequest(session, goals, goalId, comment = '') {
     sourceAssistantMessageId: goal.sourceAssistantMessageId } };
 }
 
+// Stable report identity is a read-only link, not a claim that the report
+// is independently verified or unchanged. Missing sources stay unavailable.
+function recordedTime(value) {
+  try {
+    const date=value instanceof Date?value:value?.toDate?.();
+    return date instanceof Date&&Number.isFinite(date.getTime())?date.toISOString():null;
+  } catch { return null; }
+}
+export function projectGoalAssessment(answer,session,goalId) {
+  const assessment=answer?.interaction?.goalAssessment;
+  if(answer?.goalInstructorVersion!=='reflect.goal-instructor.v1'||
+     assessment?.version!=='reflect.goal-assessment.v1'||
+     !['unconfirmed','owner-reported-met','owner-reported-not-met'].includes(assessment.criterionStatus)||
+     !clean(assessment.outcome)||!clean(assessment.nextAction)||
+     !Array.isArray(assessment.evidenceRefs)||assessment.evidenceRefs.length>2) return null;
+  const visits=Array.isArray(session?.returnCheckIns)?session.returnCheckIns:[];
+  const bindings=Array.isArray(assessment.sources)?assessment.sources:[];
+  const sources=assessment.evidenceRefs.map(ref=>{
+    const matches=bindings.filter(x=>x?.ref===ref);
+    const binding=matches.length===1?matches[0]:null;
+    const records=binding&&idOk(binding.recordId)?visits.filter(v=>v?.id===binding.recordId):[];
+    const record=records.length===1?records[0]:null;
+    const available=!!record&&record.type==='return-check-in'&&record.author==='user'&&
+      record.goalId===goalId&&!!clean(record.text)&&typeof binding.recordedAt==='string'&&
+      recordedTime(record.recordedAtClient)===binding.recordedAt;
+    return {available,recordId:available?binding.recordId:null};
+  });
+  return {criterionStatus:assessment.criterionStatus,outcome:assessment.outcome,nextAction:assessment.nextAction,
+    unknowns:Array.isArray(answer.interaction.unknowns)?answer.interaction.unknowns.filter(x=>typeof x==='string'&&clean(x)).slice(0,2):[],
+    availableSources:sources.filter(x=>x.available).length,unavailableSources:sources.filter(x=>!x.available).length};
+}
+
 // Read-only saved transcript projection, not signed proof of payment,
 // provider settlement, or authority to mutate the goal.
 export function savedGoalReviews(session, goals) {
@@ -65,7 +97,7 @@ export function savedGoalReviews(session, goals) {
     const answer = replies[0];
     result.push({ id: answer.id, sourceTurnId: turn.id, goalId: goal.id,
       title: goal.text, text: answer.content, timestamp: answer.timestamp,
-      ...(answer.goalInstructorVersion==='reflect.goal-instructor.v1'?{instructor:true,question:typeof answer.interaction?.clarifyingQuestion==='string'?answer.interaction.clarifyingQuestion:''}:{}),
+      ...(answer.goalInstructorVersion==='reflect.goal-instructor.v1'?{instructor:true,question:typeof answer.interaction?.clarifyingQuestion==='string'?answer.interaction.clarifyingQuestion:'',assessment:projectGoalAssessment(answer,session,goal.id)}:{}),
       goalArchived: isArchivedRecord(goal) });
   }
   return result;

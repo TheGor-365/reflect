@@ -6,7 +6,7 @@ const { PolicyError } = require("./policy.cjs");
 const { MODEL, ENDPOINT, MAX_STRUCTURED_OUTPUT_TOKENS } = require("./xaiContract.cjs");
 const { approvedProviderHistory } = require("./providerSessionContext.cjs");
 const { modePolicy, modePrompt } = require("./interactionModes.cjs");
-const { instructorFromContext, instructorPrompt, instructorEvidenceRefs, instructorAssessmentSchema, validInstructorAssessment } = require("./goalInstructor.cjs");
+const { instructorFromContext, instructorPrompt, instructorEvidenceRefs, instructorAssessmentSchema, validInstructorAssessment, bindInstructorAssessment } = require("./goalInstructor.cjs");
 const VERSION = "reflect.interaction.v1";
 const plain = v => !!v && typeof v === "object" && !Array.isArray(v) &&
   Object.getPrototypeOf(v) === Object.prototype;
@@ -268,8 +268,8 @@ function buildRequest(message, rawSettings, consentedContext = null) {
     ? null : approvedProviderHistory(consentedContext);
   const settings = normalizeSettings(rawSettings);
   const instructor = instructorFromContext(consentedContext);
-  const evidenceRefs = instructor ? instructorEvidenceRefs(instructor.snapshot) : [];
-  const classification = instructor ? Object.freeze({intent:"plan",explicitPlan:false,unverifiedCause:false,recommendationEligible:false,goalInstructor:true,instructorEvidenceRefs:evidenceRefs}) : preflight(message);
+  const evidenceRefs = instructor ? instructorEvidenceRefs(instructor) : [];
+  const classification = instructor ? Object.freeze({intent:"plan",explicitPlan:false,unverifiedCause:false,recommendationEligible:false,goalInstructor:true,instructorEvidenceRefs:evidenceRefs,instructorEvidenceBindings:instructor.sourceBindings}) : preflight(message);
   return Object.freeze({
     endpoint: ENDPOINT,
     body: {
@@ -362,6 +362,7 @@ function parseInteraction(text, settings, classification) {
     x.intent === "plan" && x.stage === "synthesize" && !question &&
     x.unknowns.length === 0 && x.insights.length === 0 &&
     !x.safetyFlags.some(flag => flag !== "none") ? x.goalCandidates : [];
-  return Object.freeze({ ...x, clarifyingQuestion: question, recommendationCandidates, goalCandidates });
+  return Object.freeze({ ...x, clarifyingQuestion: question, recommendationCandidates, goalCandidates,
+    ...(classification?.goalInstructor?{goalAssessment:bindInstructorAssessment(x.goalAssessment,classification.instructorEvidenceBindings||[])}:{}) });
 }
 module.exports = { VERSION, schema, normalizeSettings, preflight, buildRequest, parseInteraction };

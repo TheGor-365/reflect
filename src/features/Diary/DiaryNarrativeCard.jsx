@@ -1,3 +1,4 @@
+import GoalAssessmentDetails from '../../components/common/GoalAssessmentDetails';
 import React from 'react';
 import { Check, History, Pencil, Plus, Star, X, Sparkles, NotebookPen, Smile, Target, MessageSquareText, GitBranch } from 'lucide-react';
 import { entryTitle, entryVersion, entryVersions } from './noteVersions';
@@ -182,7 +183,7 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
           <section className="reflect-journal-session-return" aria-label="Анализ цели Reflect">
             <h3 className="reflect-journal-content-title">Анализ цели: {review.title}</h3>
             <p className="reflect-journal-content-meta">{review.instructor ? 'Инструктор цели' : 'Ответ Reflect'} · оценка, не подтверждение результата</p>
-            <CollapsibleContent title="Ответ Reflect"><p>{review.text}</p></CollapsibleContent>
+            <CollapsibleContent title="Ответ Reflect"><p>{review.text}</p><GoalAssessmentDetails assessment={review.assessment}/></CollapsibleContent>
             {onOpenSession && <button type="button" className="reflect-journal-inline-action"
               onClick={() => onOpenSession(entry.sourceId, review.id)}>
               <MessageSquareText size={15} aria-hidden="true"/> Открыть ответ Reflect

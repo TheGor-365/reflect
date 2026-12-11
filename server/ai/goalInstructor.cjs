@@ -35,7 +35,8 @@ async function readGoalInstructor(tx,db,namespace,target,session,history){
   const source=history.filter(x=>x?.id===meta.sourceAssistantMessageId&&x.role==="assistant");
   if(source.length!==1)deny();
   const steps=Array.isArray(goal.subItems)?goal.subItems:[];
-  const observations=(Array.isArray(session.returnCheckIns)?session.returnCheckIns:[]).filter(x=>
+  const visits=Array.isArray(session.returnCheckIns)?session.returnCheckIns:[];
+  const observations=visits.filter(x=>
     x?.type==="return-check-in"&&x.author==="user"&&x.goalId===meta.goalId&&clean(x.text));
   const status=["active","paused","completed"].includes(goal.status)?goal.status:goal.completed===true?"completed":"active";
   const snapshot={
@@ -49,23 +50,36 @@ async function readGoalInstructor(tx,db,namespace,target,session,history){
   if(Buffer.byteLength(JSON.stringify(snapshot),"utf8")>4000)
     throw new PolicyError("context-capacity-exceeded");
   // Internal identifiers bind authorization and do not enter provider snapshot.
-  return {version:VERSION,goalId:meta.goalId,sourceAssistantMessageId:meta.sourceAssistantMessageId,snapshot};
+  // Bind stable record identity inside the already digest-bound authorization.
+  // Unidentified, duplicated or undated legacy notes remain context only.
+  const sourceBindings=observations.flatMap((visit,i)=>{
+    const recordedAt=recordedTime(visit.recordedAtClient);
+    return valid(visit.id)&&recordedAt&&visits.filter(v=>v?.id===visit.id).length===1
+      ?[{ref:"observation-"+(i+1),recordId:visit.id,recordedAt}]:[];
+  });
+  return {version:VERSION,goalId:meta.goalId,sourceAssistantMessageId:meta.sourceAssistantMessageId,snapshot,sourceBindings};
 }
 function instructorFromContext(spec){
   const value=spec?.authorizedContext?.goalInstructor;
   if(value===undefined)return null;
   if(!plain(value)||value.version!==VERSION||!valid(value.goalId)||
      !valid(value.sourceAssistantMessageId)||!plain(value.snapshot)||
+     !Array.isArray(value.sourceBindings)||
      spec.authorizedContext.selectionPolicy!==ORDINARY_SELECTION_POLICY||
      Buffer.byteLength(JSON.stringify(value.snapshot),"utf8")>4000)deny();
   return value;
 }
 // Snapshot-local report references, not independent evidence or authority.
-function instructorEvidenceRefs(snapshot) {
-  return Object.freeze([
-    ...snapshot.observations.map((_,i)=>"observation-"+(i+1)),
-    ...(clean(snapshot.checklistComment)?["feedback-comment"]:[])
-  ]);
+function instructorEvidenceRefs(instructor) {
+  return Object.freeze(instructor.sourceBindings.map(binding=>binding.ref));
+}
+function bindInstructorAssessment(value,bindings) {
+  // Server-only mapping; provider never supplies stored record IDs.
+  return {...value,sources:value.evidenceRefs.map(ref=>{
+    const binding=bindings.find(x=>x.ref===ref);
+    if(!binding)throw new PolicyError("invalid-provider-response");
+    return {...binding};
+  })};
 }
 const ASSESSMENT_VERSION="reflect.goal-assessment.v1";
 const assessmentStates=["unconfirmed","owner-reported-met","owner-reported-not-met"];
@@ -100,7 +114,7 @@ function instructorPrompt(settings, interactionVersion){
     "Обязательные значения: intent=plan, stage=synthesize, clarifyingQuestion=пустая строка, recommendationCandidates=[], goalCandidates=[], insights=[], sourceRefs=[]. unknowns — до двух существенных пробелов. Не генерируй новые цели, гипотезы или отдельную карточку вопроса.",
     "goalAssessment: версия reflect.goal-assessment.v1, criterionStatus, outcome, nextAction, evidenceRefs. outcome и nextAction — законченные формулировки до 240 символов каждая; unknowns остаётся отдельным списком.",
     "criterionStatus=unconfirmed по умолчанию. owner-reported-met / owner-reported-not-met допустимы только при прямом сохранённом наблюдении владельца о критерии, с его ссылкой из evidenceRefs снимка. Это оценка сообщения владельца, не независимое подтверждение. Не используй отмеченные шаги, старые предположения, AI-ответы или автоматически созданную команду как доказательство исхода.",
-    "observation-N — N-е наблюдение в массиве observations, feedback-comment — сохранённый комментарий к итогу. Ссылайся только на актуальные относящиеся к критерию записи. При противоречии или неизвестной свежести выбирай unconfirmed.",
+    "observation-N — N-е наблюдение в массиве observations. Только ссылки из evidenceRefs допустимы; изменяемый комментарий к итогу и старые записи без устойчивого идентификатора — контекст, не цитируемый источник. При противоречии или неизвестной свежести выбирай unconfirmed.",
     "При отсутствии свежего подтверждения формулируй «поступление денег не подтверждено», а не «деньги не поступили». Отсутствие подтверждения не доказывает отрицательный факт. Не утверждай закрытие цели.",
     "Краткий answer: до 420 символов; оценка уже выполненного и проверяемый следующий шаг. Согласуй answer с goalAssessment.",
     "Ответ — краткий практический итог, следующий шаг и при необходимости условие закрытия. Не утверждай, что изменил базу или закрыл цель. Без диагнозов, ложной уверенности и обещаний. При риске безопасный ответ.",
@@ -108,4 +122,4 @@ function instructorPrompt(settings, interactionVersion){
     "Обращение: "+(settings.addressForm==="ty"?"ты":"вы")+". Язык русский. Соблюдай существующую JSON-схему ответа."
   ].join("\n");
 }
-module.exports={VERSION,readGoalInstructor,instructorFromContext,instructorPrompt,instructorEvidenceRefs,instructorAssessmentSchema,validInstructorAssessment};
+module.exports={VERSION,readGoalInstructor,instructorFromContext,instructorPrompt,instructorEvidenceRefs,instructorAssessmentSchema,validInstructorAssessment,bindInstructorAssessment};

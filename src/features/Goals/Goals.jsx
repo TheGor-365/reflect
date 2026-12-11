@@ -5,6 +5,7 @@ import GoalSuggestions, { buildGoalSuggestionItems } from './GoalSuggestions';
 import { groupGoalWorkspace } from './goalWorkspaceGroups';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
 import ReflectDetailRow from '../../components/common/ReflectDetailRow';
+import GoalAssessmentDetails from '../../components/common/GoalAssessmentDetails';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import AnimatedRegion from '../../components/common/AnimatedRegion';
 import { savedGoalReviews } from '../Sessions/goalReview';
@@ -400,6 +401,7 @@ function GoalCard({
               <strong>{review.instructor ? 'Инструктор цели' : 'Анализ Reflect'}</strong>
               <p>{review.text}</p>
             </ReflectDetailRow>
+            <GoalAssessmentDetails assessment={review.assessment}/>
             {review.question && <ReflectDetailRow kind="information"><p><strong>Нужно уточнить:</strong> {review.question}</p></ReflectDetailRow>}
             {onOpenSession && <button type="button" className="reflect-goal-source-link reflect-detail-source-link"
               onClick={() => onOpenSession(goal.sessionId, review.id)}>

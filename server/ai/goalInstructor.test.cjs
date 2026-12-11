@@ -138,7 +138,7 @@ test("structured instructor assessment requires snapshot-local evidence, never v
    insights:[],recommendationCandidates:[],goalCandidates:[],unknowns:["Поступление"],sourceRefs:[],safetyFlags:[],
    goalAssessment:assessment,...(contract===v2?{evidenceClaims:[],clarificationSlot:"none"}:{})};
   const parse=x=>contract.parseInteraction(JSON.stringify(x),built.settings,built.classification,context);
-  assert.deepEqual(parse(raw).goalAssessment,assessment);
+  assert.deepEqual(parse(raw).goalAssessment,{...assessment,sources:[]});
   for(const invalid of [{...assessment,criterionStatus:"verified"},{...assessment,criterionStatus:"owner-reported-met"},
     {...assessment,evidenceRefs:["observation-1"]},{...assessment,nextAction:""},{...assessment,closeGoal:true}]){
    assert.throws(()=>parse({...raw,goalAssessment:invalid}),{code:"invalid-provider-response"});
@@ -147,7 +147,7 @@ test("structured instructor assessment requires snapshot-local evidence, never v
   assert.throws(()=>parse(missing),{code:"invalid-provider-response"});
   assert.equal(contract.buildRequest(message,{}).body.text.format.schema.properties.goalAssessment,undefined);
  }
- docs.set(source,{...session,returnCheckIns:[{type:"return-check-in",author:"user",goalId:"g1",text:"Проверил счёт, поступления нет.",nextStep:"Уточнить перевод."},
+ docs.set(source,{...session,returnCheckIns:[{id:"visit-1",type:"return-check-in",author:"user",goalId:"g1",text:"Проверил счёт, поступления нет.",nextStep:"Уточнить перевод.",recordedAtClient:new Date("2026-12-11T10:00:00Z")},
   {type:"return-check-in",author:"user",goalId:"other",text:"Получена оплата по другой цели."}]});
  const auth=await adapter.authorize(request);
  const built=buildRequest(message,{}, {sourceId,requestId,authorizedContext:auth});
@@ -158,7 +158,15 @@ test("structured instructor assessment requires snapshot-local evidence, never v
  const raw={version:VERSION,answer:"Вы сообщили, что поступления нет.",intent:"plan",stage:"synthesize",clarifyingQuestion:"",
   insights:[],recommendationCandidates:[],goalCandidates:[],unknowns:[],sourceRefs:[],safetyFlags:[],
   goalAssessment:{...assessment,criterionStatus:"owner-reported-not-met",evidenceRefs:["observation-1"]}};
- assert.equal(parseInteraction(JSON.stringify(raw),built.settings,built.classification).goalAssessment.criterionStatus,"owner-reported-not-met");
+ const parsed=parseInteraction(JSON.stringify(raw),built.settings,built.classification).goalAssessment;
+ assert.equal(parsed.criterionStatus,"owner-reported-not-met");
+ assert.deepEqual(parsed.sources,[{ref:"observation-1",recordId:"visit-1",recordedAt:"2026-12-11T10:00:00.000Z"}]);
+ assert.equal(JSON.stringify(built.body).includes("visit-1"),false);
+ assert.throws(()=>parseInteraction(JSON.stringify({...raw,goalAssessment:{...raw.goalAssessment,sources:parsed.sources}}),built.settings,built.classification),{code:"invalid-provider-response"});
+ const changed=docs.get(source);
+ docs.set(source,{...changed,returnCheckIns:[...changed.returnCheckIns,{...changed.returnCheckIns[0],goalId:"other"}]});
+ const duplicate=await adapter.authorize(request);
+ assert.deepEqual(buildRequest(message,{}, {sourceId,requestId,authorizedContext:duplicate}).classification.instructorEvidenceRefs,[]);
  for(const refs of [["observation-2"],["observation-1","observation-1"],["current-message"]]){
   assert.throws(()=>parseInteraction(JSON.stringify({...raw,goalAssessment:{...raw.goalAssessment,evidenceRefs:refs}}),built.settings,built.classification),{code:"invalid-provider-response"});
  }
