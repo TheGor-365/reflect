@@ -242,7 +242,20 @@ async function runVisualStateMatrix(page,kind){
     }else{
      await goal.waitFor({state:"visible"});
      await goal.scrollIntoViewIfNeeded();
-     assert.equal(await goal.getByRole("checkbox",{name:"Synthetic task for progress"}).isChecked(),true,label+": task persisted");
+     const taskToggle=goal.getByRole("checkbox",{name:"Synthetic task for progress"});
+     assert.equal(await taskToggle.isChecked(),true,label+": task persisted");
+     const toggleStyle=await taskToggle.evaluate(el=>{
+      const r=el.getBoundingClientRect(),style=getComputedStyle(el),thumb=getComputedStyle(el,"::after");
+      return {appearance:style.appearance,width:r.width,height:r.height,thumb:thumb.content,transform:thumb.transform,transition:style.transitionDuration};
+     });
+     assert.equal(toggleStyle.appearance,"none",label+": shared switch instead of square checkbox");
+     assert.ok(toggleStyle.width>=43&&toggleStyle.height>=24,label+": switch dimensions");
+     assert.notEqual(toggleStyle.thumb,"none",label+": switch thumb");
+     assert.notEqual(toggleStyle.transform,"none",label+": checked thumb position");
+     assert.equal(toggleStyle.transition,"0s",label+": reduced motion switch");
+     await taskToggle.focus();
+     assert.equal(await taskToggle.evaluate(el=>document.activeElement===el),true,label+": switch focus");
+     console.log("GOALS_SHARED_TOGGLE_BROWSER_PASS "+width+"-"+mode);
      assert.equal(await goal.getByRole("button",{name:"На паузе"}).getAttribute("aria-pressed"),"true",label+": status persisted");
      assert.equal(await goal.getByRole("progressbar").getAttribute("aria-valuenow"),"100",label+": progress persisted");
      await settle();
@@ -587,7 +600,7 @@ async function captureDialog(page,panel,dir,label,target){
    const password=el.querySelector('input[type="password"]');
    const field=password?.closest('.reflect-auth-field');
    const a=checkbox?.getBoundingClientRect(),b=text?.getBoundingClientRect();
-   return {consent:!checkbox||Boolean(a&&b&&label&&getComputedStyle(label).display==="flex"&&a.right<=b.left&&Math.abs(a.top-b.top)<=8&&label.getBoundingClientRect().height>=44),
+   return {consent:!checkbox||Boolean(a&&b&&label&&getComputedStyle(label).display==="flex"&&a.right<=b.left&&Math.abs(a.top-b.top)<=8&&label.getBoundingClientRect().height>=44&&getComputedStyle(checkbox).appearance==="none"&&a.width>=43&&a.height>=24),
     password:!password||Boolean(field&&field.getBoundingClientRect().height>=44&&password.getBoundingClientRect().height>=44)};
   });
   assert.equal(formGeometry.consent,true,label+": aligned full-size confirmation label");
