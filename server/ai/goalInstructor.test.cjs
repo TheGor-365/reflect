@@ -66,3 +66,30 @@ test("authorized instructor prompt uses fresh checked step, suppresses generic g
  assert.doesNotThrow(()=>parseInteraction(JSON.stringify(result),built.settings,built.classification));
  assert.throws(()=>parseInteraction(JSON.stringify({...result,recommendationCandidates:[{title:"Новая цель",rationale:"Нет",sourceRefs:["current-message"]}]}),built.settings,built.classification),{code:"invalid-provider-response"});
 });
+
+test("instructor digest includes the exact linked snapshot even after context fitting",async()=>{
+ const {adapter,docs}=harness();
+ const first=await adapter.authorize(request);
+ const fit={...request,initialDigest:first.approvalDigest,fitsOrdinaryContext:ctx=>ctx.totalBytes<=35};
+ const fitted=await adapter.authorize(fit);
+ assert.equal(fitted.goalInstructor.snapshot.steps[0].checked,true);
+ assert(fitted.totalBytes<=35);
+ const bound={...fit,approvedDigest:fitted.approvalDigest};
+ assert.equal((await adapter.authorize(bound)).approvalDigest,fitted.approvalDigest);
+ docs.set(goalPath,{...goal,successCriteria:"Иной критерий"});
+ await assert.rejects(()=>adapter.authorize(bound),{code:"permission-denied"});
+});
+test("instructor V2 rejects generated command as owner-stated evidence",async()=>{
+ const {adapter}=harness();
+ const authorizedContext=await adapter.authorize(request);
+ const v2=require("./interactionEvidenceV2.cjs");
+ const {evidenceSnapshot}=require("./ownerEvidenceV2.cjs");
+ const built=v2.buildRequest(message,{}, {sourceId,requestId,authorizedContext});
+ assert.equal(built.classification.goalInstructor,true);
+ assert.equal(built.body.text.format.schema.properties.recommendationCandidates.maxItems,0);
+ assert.equal(built.body.text.format.schema.properties.goalCandidates.maxItems,0);
+ const raw={version:v2.VERSION,answer:"Проверьте фактическое поступление.",intent:"plan",stage:"synthesize",clarifyingQuestion:"",insights:[],recommendationCandidates:[],goalCandidates:[],unknowns:[],sourceRefs:[],safetyFlags:[],evidenceClaims:[],clarificationSlot:"none"};
+ const context={message,sourceTurnId:command.id,evidence:evidenceSnapshot(session)};
+ assert.doesNotThrow(()=>v2.parseInteraction(JSON.stringify(raw),built.settings,built.classification,context));
+ assert.throws(()=>v2.parseInteraction(JSON.stringify({...raw,evidenceClaims:[{quote:message,sourceRef:"current-message"}]}),built.settings,built.classification,context),{code:"invalid-provider-response"});
+});
