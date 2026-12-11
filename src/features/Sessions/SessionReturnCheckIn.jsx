@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ProtectedDraftControls from '../../components/common/ProtectedDraftControls';
 import ReflectSelect from '../../components/ReflectSelect';
+import SmoothDisclosure from '../../components/common/SmoothDisclosure';
+import ReflectContentIcon from '../../components/common/ReflectContentIcon';
 import { saveSessionReturn } from './sessionReturn';
 import { isArchivedRecord } from '../Archive/archiveSelectors';
 import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
@@ -19,9 +21,10 @@ const formatDay = value => {
 /** Explicit return, never AI-synthesized or sent to the provider. */
 export default function SessionReturnCheckIn({
   session, userId, goals = [], requestedGoalId = null,
-  requestId = null, expanded = false
+  requestId = null, expanded = false, onAnalyzeGoal, analysisDisabled = false
 }) {
   const [note, setNote] = useState('');
+  const [analysisComment, setAnalysisComment] = useState('');
   const [nextStep, setNextStep] = useState('');
   const [goalId, setGoalId] = useState('');
   const [busy, setBusy] = useState(false);
@@ -43,7 +46,7 @@ export default function SessionReturnCheckIn({
     pendingVisitId.current = null;
     consumedRequestRef.current = null;
     setBusy(false);
-    setNote(''); setNextStep(''); setGoalId('');
+    setNote(''); setNextStep(''); setGoalId(''); setAnalysisComment('');
     setError(''); setNotice('');
     return () => { if (active.current === binding) active.current = null; };
   }, [binding]);
@@ -76,6 +79,7 @@ export default function SessionReturnCheckIn({
   }, [binding, ownerContext, requestId, requestedGoalId, goals, session]);
   if (!session?.id || !userId) return null;
   const chosenGoalId = acceptedGoals.some(goal => goal.id === goalId) ? goalId : '';
+  const aiPrimary = Boolean(onAnalyzeGoal && chosenGoalId && requestedGoalId === chosenGoalId && !archivedSession);
   const entries = Array.isArray(session.returnCheckIns)
     ? session.returnCheckIns.filter(entry => entry?.type === 'return-check-in' &&
       entry?.author === 'user' && typeof entry?.text === 'string') : [];
@@ -120,16 +124,7 @@ export default function SessionReturnCheckIn({
       if (current()) setBusy(false);
     }
   };
-  return (
-    <section className="reflect-session-return" aria-label="Возвращение к теме">
-      <details open={expanded}>
-        <summary>Вернуться к теме и записать, что изменилось</summary>
-        <p className="reflect-session-return-disclosure">
-          Это ваша отдельная запись о результате или наблюдении. Она остаётся
-          в сеансе и не передаётся AI автоматически. Ничего не считается выполненным без вашей отметки.
-        </p>
-        {archivedSession && <p role="status">Сеанс в архиве · только просмотр ранее сохранённых наблюдений</p>}
-        {!archivedSession && <form onSubmit={submit}>
+  const renderManualForm = () => (<form onSubmit={submit}>
           {acceptedGoals.length > 0 && (
             <ReflectSelect
               label="Связать наблюдение с принятой целью (необязательно)"
@@ -183,7 +178,29 @@ export default function SessionReturnCheckIn({
               setNextStep(typeof draft?.nextStep === 'string' ? draft.nextStep : '');
               setGoalId(typeof draft?.goalId === 'string' ? draft.goalId : '');
             }}/>
-        </form>}
+    </form>);
+  return (
+    <section className="reflect-session-return" aria-label="Возвращение к теме">
+      <details open={expanded}>
+        <summary>Вернуться к теме и записать, что изменилось</summary>
+        {aiPrimary ? (
+          <div className="reflect-goal-review-primary">
+            <strong>{acceptedGoals.find(goal => goal.id === chosenGoalId)?.text}</strong>
+            <p className="reflect-session-return-disclosure">Reflect проанализирует сохранённую цель, шаги и связанные наблюдения. Отметка шага не подтверждает фактический результат.</p>
+            <label>Комментарий (необязательно)
+              <textarea rows={2} maxLength={1200} value={analysisComment} disabled={busy || analysisDisabled}
+                placeholder="Если появились новые сведения…"
+                onChange={event => setAnalysisComment(event.target.value)}/>
+            </label>
+            <button type="button" className="reflect-goal-primary" disabled={busy || analysisDisabled || !current()}
+              onClick={() => { if (current() && !analysisDisabled) onAnalyzeGoal(chosenGoalId, analysisComment); }}>
+              <ReflectContentIcon kind="analytic" size={17}/> Проанализировать цель
+            </button>
+            {analysisDisabled && <p role="status">AI-анализ сейчас недоступен. Можно сохранить наблюдение вручную.</p>}
+          </div>
+        ) : <p className="reflect-session-return-disclosure">Ручное наблюдение сохраняется в сеансе и дневнике без отправки AI.</p>}
+        {archivedSession && <p role="status">Сеанс в архиве · только просмотр ранее сохранённых наблюдений</p>}
+        {!archivedSession && (aiPrimary ? <SmoothDisclosure label="Записать вручную" iconKind="diary" className="reflect-goal-review-manual">{renderManualForm()}</SmoothDisclosure> : renderManualForm())}
         {error && <p role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
         {entries.length > 0 && (

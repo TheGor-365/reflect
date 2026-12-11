@@ -26,6 +26,7 @@ import { isArchivedRecord } from '../Archive/archiveSelectors';
 import { sessionDisplayTitle } from '../Diary/diaryPresentation';
 import SessionComposer from './SessionComposer';
 import SessionReturnCheckIn from './SessionReturnCheckIn';
+import { buildGoalReviewRequest } from './goalReview';
 import { applyRecommendationDecision } from './recommendationDecisions';
 import { saveHypothesisReview } from './hypothesisReviews';
 import { hypothesisReviewKey } from './hypothesisReviewModel';
@@ -201,13 +202,13 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     matched?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   }, [focusTurnId, activeSession?.id, activeSession?.chatHistory]);
 
-  const handleSendMessage = async (e) => {
-    e.preventDefault();
+  const handleSendMessage = async (e, review = null) => {
+    e?.preventDefault?.();
     if (isArchivedRecord(activeSession)) {
       setSendError('Сеанс находится в архиве. Восстановите его перед отправкой.');
       return;
     }
-    const message = userInput.trim();
+    const message = review ? review.message : userInput.trim();
     if (modeChangePending) {
       setSendError('Сначала сохраните выбранный режим сеанса. Grok не вызывался.');
       return;
@@ -252,8 +253,15 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
         return;
       }
     }
+    if (review && !ordinaryContext) {
+      setSendError('AI-анализ цели требует разрешённого контекста текущего сеанса. Запрос не отправлен.');
+      sendLock.current = false;
+      if (currentWriter()) setIsLoading(false);
+      return;
+    }
     const userTurn = {
       role: 'user', content: message,
+      ...(review ? {goalReview: review.goalReview} : {}),
       id: 'user-' + requestId, timestamp: Timestamp.now(),
       ...(ordinaryContext ? {contextMode:'current-session'} : {}),
       ...turnModeFields(turnMode)
@@ -289,8 +297,11 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
         return;
       }
       if (currentWriter()) {
-        setUserInput('');
-        await sessionDraftRef.current?.clearAfterCommit();
+        if (review) setActiveToolPanel(null);
+        else {
+          setUserInput('');
+          await sessionDraftRef.current?.clearAfterCommit();
+        }
       }
 
       // No nested lock around draft discard. Re-admit each external
@@ -380,6 +391,16 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
         sendLock.current = false;
         if (currentWriter()) setIsLoading(false);
       }
+    }
+  };
+
+  const analyzeLinkedGoal = (goalId, comment) => {
+    if (isLoading || sendLock.current || !currentWriter() || !activeSession?.id) return;
+    try {
+      const review = buildGoalReviewRequest(activeSession, goals, goalId, comment);
+      void handleSendMessage(null, review);
+    } catch (failure) {
+      setSendError(failure?.message || 'Не удалось подготовить данные цели.');
     }
   };
 
@@ -929,6 +950,8 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                 requestedGoalId={returnGoalIntent?.sessionId === activeSession.id &&
                   returnGoalIntent?.userId === userId ? returnGoalIntent.goalId : null}
                 requestId={returnGoalIntent?.requestId || null}
+                onAnalyzeGoal={AI_SESSION_ENABLED && sessionMemoryReplyUiEnabled && railwayAiRecoveryEnabled ? analyzeLinkedGoal : undefined}
+                analysisDisabled={isLoading || modeChangePending || effectiveSessionMode === null || !ownerContext?.sessionContextEnabled || activeSession.sessionContextEnabled === false}
                 expanded/>
             )}
             {activeToolPanel === 'evidence' && (

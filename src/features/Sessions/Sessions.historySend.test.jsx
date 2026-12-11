@@ -53,7 +53,7 @@ vi.mock('./SessionEvidenceLedger', () => ({
   default: () => null
 }));
 vi.mock('./SessionReturnCheckIn', () => ({
-  default: () => null
+  default: ({onAnalyzeGoal, analysisDisabled}) => onAnalyzeGoal ? <button disabled={analysisDisabled} onClick={()=>onAnalyzeGoal('g-review','')}>Проанализировать цель</button> : null
 }));
 vi.mock('../../components/common/ProtectedDraftControls', () => ({
   default: () => null
@@ -294,4 +294,25 @@ test('ordinary capacity refusal reports saved turn and no automatic fallback',as
  expect(mocks.append).toHaveBeenCalledTimes(1);
  expect(mocks.history).toHaveBeenCalledTimes(1);
  expect(mocks.regular).not.toHaveBeenCalled();
+});
+
+test('AI goal review commits actual selected snapshot before one contextual call and retains composer draft',async()=>{
+  const linked={...base.sessions[0],recommendationDecisions:{r:{status:'accepted',goalId:'g-review',assistantMessageId:'assistant-prior'}}};
+  const goal={id:'g-review',sessionId:linked.id,sourceType:'user-accepted-ai-recommendation',sourceRecommendationKey:'r',sourceAssistantMessageId:'assistant-prior',
+    text:'Получить оплату',successCriteria:'Деньги поступили',status:'active',subItems:[{id:'a',text:'Напомнить',completed:true}]};
+  render(<Sessions {...base} sessions={[linked]} goals={[goal]}
+    returnGoalIntent={{userId:base.userId,sessionId:linked.id,goalId:goal.id,requestId:'review-ui'}}/>);
+  fireEvent.change(screen.getByRole('textbox',{name:'Сообщение для сеанса'}),{target:{value:'Не стирать мой черновик'}});
+  const button=await screen.findByRole('button',{name:'Проанализировать цель'});
+  await waitFor(()=>expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await waitFor(()=>expect(mocks.history).toHaveBeenCalledOnce());
+  expect(mocks.regular).not.toHaveBeenCalled();
+  expect(mocks.append).toHaveBeenCalledOnce();
+  const turn=mocks.append.mock.calls[0][2];
+  expect(turn.goalReview).toEqual({version:'reflect.goal-review.v1',goalId:goal.id,sourceAssistantMessageId:'assistant-prior'});
+  expect(turn.content).toContain('[x] Напомнить');
+  expect(turn.content).toContain('Критерий: Деньги поступили');
+  expect(mocks.history.mock.calls[0][0].message).toBe(turn.content);
+  expect(screen.getByRole('textbox',{name:'Сообщение для сеанса'})).toHaveValue('Не стирать мой черновик');
 });

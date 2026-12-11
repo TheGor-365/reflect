@@ -6,6 +6,7 @@ import { groupGoalWorkspace } from './goalWorkspaceGroups';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import AnimatedRegion from '../../components/common/AnimatedRegion';
+import { savedGoalReviews } from '../Sessions/goalReview';
 import { isArchivedRecord } from '../Archive/archiveSelectors';
 import {
   CalendarDays, Check, CirclePause, ClipboardList, Pencil, Plus, SlidersHorizontal,
@@ -58,7 +59,7 @@ const targetFor = (item, index) => item?.id
 
 function GoalCard({
   goal, userId, onAppend, onFeedback, onOpenSession, onSetArchived,
-  onOpenGoalReturn, returnEntries = [], focused = false
+  onOpenGoalReturn, returnEntries = [], goalReviews = [], focused = false
 }) {
   const writer = useGoalWriter(userId);
   const status = statusOf(goal);
@@ -389,6 +390,17 @@ function GoalCard({
         </div>
       )}
 
+      {goalReviews.length > 0 && (
+        <SmoothDisclosure label={`Анализ Reflect (${goalReviews.length})`} iconKind="analytic">
+          {[...goalReviews].reverse().map(review => <article key={review.id} className="reflect-goal-return-entry">
+            <p>{review.text}</p>
+            {onOpenSession && <button type="button" className="reflect-goal-secondary"
+              onClick={() => onOpenSession(goal.sessionId, review.id)}>
+              <ReflectContentIcon kind="session" size={16}/> Открыть ответ Reflect
+            </button>}
+          </article>)}
+        </SmoothDisclosure>
+      )}
       {returnEntries.length > 0 && (
         <details className="reflect-goal-return-log">
           <summary>Ваши возвращения к цели ({returnEntries.length})</summary>
@@ -562,6 +574,7 @@ export default function Goals({
             return <GoalCard key={`${userId}:${goal.id}`}
               goal={goal} userId={userId}
               returnEntries={returnEntries}
+              goalReviews={savedGoalReviews(source, [goal])}
               onAppend={onAppend} onFeedback={onFeedback}
               onSetArchived={onSetArchived}
               onOpenSession={onOpenSession}

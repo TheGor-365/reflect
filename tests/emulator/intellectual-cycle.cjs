@@ -247,6 +247,8 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
   await nav("Цели");
   await goal.getByRole("button",{name:"Записать результат по цели",exact:true}).click();
   const returns=page.getByRole("region",{name:"Возвращение к теме"});
+  const manual=returns.getByRole("button",{name:"Записать вручную",exact:true});
+  if(await manual.isVisible())await manual.click();
   const selected=returns.getByRole("combobox",{name:"Связать наблюдение с принятой целью"});
   await selected.getByText(goalTitle,{exact:true}).waitFor();
   await returns.getByRole("textbox",{name:"Что изменилось с прошлого раза?",exact:true}).fill(observation);

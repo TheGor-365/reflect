@@ -177,6 +177,18 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
   const renderContent = () => {
     switch (entry.type) {
       case 'session': {
+        const review = entry.data.goalReview;
+        if (review && typeof review.text === 'string') return (
+          <section className="reflect-journal-session-return" aria-label="Анализ цели Reflect">
+            <h3 className="reflect-journal-content-title">Анализ цели: {review.title}</h3>
+            <p className="reflect-journal-content-meta">Ответ Reflect · оценка, не подтверждение результата</p>
+            <CollapsibleContent title="Ответ Reflect"><p>{review.text}</p></CollapsibleContent>
+            {onOpenSession && <button type="button" className="reflect-journal-inline-action"
+              onClick={() => onOpenSession(entry.sourceId, review.id)}>
+              <MessageSquareText size={15} aria-hidden="true"/> Открыть ответ Reflect
+            </button>}
+          </section>
+        );
         const checkIn = entry.data.returnCheckIn;
         if (checkIn && checkIn.author === 'user' &&
             typeof checkIn.text === 'string') {
