@@ -6562,3 +6562,12 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
 .reflect-app .reflect-goal-review-primary .reflect-goal-primary { margin:0; justify-self:start; display:inline-flex; gap:8px; align-items:center; }
 .reflect-app .reflect-goal-review-manual { margin-block:12px; }
 .reflect-app .reflect-goal-review-primary [role="status"] { font-size:.8rem; color:var(--reflect-muted); }
+
+/* Secondary manual return: quiet compact selector and consistent field surface. */
+.reflect-app .reflect-session-return .reflect-return-goal-select { width:100%; min-width:0; }
+.reflect-app .reflect-return-goal-select .reflect-ui-select-label:empty { display:none; }
+.reflect-app .reflect-session-return form .reflect-return-next-step { margin-block:4px 6px; min-width:0; gap:8px; }
+.reflect-app .reflect-return-field-title { display:flex; align-items:center; gap:7px; color:var(--reflect-ink); font-weight:600; font-size:.85rem; }
+.reflect-app .reflect-return-field-title svg { color:var(--reflect-accent); flex-shrink:0; }
+.reflect-app .reflect-session-return form textarea { box-sizing:border-box; min-width:0; min-height:64px; padding:10px 12px; resize:vertical; border:1px solid var(--reflect-border); border-radius:10px; background:var(--reflect-bg); color:var(--reflect-ink); }
+.reflect-app .reflect-session-return form textarea:focus-visible { outline:1px solid var(--reflect-focus); outline-offset:-1px; box-shadow:none; }

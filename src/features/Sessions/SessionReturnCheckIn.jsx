@@ -127,7 +127,8 @@ export default function SessionReturnCheckIn({
   const renderManualForm = () => (<form onSubmit={submit}>
           {acceptedGoals.length > 0 && (
             <ReflectSelect
-              label="Связать наблюдение с принятой целью (необязательно)"
+              label=""
+              className="reflect-return-goal-select"
               ariaLabel="Связать наблюдение с принятой целью"
               value={chosenGoalId}
               options={[
@@ -152,9 +153,11 @@ export default function SessionReturnCheckIn({
                 setError(''); setNotice('');
               }}/>
           </label>
-          <label>Мой следующий шаг {chosenGoalId ? '(обязательно для связанной цели)' : '(необязательно)'}
-            <input type="text" maxLength={240} value={nextStep}
-              placeholder="Один ближайший шаг, который выберу сам"
+          <label className="reflect-return-next-step">
+            <span className="reflect-return-field-title"><ReflectContentIcon kind="goal" size={16}/> Мой следующий шаг</span>
+            <textarea rows={2} maxLength={240} value={nextStep}
+              placeholder="Что сделать дальше?"
+              required={Boolean(chosenGoalId)}
               disabled={busy}
               onChange={event => {
                 setNextStep(event.target.value);
@@ -162,11 +165,7 @@ export default function SessionReturnCheckIn({
                 setError(''); setNotice('');
               }}/>
           </label>
-          <p className="reflect-session-return-disclosure">
-            Результат записывается по вашим словам. Это не доказательство
-            выполнения цели: её статус и подзадачи остаются без изменений.
-          </p>
-          <button type="submit" disabled={busy || !note.trim() ||
+           <button type="submit" disabled={busy || !note.trim() ||
             (chosenGoalId && !nextStep.trim()) || (goalId && !chosenGoalId)}>
             {busy ? 'Записываем…' : 'Сохранить наблюдение'}
           </button>

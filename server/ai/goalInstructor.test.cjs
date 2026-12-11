@@ -93,3 +93,31 @@ test("instructor V2 rejects generated command as owner-stated evidence",async()=
  assert.doesNotThrow(()=>v2.parseInteraction(JSON.stringify(raw),built.settings,built.classification,context));
  assert.throws(()=>v2.parseInteraction(JSON.stringify({...raw,evidenceClaims:[{quote:message,sourceRef:"current-message"}]}),built.settings,built.classification,context),{code:"invalid-provider-response"});
 });
+
+test("instructor request schema and parser share all constrained fields, not session analyst slots",async()=>{
+ const {adapter}=harness();
+ const authorizedContext=await adapter.authorize(request);
+ const v2=require("./interactionEvidenceV2.cjs");
+ const {evidenceSnapshot}=require("./ownerEvidenceV2.cjs");
+ const base=buildRequest(message,{}, {sourceId,requestId,authorizedContext});
+ const built=v2.buildRequest(message,{}, {sourceId,requestId,authorizedContext});
+ const props=built.body.text.format.schema.properties;
+ assert.match(base.body.input[0].content,/reflect\.interaction\.v1/);
+ assert.match(built.body.input[0].content,/reflect\.interaction\.v2/);
+ assert.doesNotMatch(built.body.input[0].content,/Правила M5b/);
+ assert.deepEqual(props.intent.enum,["plan"]);
+ assert.deepEqual(props.stage.enum,["synthesize"]);
+ assert.equal(props.clarifyingQuestion.const,"");
+ for(const key of ["insights","sourceRefs","recommendationCandidates","goalCandidates","evidenceClaims"])assert.equal(props[key].maxItems,0);
+ assert.deepEqual(props.clarificationSlot.enum,["none"]);
+ const raw={version:v2.VERSION,answer:"Шаг выполнен. Проверьте поступление; если его нет, уточните время перевода.",intent:"plan",stage:"synthesize",clarifyingQuestion:"",insights:[],recommendationCandidates:[],goalCandidates:[],unknowns:["Поступление не подтверждено"],sourceRefs:[],safetyFlags:[],evidenceClaims:[],clarificationSlot:"none"};
+ const context={message,sourceTurnId:command.id,evidence:evidenceSnapshot(session)};
+ assert.doesNotThrow(()=>v2.parseInteraction(JSON.stringify(raw),built.settings,built.classification,context));
+ for(const invalid of [{intent:"understand"},{stage:"clarify",clarifyingQuestion:"Когда поступит перевод?",clarificationSlot:"circumstances"},{sourceRefs:["current-message"]},{insights:["Возможно, клиент занят"]},{clarificationSlot:"constraints"},{version:VERSION}]){
+   assert.throws(()=>v2.parseInteraction(JSON.stringify({...raw,...invalid}),built.settings,built.classification,context),{code:"invalid-provider-response"});
+ }
+ const analyst=v2.buildRequest(message,{});
+ assert.equal(analyst.classification.goalInstructor,undefined);
+ assert.match(analyst.body.input[0].content,/Правила M5b/);
+ assert(analyst.body.text.format.schema.properties.clarificationSlot.enum.includes("circumstances"));
+});

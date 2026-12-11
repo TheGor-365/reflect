@@ -72,8 +72,10 @@ function buildRequest(message, rawSettings, consentedContext = null) {
       ...base.body,
       input: [
         { role: "system", content:
-          original.replace(v1.VERSION, VERSION) + "\n" + addedRules +
-          (base.classification.goalInstructor?"\nИнструктор: текущая команда сгенерирована приложением, а не дословное наблюдение владельца; evidenceClaims=[]; не извлекай из неё цитаты как слова владельца.":"") +
+          original.replace(v1.VERSION, VERSION) + "\n" +
+          (base.classification.goalInstructor
+            ? "Инструктор: текущая команда создана приложением, не дословное наблюдение владельца. evidenceClaims=[]; clarificationSlot=none. Не извлекай из неё цитаты и не заполняй аналитические слоты сеанса."
+            : addedRules) +
           (base.classification.explicitPlan ? "\n" + [
             "Для прямого запроса плана unknowns содержит лишь существенные для действия пробелы;",
             "учитывай уже названные владельцем условия из разрешённого контекста,",
@@ -86,7 +88,13 @@ function buildRequest(message, rawSettings, consentedContext = null) {
       text: { format: {
         type: "json_schema", name: "reflect_interaction_v2",
         strict: true, schema: {
-          ...schema, properties: { ...schema.properties,
+          ...schema, properties: base.classification.goalInstructor ? {
+            ...base.body.text.format.schema.properties,
+            version: schema.properties.version,
+            evidenceClaims: {...schema.properties.evidenceClaims,maxItems:0},
+            clarificationSlot: {type:"string",enum:["none"]}
+          } : {
+            ...schema.properties,
             recommendationCandidates: base.body.text.format.schema.properties.recommendationCandidates,
             goalCandidates: base.body.text.format.schema.properties.goalCandidates
           }

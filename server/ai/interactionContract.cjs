@@ -246,6 +246,20 @@ const prompt = (settings, classification, hasConsentedHistory = false) => [
   "stage=clarify ровно когда clarifyingQuestion непустой, иначе stage=synthesize.",
   "answer — естественный ответ без JSON-обёртки; JSON формируется согласно schema."
 ].join("\n");
+// Match role-specific provider schema to the server's strict parser.
+// A goal review is a bounded assessment, not a session clarification turn.
+function instructorProperties(properties) {
+  return {
+    ...properties,
+    intent: {type:"string",enum:["plan"]},
+    stage: {type:"string",enum:["synthesize"]},
+    clarifyingQuestion: {type:"string",const:""},
+    insights: {...properties.insights,maxItems:0},
+    recommendationCandidates: {...properties.recommendationCandidates,maxItems:0},
+    goalCandidates: {...properties.goalCandidates,maxItems:0},
+    sourceRefs: {...properties.sourceRefs,maxItems:0}
+  };
+}
 function buildRequest(message, rawSettings, consentedContext = null) {
   // The optional third argument is server-owned and MUST be obtained only
   // from sessionMemory.authorize(), not from a browser/HTTP payload.
@@ -259,7 +273,7 @@ function buildRequest(message, rawSettings, consentedContext = null) {
     body: {
       model: MODEL,
       input: [
-        { role: "system", content: instructor ? instructorPrompt(settings) : prompt(settings, classification, !!prior) },
+        { role: "system", content: instructor ? instructorPrompt(settings, VERSION) : prompt(settings, classification, !!prior) },
         ...(prior ? [prior] : []),
         ...(instructor?[{role:"user",content:JSON.stringify({kind:"reflect.goal-instructor.snapshot.v1",...instructor.snapshot})}]:[]),
         { role: "user", content: message }
@@ -268,8 +282,8 @@ function buildRequest(message, rawSettings, consentedContext = null) {
       max_output_tokens: MAX_STRUCTURED_OUTPUT_TOKENS,
       text: { format: { type: "json_schema", name: "reflect_interaction_v1",
         strict: true, schema: {
-          ...schema, properties: { ...schema.properties,
-            ...(instructor?{recommendationCandidates:list(candidate,0)}:{}),
+          ...schema, properties: instructor ? instructorProperties(schema.properties) : {
+            ...schema.properties,
             goalCandidates: list(goalCandidate, goalDraftAllowed(settings, classification) ? 1 : 0)
           }
         } } }
@@ -321,7 +335,7 @@ function parseInteraction(text, settings, classification) {
         plain(c) && Object.keys(c).length === 3 && textOk(c.title, 120) &&
         textOk(c.rationale, 350) && refsOk(c.sourceRefs)) ||
       !arrayOk(x.goalCandidates, 1, validGoal)) fail();
-  if(classification?.goalInstructor&&(x.intent!=="plan"||x.recommendationCandidates.length||x.goalCandidates.length||x.insights.length||x.sourceRefs.length))fail();
+  if(classification?.goalInstructor&&(x.intent!=="plan"||x.stage!=="synthesize"||x.clarifyingQuestion!==""||x.recommendationCandidates.length||x.goalCandidates.length||x.insights.length||x.sourceRefs.length))fail();
   const question = x.clarifyingQuestion.trim();
   if ((question.length > 0) !== (x.stage === "clarify") ||
       (question && !/[?？]$/.test(question)) ||

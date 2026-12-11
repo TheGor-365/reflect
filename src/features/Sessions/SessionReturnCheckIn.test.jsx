@@ -103,8 +103,11 @@ test('M7a: owner explicitly chooses confirmed goal and writes an observed result
       nextStep: 'Проверить форму обратной связи'
     })
   ));
-  expect(screen.getByText(/статус и подзадачи остаются без изменений/))
-    .toBeInTheDocument();
+  expect(screen.queryByText(/статус и подзадачи остаются без изменений/)).not.toBeInTheDocument();
+  expect(screen.queryByText('Связать наблюдение с принятой целью (необязательно)')).not.toBeInTheDocument();
+  const stepField=screen.getByRole('textbox',{name:/Мой следующий шаг/});
+  expect(stepField.tagName).toBe('TEXTAREA');
+  expect(stepField).toHaveAttribute('placeholder','Что сделать дальше?');
 });
 
 test('M7a: unverified or deleted linked goal is not offered to the owner', () => {
