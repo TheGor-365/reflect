@@ -304,6 +304,20 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
    reviewTurn("s2-review-u2","06"),reviewAnswer("s2-review-a2","s2-review-u2",reviewText,"07",true)];
   await request(url+"?updateMask.fieldPaths=chatHistory&currentDocument.exists=true",
    {method:"PATCH",body:{fields:{chatHistory:array(reviewHistory)}}});
+  // Firestore REST omits values for an empty arrayValue on readback.
+  // Check the written fixture semantically, then compare exact persisted
+  // representation before and after UI; never normalize away a real mutation.
+  const normalizeEmptyArrays=value=>{
+   if(Array.isArray(value))return value.map(normalizeEmptyArrays);
+   if(value&&typeof value==="object"){
+    if(Object.keys(value).length===1&&value.arrayValue&&Object.keys(value.arrayValue).length===0)
+     return {arrayValue:{values:[]}};
+    return Object.fromEntries(Object.entries(value).map(([key,item])=>[key,normalizeEmptyArrays(item)]));
+   }
+   return value;
+  };
+  const persistedReviewHistory=(await read()).chatHistory.arrayValue.values;
+  assert.deepEqual(normalizeEmptyArrays(persistedReviewHistory),normalizeEmptyArrays(reviewHistory),"structured fixture matches persisted transcript");
   const reviewTrigger=goal.getByRole("button",{name:"Анализ Reflect (2)",exact:true});
   await reviewTrigger.waitFor({state:"visible",timeout:30000});
   async function detailGeometry(panel){
@@ -396,7 +410,7 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
    await savedAnswer.waitFor({state:"visible"});
    console.log("DIARY_INSTRUCTOR_ASSESSMENT_SOURCE_PASS");
    const unchanged=await read();
-   assert.deepEqual(unchanged.chatHistory.arrayValue.values,reviewHistory,"read-only UI leaves saved transcript unchanged");
+   assert.deepEqual(unchanged.chatHistory.arrayValue.values,persistedReviewHistory,"read-only UI leaves saved transcript unchanged");
    assert.equal((await linkedGoals()).length,1,"review does not duplicate goal");
   }finally{
    await page.setViewportSize({width:1440,height:900});
