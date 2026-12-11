@@ -323,6 +323,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       if (!currentWriter()) return;
       const assistantTurn = {
         role: 'assistant', content: aiResponse.response,
+        ...(aiResponse.goalInstructorVersion==='reflect.goal-instructor.v1'?{goalInstructorVersion:aiResponse.goalInstructorVersion}:{}),
         ...(ordinaryContext && aiResponse.contextCoverage ? {
           contextCoverage: aiResponse.contextCoverage, sourceTurnId: userTurn.id
         } : {}),
@@ -541,6 +542,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
         const assistantTurn = {
           id: 'assistant-' + requestId, role: 'assistant',
           sourceTurnId: turn.id, content: value.response,
+          ...(value.goalInstructorVersion==='reflect.goal-instructor.v1'?{goalInstructorVersion:value.goalInstructorVersion}:{}),
           ...(contextual&&value.contextCoverage?{contextCoverage:value.contextCoverage}:{}),
           ...(value.interaction ? { interaction: value.interaction } : {}),
           timestamp: Timestamp.now()
@@ -1006,6 +1008,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
             {messagesToDisplay.map((msg, index) => (
               <React.Fragment key={msg.id || index}>
               <ChatMessage message={msg}
+                goalReviewSource={msg.role === 'assistant' ? messagesToDisplay.find(turn => turn.id === msg.sourceTurnId && turn.role === 'user')?.goalReview : null}
                 contextExpected={msg.role === 'assistant' && savedHistory.some(turn =>
                   turn.id === msg.sourceTurnId && turn.role === 'user' && turn.contextMode === 'current-session')}
                 focused={Boolean(activeSession && msg.id && msg.id === focusTurnId)}

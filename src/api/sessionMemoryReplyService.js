@@ -137,6 +137,7 @@ export async function sendSessionMemoryReply({ sessionId, requestId,
     return Object.freeze({
       response: data.text.trim(), sourceTurnId: data.sourceTurnId,
       persistedByServer: true, historyUsed: true,
+      ...(data.goalInstructorVersion==="reflect.goal-instructor.v1"?{goalInstructorVersion:data.goalInstructorVersion}:{}),
       excerptCount: data.excerptCount,
       ...(currentSessionContext === true ? {contextCoverage:coverage} : {}),
       interaction: isSupportedInteraction(data.interaction)

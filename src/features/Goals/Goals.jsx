@@ -393,7 +393,9 @@ function GoalCard({
       {goalReviews.length > 0 && (
         <SmoothDisclosure label={`Анализ Reflect (${goalReviews.length})`} iconKind="analytic">
           {[...goalReviews].reverse().map(review => <article key={review.id} className="reflect-goal-return-entry">
+            <strong>{review.instructor ? 'Инструктор цели' : 'Анализ Reflect'}</strong>
             <p>{review.text}</p>
+            {review.question && <p><strong>Нужно уточнить:</strong> {review.question}</p>}
             {onOpenSession && <button type="button" className="reflect-goal-secondary"
               onClick={() => onOpenSession(goal.sessionId, review.id)}>
               <ReflectContentIcon kind="session" size={16}/> Открыть ответ Reflect

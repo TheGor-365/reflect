@@ -65,6 +65,7 @@ export function savedGoalReviews(session, goals) {
     const answer = replies[0];
     result.push({ id: answer.id, sourceTurnId: turn.id, goalId: goal.id,
       title: goal.text, text: answer.content, timestamp: answer.timestamp,
+      ...(answer.goalInstructorVersion==='reflect.goal-instructor.v1'?{instructor:true,question:typeof answer.interaction?.clarifyingQuestion==='string'?answer.interaction.clarifyingQuestion:''}:{}),
       goalArchived: isArchivedRecord(goal) });
   }
   return result;

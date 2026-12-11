@@ -6,9 +6,11 @@ import { isSupportedInteraction } from './interactionVersions';
 import { normalizeContextCoverage } from '../../api/contextLevels';
 
 const ChatMessage = React.memo(({ message, onPlayAudio, isSpeaking, currentlySpeakingId, onCompose, onDecision, onOpenGoals, onOpenRecommendations, isSaved, decisions,
-  reviews = {}, onHypothesisReview, onFocusTurn, focused = false, contextExpected = false }) => {
+  reviews = {}, onHypothesisReview, onFocusTurn, focused = false, contextExpected = false, goalReviewSource = null }) => {
   const isUser = message.role === 'user';
   const reviewCommand = isUser && message.goalReview?.version === 'reflect.goal-review.v1';
+  const reviewReply = !isUser && goalReviewSource?.version === 'reflect.goal-review.v1';
+  const instructorReply = reviewReply && message.goalInstructorVersion === 'reflect.goal-instructor.v1';
   const rawCoverage = message.contextCoverage;
   const coverage = !isUser && normalizeContextCoverage(rawCoverage,
     rawCoverage?.availableTurns - rawCoverage?.omittedTurns);
@@ -35,14 +37,26 @@ const ChatMessage = React.memo(({ message, onPlayAudio, isSpeaking, currentlySpe
       <div className="reflect-chat-message-body">
         <p className="reflect-chat-message-author">{isUser ? (
           <><UserRound size={14} aria-hidden="true"/><span className={reviewCommand ? undefined : 'sr-only'}>{reviewCommand ? 'Запрос анализа цели' : 'Моё сообщение'}</span></>
-        ) : 'Reflect'}</p>
+        ) : instructorReply ? 'Инструктор цели' : reviewReply ? 'Анализ цели Reflect' : 'Reflect'}</p>
         <div className="reflect-chat-bubble">
           {coverageLabel && <small className="reflect-ai-provisional-label">{coverageLabel}</small>}
           {!isUser && isSupportedInteraction(message.interaction) &&
             <small className="reflect-ai-provisional-label">
               Предварительный взгляд Reflect · возможна ошибка в объяснении
             </small>}
-          {legacy ? (
+          {reviewCommand ? (
+            <>
+              <p>Запущен анализ сохранённой цели.</p>
+              <SmoothDisclosure label="Данные запроса" iconKind="information"><blockquote>{message.content}</blockquote></SmoothDisclosure>
+            </>
+          ) : reviewReply ? (
+            <>
+              <p>{instructorReply ? 'Инструктор подготовил оценку цели.' : 'Reflect подготовил анализ цели.'}</p>
+              <SmoothDisclosure label="Результат анализа" iconKind="analytic"><p>{message.content}</p></SmoothDisclosure>
+              {onOpenGoals && <button type="button" className="reflect-goal-source-link" onClick={()=>onOpenGoals(goalReviewSource.goalId)}>Открыть цель</button>}
+              {instructorReply && message.interaction?.clarifyingQuestion && onCompose && <button type="button" className="reflect-goal-source-link" onClick={()=>onCompose('Ответ на уточнение инструктора: '+message.interaction.clarifyingQuestion+'\n')}>Ответить на уточнение</button>}
+            </>
+          ) : legacy ? (
             <>
               <p>{legacy[2]}</p>
               <SmoothDisclosure label="На какой вопрос отвечал"
@@ -52,7 +66,7 @@ const ChatMessage = React.memo(({ message, onPlayAudio, isSpeaking, currentlySpe
             </>
           ) : <p>{message.content}</p>}
         </div>
-        {!isUser && message.interaction && <InteractionResult
+        {!isUser && !instructorReply && message.interaction && <InteractionResult
           interaction={message.interaction} messageId={message.id}
           isSaved={isSaved} decisions={decisions} onDecision={onDecision}
           reviews={reviews} onHypothesisReview={onHypothesisReview}
