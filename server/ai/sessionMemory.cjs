@@ -16,6 +16,7 @@ const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.
  * own reviewed, default-OFF release gate.
  */
 const { createHash, timingSafeEqual } = require("node:crypto");
+const { readGoalInstructor, VERSION: INSTRUCTOR_VERSION } = require("./goalInstructor.cjs");
 const { PolicyError, ordinaryCapacityPolicy } = require("./policy.cjs");
 const { PROJECT_ID, NAMESPACE, SCOPE } = require("../privacy/contextConsent.cjs");
 const { clipUtf8 } = require("../privacy/sessionContextPreview.cjs");
@@ -176,13 +177,14 @@ function fitOrdinarySelection(history,input,fits,full=ordinaryPreviousTurns(hist
   if(!best)fail("context-capacity-exceeded");
   return best;
 }
-function ordinaryDigestFor({uid,sourceId,requestId,message,contextLevel,selected,sourceTurnId,sourceInteractionMode}){
+function ordinaryDigestFor({uid,sourceId,requestId,message,contextLevel,selected,sourceTurnId,sourceInteractionMode,goalInstructor}){
   const window=ordinaryContextWindow(contextLevel);
   if(selected?.selectionPolicy!==ORDINARY_SELECTION_POLICY)fail("invalid-argument");
   const retry=sourceTurnId!==undefined;
   if(retry&&(!/^user-[A-Za-z0-9_-]{12,80}$/.test(sourceTurnId)||sourceTurnId==="user-"+requestId))fail("permission-denied");
   return createHash("sha256").update(JSON.stringify({v:retry?7:6,
     ...(retry?{sourceTurnId,sourceInteractionMode:sourceInteractionMode??null}:{}),
+    ...(goalInstructor?{goalInstructor}:{}),
     selectionPolicy:ORDINARY_SELECTION_POLICY,capacity:ordinaryCapacityPolicy(),uid,sourceId,requestId,message,
     window,coverage:selected.coverage,totalBytes:selected.totalBytes,
     turns:selected.turns.map(t=>[t.sourceTurnId,t.role,t.content,t.truncated])
@@ -259,17 +261,19 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
   // The fit callback is provided only by the internal executor after it has
   // resolved the committed interaction settings. Bind both the initial
   // authorized snapshot and the reduced selection at every later boundary.
-  function ordinaryAuthorization(target,args,selected,digest){
+  function ordinaryAuthorization(target,args,selected,digest,goalInstructor=null){
     return Object.freeze({sourceId:target.sourceId,requestId:args.requestId,approvalDigest:digest,
       ...(args.sourceTurnId!==undefined?{sourceTurnId:args.sourceTurnId}:{}),
       contextLevel:args.contextLevel,turns:selected.turns,totalBytes:selected.totalBytes,
       selectionPolicy:selected.selectionPolicy,coverage:selected.coverage,
+      ...(goalInstructor?{goalInstructor}:{}),
       authorizedAt:"pre-egress",store:false});
   }
-  function selectCurrent(history,target,args){
+  function selectCurrent(history,target,args,goalInstructor=null){
     const input={requestId:args.requestId,message:args.message,contextLevel:args.contextLevel,
       ...(args.sourceTurnId!==undefined?{sourceTurnId:args.sourceTurnId}:{})};
     const binding={uid:target.uid,sourceId:target.sourceId,...input,
+      ...(goalInstructor?{goalInstructor}:{}),
       ...(args.sourceTurnId!==undefined?{sourceInteractionMode:history.at(-1)?.interactionMode}:{})};
     const full=ordinaryPreviousTurns(history,input);
     const fullDigest=ordinaryDigestFor({...binding,selected:full});
@@ -280,7 +284,7 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
         fail("permission-denied");
       selected=fitOrdinarySelection(history,input,candidate=>{
         const digest=ordinaryDigestFor({...binding,selected:candidate});
-        return args.fitsOrdinaryContext(ordinaryAuthorization(target,args,candidate,digest));
+        return args.fitsOrdinaryContext(ordinaryAuthorization(target,args,candidate,digest,goalInstructor));
       },full);
     }else if(args.initialDigest!==undefined)fail("permission-denied");
     const digest=ordinaryDigestFor({...binding,selected});
@@ -296,10 +300,11 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
       if(!plain(session)||(session.ownerUid!=null&&session.ownerUid!==target.uid)||
          (session.uid!=null&&session.uid!==target.uid))fail("permission-denied");
       requireCurrentTurn(session,session.chatHistory,args);
-      const {selected,digest}=selectCurrent(session.chatHistory,target,args);
+      const goalInstructor=await readGoalInstructor(tx,db,NAMESPACE,target,session,session.chatHistory);
+      const {selected,digest}=selectCurrent(session.chatHistory,target,args,goalInstructor);
       if(!selected.turns.length||
          (args.approvedDigest!==undefined&&!sameDigest(args.approvedDigest,digest)))fail("permission-denied");
-      return {target,selected,digest};
+      return {target,selected,digest,goalInstructor};
     });
   }
 
@@ -357,8 +362,8 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
 
   async function authorize(args) {
     if(args?.currentSessionContext===true){
-      const {target,selected,digest}=await loadCurrentSession(args);
-      return ordinaryAuthorization(target,args,selected,digest);
+      const {target,selected,digest,goalInstructor}=await loadCurrentSession(args);
+      return ordinaryAuthorization(target,args,selected,digest,goalInstructor);
     }
     const { target, selected, digest } = await load(args, {
       requireCommitted: true, approvedDigest: args?.approvedDigest
@@ -406,7 +411,9 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
     }
     const binding={uid:target.uid,sourceId:target.sourceId,requestId:args.requestId,
       message:args.message,contextLevel:args.contextLevel};
-    const result=ordinary?selectCurrent(history,target,args):null;
+    const goalInstructor=ordinary?await readGoalInstructor(tx,db,NAMESPACE,target,session,history):null;
+    if(replyText!==null&&goalInstructor&&session.chatHistory.at(-1)?.goalInstructorVersion!==INSTRUCTOR_VERSION)fail("permission-denied");
+    const result=ordinary?selectCurrent(history,target,args,goalInstructor):null;
     const selected=result?result.selected:boundedPreviousTurns(history,{
       requestId:args.requestId,message:args.message,requireCommitted:true,contextLevel:args.contextLevel
     });

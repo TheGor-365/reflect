@@ -379,8 +379,11 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       // this transaction's read set. A concurrent revoke conflicts with
       // commit or serializes after it; no separate preflight assertion.
       if(authorizeCommit!==null&&await authorizeCommit(tx,stored)!==true)fail("permission-denied");
+      const instructor=reply.goalInstructorVersion;
+      if(instructor!==undefined&&(instructor!=="reflect.goal-instructor.v1"||!coverage||authorizeCommit===null||history[index]?.goalReview?.version!=="reflect.goal-review.v1"))fail("permission-denied");
       const assistantTurn = {
         id: answerId, role: "assistant", sourceTurnId: target.sourceTurnId,
+        ...(instructor?{goalInstructorVersion:instructor}:{}),
         content: reply.text.trim(), timestamp: new Date(nowMs),
         ...(coverage?{contextCoverage:coverage}:{}),
         ...(attempt.interactionMode

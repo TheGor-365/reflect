@@ -73,6 +73,7 @@ function buildRequest(message, rawSettings, consentedContext = null) {
       input: [
         { role: "system", content:
           original.replace(v1.VERSION, VERSION) + "\n" + addedRules +
+          (base.classification.goalInstructor?"\nИнструктор: текущая команда сгенерирована приложением, а не дословное наблюдение владельца; evidenceClaims=[]; не извлекай из неё цитаты как слова владельца.":"") +
           (base.classification.explicitPlan ? "\n" + [
             "Для прямого запроса плана unknowns содержит лишь существенные для действия пробелы;",
             "учитывай уже названные владельцем условия из разрешённого контекста,",
@@ -86,6 +87,7 @@ function buildRequest(message, rawSettings, consentedContext = null) {
         type: "json_schema", name: "reflect_interaction_v2",
         strict: true, schema: {
           ...schema, properties: { ...schema.properties,
+            recommendationCandidates: base.body.text.format.schema.properties.recommendationCandidates,
             goalCandidates: base.body.text.format.schema.properties.goalCandidates
           }
         }
@@ -121,6 +123,7 @@ function parseInteraction(text, settings, classification, {
     JSON.stringify(inherited), settings, classification
   );
 
+  if(classification?.goalInstructor&&raw.evidenceClaims.length)fail();
   const claims = raw.evidenceClaims.map(claim => {
     if (!plain(claim) || Object.keys(claim).length !== 2 ||
         !Object.hasOwn(claim, "quote") ||

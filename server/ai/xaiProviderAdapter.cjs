@@ -426,6 +426,7 @@ function createXaiProviderAdapter({
       ...charge,
       text: interaction ? interaction.answer : parsed.text,
       ...(interaction ? { interaction } : {}),
+      ...(request.classification?.goalInstructor ? {goalInstructorVersion:"reflect.goal-instructor.v1"} : {}),
       usage: parsed.usage,
       estimatedUsdFromPublishedRates: estimatePublishedUsd(
         parsed.usage.inputTokens, parsed.usage.outputTokens

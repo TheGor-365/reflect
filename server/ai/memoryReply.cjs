@@ -234,6 +234,8 @@ function createMemoryReplyExecutor({
       const coverage=envelope.currentSessionContext===true
         ? normalizeOrdinaryCoverage(checked.coverage,checked.turns.length):null;
       if(envelope.currentSessionContext===true&&!coverage)fail("permission-denied");
+      if(checked.goalInstructor&&reply.goalInstructorVersion!==checked.goalInstructor.version)fail("invalid-provider-response");
+      if(!checked.goalInstructor&&reply.goalInstructorVersion!==undefined)fail("invalid-provider-response");
       await recovery.persistReply(attempt, reply,
         typeof memory.authorizeCommit==="function"?(tx,stored)=>memory.authorizeCommit(tx,target,stored):null,coverage);
       // The previously reserved budget remains held if closeout fails.
@@ -257,6 +259,7 @@ function createMemoryReplyExecutor({
         model: reply.model, actualUsdTicks: reply.actualUsdTicks,
         estimatedUsd: reply.estimatedUsdFromPublishedRates,
         persistedByServer: true, sourceTurnId: attempt.sourceTurnId,
+        ...(reply.goalInstructorVersion==="reflect.goal-instructor.v1"?{goalInstructorVersion:reply.goalInstructorVersion}:{}),
         ...(envelope.retryConfirmed===true?{requestId:input.requestId}:{}),
         historyUsed: true, excerptCount: checked.turns.length,
         ...(coverage?{contextCoverage:coverage}:{})
