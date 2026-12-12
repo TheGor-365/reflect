@@ -15,7 +15,7 @@ import { ACCOUNT_MODE, normalizedSessionMode, turnModeFields }
   from './sessionModeModel';
 import ChatMessage from './ChatMessage';
 import useSessionReplyIdentities from './useSessionReplyIdentities';
-import { actualReplyCaption, actualReplyManner } from '../../components/common/AIReplyIdentity';
+import { SessionLastReplyIdentity } from '../../components/common/AIReplyIdentity';
 import SessionEvidenceLedger from './SessionEvidenceLedger';
 import SessionReadinessPanel from './SessionReadinessPanel';
 import SessionWorkProgress from './SessionWorkProgress';
@@ -674,9 +674,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
   const replyIdentities=useSessionReplyIdentities({userId,sessionId:savedSession?.id,history:savedHistory,ownerScope,
     enabled:Boolean(railwayAiRecoveryEnabled&&savedSession&&!showLibrary&&!libraryRequested)});
   const lastReplyIdentity=replyIdentities.forReply(replyIdentities.latest?.id);
-  const lastActual=lastReplyIdentity.identity;
-  const lastCaption=actualReplyCaption(lastActual);
-  const lastManner=actualReplyManner(lastActual);
+
   // Scroll ONLY the message pane when changing threads or appending a turn.
   // Firestore metadata updates (e.g. a hypothesis review) must not move the
   // document, the composer or a reader who is inspecting an earlier reply.
@@ -908,11 +906,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
         <div className="reflect-session-conversation-bar">
           <div className="reflect-session-heading">
             <h2>{isNewSessionView ? 'Новый сеанс' : sessionDisplayTitle(activeSession)}</h2>
-            {AI_SESSION_ENABLED&&<p className="reflect-session-last-identity" role="status">
-              <ReflectContentIcon kind={lastActual?.taskRole==='goal-instructor'?'coach':lastActual?.method||'information'} size={16}/>
-              <span>Последний ответ: {lastCaption?(lastCaption+(lastManner?' · '+lastManner:'')):
-                !replyIdentities.latest?'ещё нет':lastReplyIdentity.state==='pending'?'проверяется':'режим не подтверждён'}</span>
-            </p>}
+            {AI_SESSION_ENABLED&&<SessionLastReplyIdentity latest={replyIdentities.latest} verification={lastReplyIdentity}/>} 
           </div>
           {isArchivedRecord(activeSession) && <span role="status"
             className="reflect-session-archive-label">В архиве · отправка AI отключена</span>}

@@ -49,6 +49,7 @@ export default function useSessionReplyIdentities({userId,sessionId,history,owne
     return ()=>{if(active.current?.binding===binding)active.current=null;};
   },[binding]);
   const available=Boolean(enabled&&userId&&sessionId&&ownerMutationOpen(ownerScope,userId));
+  if(!available&&cache.current.rows.size)cache.current={binding,rows:new Map()};
   const request=id=>{
     const row=turns.get(id);
     if(!available||!row||active.current?.binding!==binding)return;

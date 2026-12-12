@@ -6698,5 +6698,4 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
 .reflect-app .reflect-session-last-identity > svg { flex: none; margin-top: 1px; }
 .reflect-app .reflect-session-last-identity > span { min-width: 0; overflow-wrap: anywhere; }
 .reflect-app .reflect-actual-reply-detail { display: grid; gap: 8px; min-width: 0; padding: 0; }
-.reflect-app .reflect-reply-identity .reflect-actual-reply-settings:not(.is-open) { margin: -8px 0 0; }
 .reflect-app .reflect-reply-identity .reflect-detail-source-link { justify-self: start; }

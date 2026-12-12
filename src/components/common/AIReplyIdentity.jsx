@@ -18,6 +18,16 @@ export function actualReplyManner(identity){
   return identity?.taskRole==='conversation'?MANNER[identity.effectiveSettings?.assistantRole]||null:null;
 }
 
+export function SessionLastReplyIdentity({latest,verification}){
+  const actual=verification?.state==='verified'?verification.identity:null;
+  const caption=actualReplyCaption(actual),manner=actualReplyManner(actual);
+  return <p className="reflect-session-last-identity" role="status">
+    <ReflectContentIcon kind={actual?.taskRole==='goal-instructor'?'coach':actual?.method||'information'} size={16}/>
+    <span>Последний ответ: {caption?(caption+(manner?' · '+manner:'')):
+      !latest?'ещё нет':verification?.state==='pending'?'проверяется':'режим не подтверждён'}</span>
+  </p>;
+}
+
 // Verified data is supplied separately by the guarded read, never read
 // from a client-writable message.executionIdentity or current preferences.
 export default function AIReplyIdentity({message, instructor=false, review=false, verification=null, onVerify}){
