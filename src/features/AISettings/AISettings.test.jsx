@@ -290,3 +290,19 @@ test('C1 AI preference server readback remains admitted until settled; no stale 
   expect(screen.queryByText(/Настройки сохранены и подтверждены Firebase/)).not.toBeInTheDocument();
   expect(setDoc).toHaveBeenCalledOnce();
 });
+
+test('context application help is reversible and redundant mode description is removed',async()=>{
+ render(<AISettings userId="synthetic-owner"/>);
+ const mode=await screen.findByRole('combobox',{name:'Режим Reflect AI'});
+ expect(mode).not.toHaveAttribute('aria-describedby');
+ expect(screen.queryByText('Определяет назначение диалога, но не предоставляет доступ к личным данным.')).not.toBeInTheDocument();
+ const trigger=screen.getByRole('button',{name:'Как применяются настройки контекста'});
+ const panel=document.getElementById(trigger.getAttribute('aria-controls'));
+ expect(panel).toHaveAttribute('aria-hidden','true');
+ fireEvent.click(trigger);
+ expect(panel).toHaveAttribute('aria-hidden','false');
+ expect(panel).toHaveTextContent('Другие сеансы, дневник и профиль остаются закрытыми');
+ fireEvent.click(trigger);
+ expect(panel).toHaveAttribute('aria-hidden','true');
+ expect(setDoc).not.toHaveBeenCalled();
+});

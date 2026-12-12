@@ -41,7 +41,14 @@ beforeEach(() => {
 
 test('list-only action does not issue permission on mount', () => {
   render(<ContextConsentPanel userId="ownerA" sessions={sessions}/>);
-  expect(screen.getByText(/По умолчанию доступ закрыт/)).toBeInTheDocument();
+  const help=screen.getByRole('button',{name:'Как работает отдельное разрешение на историю'});
+  const panel=document.getElementById(help.getAttribute('aria-controls'));
+  expect(panel).toHaveAttribute('aria-hidden','true');
+  fireEvent.click(help);
+  expect(panel).toHaveTextContent(/По умолчанию доступ закрыт/);
+  expect(panel).toHaveAttribute('aria-hidden','false');
+  fireEvent.click(help);
+  expect(panel).toHaveAttribute('aria-hidden','true');
   expect(screen.getByRole('button', { name: 'Разрешить на 15 минут' })).toBeDisabled();
   expect(requestContextConsent).not.toHaveBeenCalled();
   expect(document.querySelector('select')).toBeNull();
