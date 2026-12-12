@@ -827,6 +827,9 @@ test("A6 Instructor structured result crosses real ordinary executor, signed rec
    sourceText:question,assistantText:answer.content,interaction:answer.interaction},receipt.provenance,signingKey),true);
   const reopened=createAiTurnRecovery({db,projectId:"reflect-ai-staging",clock,provenance:signingOptions,accountFenceEnabled:true});
   const status=await reopened.status(statusInput);
+  const projected=await reopened.status({...statusInput,includeExecutionIdentity:true});
+  assert.deepEqual(projected.executionIdentity,receipt.executionIdentity);
+  assert.equal(projected.executionIdentity.taskRole,"goal-instructor");
   assert.equal(status.status,"persisted_reply");assert.equal(status.assistantTurnId,answer.id);assert.equal(status.canRetry,false);
   await forbid(()=>execute(request(ID2,true)),"permission-denied");
   assert.equal(calls,1);assert.deepEqual(db.docs.get(path).chatHistory,saved);
@@ -881,4 +884,67 @@ test("A6 mismatched manual mode or prompt version cannot create a completed iden
   await forbid(()=>store.persistReply(attempt,{...reply,interaction:{version:"reflect.interaction.v2"}},null,null,correct),"invalid-provider-response");
   assert.equal(db.docs.get(sessionPath(UID)).chatHistory.length,1);
   assert.equal(db.docs.get(receiptPath(UID)).executionIdentity,undefined);
+});
+
+test("A6 signed owner status projects only exact private execution identity, without another dispatch",async()=>{
+ const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+ const {settingsForCommittedTurn}=require("./hostedHandler.cjs");
+ const {createHash}=require("node:crypto");
+ for(const explicit of [undefined,"support"]){
+  const {store,db}=setup(signingOptions,true);
+  if(explicit)db.docs.get(sessionPath(UID)).chatHistory[0].interactionMode=explicit;
+  const a=await store.claim(params());
+  const prepared=prepareXaiRequest(TEXT,settingsForCommittedTurn({},a));
+  await store.providerStarted(a);
+  await store.persistReply(a,{...signedReply,model:prepared.request.body.model},null,null,prepared);
+  const request={...statusInput,includeExecutionIdentity:true};
+  assert.equal(validateStatusBody({sessionId:SID,sourceTurnId:USER_ID,includeExecutionIdentity:true}).includeExecutionIdentity,true);
+  for(const extra of [{includeExecutionIdentity:false},{includeExecutionIdentity:"true"},{includeExecutionIdentity:true,uid:UID}]){
+   assert.throws(()=>validateStatusBody({sessionId:SID,sourceTurnId:USER_ID,...extra}),e=>e.code==="invalid-argument");
+  }
+  const before=clone(db.docs);
+  const response=await store.status(request);
+  assert.deepEqual(response.executionIdentity,db.docs.get(receiptPath(UID)).executionIdentity);
+  assert.equal(response.executionIdentity.method,explicit||"reflection");
+  assert.equal(response.assistantContentSha256,createHash("sha256").update(signedReply.text,"utf8").digest("hex"));
+  assert(!JSON.stringify(response).includes(TEXT));assert(!JSON.stringify(response).includes(signedReply.text));
+  assert.equal(response.provenance,undefined);assert.equal(response.canRetry,false);
+  assert.equal((await store.status(statusInput)).executionIdentity,undefined);
+  assert.deepEqual(db.docs,before);
+  for(const change of ["source","answer","interaction","duplicate","link","role","identity","receipt"]){
+   db.docs=clone(before);
+   const h=db.docs.get(sessionPath(UID)).chatHistory;
+   const receipt=db.docs.get(receiptPath(UID));
+   if(change==="source")h[0].content="Подмена вопроса";
+   if(change==="answer")h[1].content="Подмена ответа";
+   if(change==="interaction")h[1].interaction.stage="clarify";
+   if(change==="duplicate")h.push({...h[1]});
+   if(change==="link")h[1].sourceTurnId="user-other-123456";
+   if(change==="role")h[1].goalInstructorVersion="reflect.goal-instructor.v1";
+   if(change==="identity")receipt.executionIdentity.effectiveSettings.untrusted="private-field";
+   if(change==="receipt")receipt.uid="other-owner";
+   const rejected=await store.status(request);
+   assert.equal(rejected.executionIdentity,undefined,change);
+   assert.equal(rejected.assistantContentSha256,undefined,change);
+   assert.equal(rejected.canRetry,false,change);
+  }
+  db.docs=clone(before);
+  await forbid(()=>store.status({...request,uid:"other-owner"}),"not-found");
+  db.docs.set(guardPath,{provenanceRevoked:true});
+  await forbid(()=>store.status(request),"permission-denied");
+  db.docs=clone(before);db.docs.set(accountMarker(UID),{});
+  await assert.rejects(store.status(request),/account-revoked/);
+ }
+});
+
+test("A6 unsigned, unfenced and historical responses remain unknown even on explicit projection",async()=>{
+ const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+ for(const [signing,fenced,preparedIdentity] of [[null,true,true],[signingOptions,false,true],[signingOptions,true,false]]){
+  const {store}=setup(signing,fenced);
+  const a=await store.claim(params());await store.providerStarted(a);
+  const prepared=prepareXaiRequest(TEXT,{});
+  await store.persistReply(a,{...signedReply,model:prepared.request.body.model},null,null,preparedIdentity?prepared:null);
+  const status=await store.status({...statusInput,includeExecutionIdentity:true});
+  assert.equal(status.status,"persisted_reply");assert.equal(status.executionIdentity,undefined);
+ }
 });

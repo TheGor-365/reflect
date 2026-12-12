@@ -197,7 +197,9 @@ function validateAttemptPayload(body) {
   });
 }
 function validateStatusBody(body) {
-  if (!plain(body) || Object.keys(body).length !== 2 ||
+  if (!plain(body) ||
+      !["sessionId,sourceTurnId","includeExecutionIdentity,sessionId,sourceTurnId"].includes(Object.keys(body).sort().join(",")) ||
+      (Object.hasOwn(body,"includeExecutionIdentity") && body.includeExecutionIdentity !== true) ||
       !valid(RESOURCE, body.sessionId) || !valid(SOURCE, body.sourceTurnId)) {
     fail("invalid-argument");
   }
@@ -238,6 +240,53 @@ function executionIdentityForReply(prepared, attempt, reply) {
     selection:manual?"manual":"inherited", reasonCode:manual?"committed-turn-mode":"account-or-safe-default",
     method:settings.interactionMode, settingsVersion:1, effectiveSettings:Object.freeze({...settings})
   });
+}
+
+// Owner-writable chatHistory alone is never proof of actual execution.
+// Reuse the existing private receipt and exact signed answer. No HMAC,
+// prompt, transcript or additional persisted digest is exposed.
+function verifiedExecutionProjection({receipt,history,index,target,projectId,signing}) {
+  const identity=receipt?.executionIdentity;
+  const source=history[index];
+  if (!signing || !plain(identity) || receipt.status!=="persisted_reply" ||
+      receipt.uid!==target.uid || receipt.sessionId!==target.sessionId ||
+      receipt.sourceTurnId!==target.sourceTurnId || !valid(REQUEST,receipt.requestId) ||
+      receipt.assistantTurnId!=="assistant-"+receipt.requestId ||
+      !sourceMatches(receipt,source)) return null;
+  const matches=history.filter(turn=>turn?.id===receipt.assistantTurnId);
+  if(matches.length!==1)return null;
+  const answer=matches[0];
+  if(history.indexOf(answer)<=index || answer.role!=="assistant" ||
+     answer.sourceTurnId!==target.sourceTurnId ||
+     !signing.verify({projectId,...target,assistantTurnId:answer.id,
+       sourceText:source.content,assistantText:answer.content,interaction:answer.interaction},
+       receipt.provenance))return null;
+  const {effectiveSettings:settings,promptVersion,method,selection}=identity;
+  if(!plain(settings)||!["reflect.interaction.v1","reflect.interaction.v2"].includes(promptVersion)||
+     answer.interaction?.version!==promptVersion)return null;
+  const common={version:"reflect.execution-identity.v1",author:"ai",model:MODEL,promptVersion,settingsVersion:1};
+  let expected;
+  if(identity.taskRole==="goal-instructor"){
+    if(answer.goalInstructorVersion!=="reflect.goal-instructor.v1" ||
+       source.goalReview?.version!=="reflect.goal-review.v1" ||
+       !["vy","ty"].includes(settings.addressForm))return null;
+    expected={...common,policyVersion:"reflect.goal-instructor.v1",taskRole:"goal-instructor",
+      selection:"goal-review",reasonCode:"authorized-goal-review",method:null,
+      effectiveSettings:{addressForm:settings.addressForm}};
+  }else{
+    if(answer.goalInstructorVersion!==undefined || !modePolicy(method) ||
+       !["manual","inherited"].includes(selection) ||
+       (selection==="manual" ? source.interactionMode!==method || answer.interactionMode!==method :
+         source.interactionMode!==undefined || answer.interactionMode!==undefined))return null;
+    const normalized=normalizeSettings({schemaVersion:1,autoSaveRecommendations:false,...settings});
+    if(normalized.interactionMode!==method)return null;
+    expected={...common,policyVersion:"reflect.interaction-modes.v1",taskRole:"conversation",
+      selection,reasonCode:selection==="manual"?"committed-turn-mode":"account-or-safe-default",
+      method,effectiveSettings:normalized};
+  }
+  if(!isDeepStrictEqual(identity,expected))return null;
+  return {executionIdentity:expected,
+    assistantContentSha256:createHash("sha256").update(answer.content,"utf8").digest("hex")};
 }
 
 function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = null, accountFenceEnabled = false }) {
@@ -457,7 +506,8 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
     return answerId;
   }
 
-  async function status({ uid, sessionId, sourceTurnId }) {
+  async function status({ uid, sessionId, sourceTurnId, includeExecutionIdentity=false }) {
+    if(typeof includeExecutionIdentity!=="boolean")fail("invalid-argument");
     const target = validateTurnTarget({ uid, sessionId, sourceTurnId });
     const { session, receipt, guard } = refs(target);
     return db.runTransaction(async tx=>{
@@ -470,7 +520,9 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       const safe=settlement!=="unknown"&&sourceMatches(data,history[index])&&
         index===history.length-1&&sessionData.archivedAt==null;
       const state=publicState(data,hasReply,clock(),safe);
-      return Object.freeze({...state,settlement,sessionId,sourceTurnId});
+      const projection=includeExecutionIdentity && accountFence && state.status==="persisted_reply"
+        ? verifiedExecutionProjection({receipt:data,history,index,target,projectId,signing}):null;
+      return Object.freeze({...state,settlement,sessionId,sourceTurnId,...(projection||{})});
     });
   }
 
