@@ -788,6 +788,10 @@ test("A6 composed account deletion demo intake/status, real guest identity and d
  const {ORIGIN}=require("./provenanceRetentionDeletionHttp.cjs");
  const {ROOT:BINDINGS}=require("./accountIdentityBinding.cjs");
  const {FieldValue}=require("firebase-admin/firestore");
+ const {createAccountAcceptanceScheduler,SWEEP_PATH,FLAG:SCHEDULER,POLL_DELAY_MS}=require("./accountAcceptanceScheduler.cjs");
+ const {FLAG:CLEANUP,ROOT:LEASES}=require("./accountCleanupLease.cjs");
+ const {FLAG:ACCEPTANCE}=require("./accountAcceptanceCleanup.cjs");
+ const {ROOT:PROGRESS}=require("./accountDiscoveryCheckpoint.cjs");
  const actual=initializeApp({projectId:"demo-reflect-r139"},"a6-compose-"+randomUUID()),db=getFirestore(actual);
  const realAuth=require("firebase-admin/auth").getAuth(actual);
  const projectId="reflect-ai-staging",app={options:{projectId}};
@@ -817,6 +821,32 @@ test("A6 composed account deletion demo intake/status, real guest identity and d
   const shared={db:facade,projectId,locallyEnabled:true,clock:()=>now};
   const admission=createProviderAdmission(shared),drain=createAccountDrainCoordinator(shared);
   const ticket=await admission.admit(owner.uid);
+  // Same owner and same durable job drive the existing worker. Seed only
+  // synthetic direct turns/acceptances, including a missing session parent.
+  const parent=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+owner.uid+"/sessions/s1");
+  const turn=parent.collection("turns").doc("t1"),event=parent.collection("acceptances").doc("a1");
+  const unknown=turn.collection("unknown").doc("child");
+  const foreignTurn=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+foreign.uid+"/sessions/s1/turns/t1");
+  const progress=db.doc(PROGRESS+"/"+owner.uid);
+  const flags=[SCHEDULER,CLEANUP,ACCEPTANCE].map(p=>db.doc(p));
+  refs.push(parent,turn,event,unknown,foreignTurn,progress,db.doc(LEASES+"/"+owner.uid),db.doc(SWEEP_PATH),...flags,
+   progress.collection("pages").doc("00001"),progress.collection("targets").doc("s1"),progress.collection("acceptanceReceipts").doc("s1"),
+   ...["enqueue","acceptanceRetry","acceptanceCadence","acceptancePass","acceptanceCycle","turnScrub"].map(id=>progress.collection("control").doc(id)));
+  const privateTurn={synthetic:true,billedPossible:true,provenance:{source:"fixture"},executionIdentity:{method:"support"},executionDispatchDigest:"a".repeat(64)};
+  const seed=db.batch();
+  for(const ref of flags)seed.create(ref,{enabled:true});
+  seed.create(turn,privateTurn);seed.create(foreignTurn,privateTurn);
+  seed.create(event,{synthetic:true});seed.create(unknown,{synthetic:true});
+  await seed.commit();
+  assert.equal((await parent.get()).exists,false);
+  const scheduler=()=>createAccountAcceptanceScheduler({db,projectId:"demo-reflect-r139",locallyEnabled:true,clock:()=>now,
+   leaseMs:30000,demoDiscovery:true,demoTurnScrub:true});
+  async function nextPoll(key,deleted=0){
+   now+=POLL_DELAY_MS;
+   const result=await scheduler().runOnce();
+   assert.equal(result.status,"processed");assert.equal(result.scanned,1);assert.equal(result.deleted,deleted);
+   assert.equal(result.health[key],1);assert.equal(Object.values(result.health).reduce((a,b)=>a+b,0),1);
+  }
   await flag.set({enabled:true});
   assert.throws(()=>createAccountDeletionDemoRuntime({...opts,emulatorDb:{projectId}}),/unsafe-account-deletion-demo-runtime/);
   dispatch=createAccountRuntimeCandidate({...shared,appId:APP_ID,origin:ORIGIN,auth,appCheck:{app,verifyToken},deleteField:()=>FieldValue.delete(),provenance});
@@ -840,10 +870,27 @@ test("A6 composed account deletion demo intake/status, real guest identity and d
   assert.equal((await foreign.marker.get()).exists,false);
   await assert.rejects(admission.admit(owner.uid),/account-revoked/);
   assert.deepEqual(await drain.advance(owner.uid),{status:"waiting-drain"});
+  const waiting=await scheduler().runOnce();
+  assert.equal(waiting.status,"processed");assert.equal(waiting.scanned,0);
+  assert.equal((await progress.get()).exists,false);
+  assert.deepEqual((await turn.get()).data(),privateTurn);
+  assert.equal((await event.get()).exists,true);
   assert.equal(await admission.release(ticket),true);
   assert.deepEqual(await drain.advance(owner.uid),{status:"drained"});
+  await nextPoll("discoveryAdvanced");
+  await nextPoll("enqueued");
+  await nextPoll("batchDeleted",1);
+  await nextPoll("targetObserved");
+  await nextPoll("passObserved");
+  assert.equal((await event.get()).exists,false);
+  assert.deepEqual((await turn.get()).data(),{synthetic:true,billedPossible:true});
+  assert.deepEqual((await foreignTurn.get()).data(),privateTurn);
+  assert.deepEqual((await unknown.get()).data(),{synthetic:true});
+  assert.equal((await parent.get()).exists,false);
+  assert.equal((await owner.job.get()).data().status,"drained");
   // Intake status is deliberately accepted, not physical erasure.
   assert.deepEqual(await post(STATUS_PATH,{},owner),{status:200,body:{status:"accepted"}});
+  console.log("A6_ACCOUNT_INTAKE_TO_SCRUB_DEMO_PASS");
   assert.equal((await realAuth.getUser(owner.uid)).disabled,false);
   await flag.set({enabled:false});
   assert.equal((await post(PATH,{confirmed:true},foreign)).status,503);
