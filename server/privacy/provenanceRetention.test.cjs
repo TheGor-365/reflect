@@ -48,8 +48,14 @@ function fixture(count = 2, clock = Date.now) {
             docs.set(r.path, { ...docs.get(r.path), ...data });
             return;
           }
-          assert.equal(data.provenance, DELETE);
-          const next = { ...docs.get(r.path) }; delete next.provenance; docs.set(r.path, next);
+          const next = { ...docs.get(r.path) };
+          assert.ok(Object.keys(data).length > 0);
+          for (const [field, value] of Object.entries(data)) {
+            assert.ok(["provenance","executionIdentity"].includes(field));
+            assert.equal(value, DELETE);
+            delete next[field];
+          }
+          docs.set(r.path, next);
         }); }
       });
       writes.forEach(write => write());
