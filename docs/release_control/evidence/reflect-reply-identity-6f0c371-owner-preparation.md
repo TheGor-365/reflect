@@ -48,3 +48,67 @@ BASH
 Return only the safe `PUBLIC_CONFIG_MATCH`, `C1_S3_SYNTHETIC_AI_OWNER_MANIFEST_SHA256`, and `C1_S3_SYNTHETIC_AI_OWNER_ARTIFACT_PREPARED` output (or exact redacted error). No dotenv contents, credentials, tokens or keys. The new artifact is private local `/tmp/reflect-synthetic-ai-*`; `deployable:false` is expected, not deployment authorization.
 
 Next gate (not performed by this command): compare every owner manifest field except `sourceHead` and `distSha256` against archived a3ca879; verify exact pinned SHA, actual manifest bytes/hash, copied Hosting config, recursively sorted five-file aggregate digest and no symlinks. Only after compatibility and scoped release decision publish existing artifact Hosting-only via process-local `ASDF_NODEJS_VERSION=22.23.4 firebase deploy --project reflect-ai-staging --config firebase.staging.json --only hosting --non-interactive` from its directory. Verify decoded public HTTPS bytes 5/5 with distinct cache-busting queries and `curl --compressed`, then affected live acceptance. No backend publication: account-wide execution identity disposition P0 remains open. Do not repeat accepted prior release work.
+
+### Verify the existing exact artifact (no deploy)
+
+After successful preparation, run from the **same checkout**. Set the two shell values to the actual directory and raw manifest SHA256 emitted by the preparation command. This does not build again or publish. It verifies the actual five files using the exact guard traversal/hash contract, not the synthetic CI bundle.
+
+```bash
+ARTIFACT='/tmp/reflect-synthetic-ai-REPLACE_WITH_ACTUAL_DIRECTORY'
+MANIFEST_SHA256='REPLACE_WITH_ACTUAL_64_HEX_DIGEST'
+ASDF_NODEJS_VERSION=22.23.5 node - "$ARTIFACT" "$MANIFEST_SHA256" <<'JS'
+const fs=require('node:fs');
+const path=require('node:path');
+const crypto=require('node:crypto');
+const assert=require('node:assert/strict');
+const cp=require('node:child_process');
+const [dir,expected]=process.argv.slice(2);
+const sha='6f0c37191f5a0d84d60d9a4757edf4ea2f6d0029';
+const hash=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
+assert.equal(cp.execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),sha);
+assert.equal(cp.execFileSync('git',['status','--porcelain'],{encoding:'utf8'}).trim(),'');
+assert.match(dir,/^\/tmp\/reflect-synthetic-ai-[A-Za-z0-9]+$/);
+assert.match(expected,/^[a-f0-9]{64}$/);
+assert(fs.lstatSync(dir).isDirectory()&&!fs.lstatSync(dir).isSymbolicLink());
+assert.equal(fs.realpathSync(dir),dir);
+const readFile=(file)=>{
+  const stat=fs.lstatSync(file);
+  assert(stat.isFile()&&!stat.isSymbolicLink());
+  return fs.readFileSync(file);
+};
+const archive=readFile('docs/release_control/evidence/reflect-synthetic-ai-a3ca879-owner-manifest.json');
+assert.equal(hash(archive),'a930bd4fa2889c009245be802d928845c7fb1dcbd8b3374a13d27cdeebd67ae3');
+const baseline=JSON.parse(archive);
+const raw=readFile(path.join(dir,'manifest.json'));
+assert.equal(hash(raw),expected);
+const actual=JSON.parse(raw);
+assert.equal(actual.sourceHead,sha);
+assert.match(actual.distSha256,/^[a-f0-9]{64}$/);
+assert.deepEqual(actual,{...baseline,sourceHead:sha,distSha256:actual.distSha256});
+assert.equal(hash(readFile(path.join(dir,'firebase.staging.json'))),actual.hostingConfigSha256);
+const dist=path.join(dir,'dist');
+assert(fs.lstatSync(dist).isDirectory()&&!fs.lstatSync(dist).isSymbolicLink());
+const entries=[];
+function walk(relative){
+  for(const name of fs.readdirSync(path.join(dist,relative)).sort()){
+    const next=relative?relative+'/'+name:name;
+    const file=path.join(dist,next);
+    const stat=fs.lstatSync(file);
+    assert(!stat.isSymbolicLink());
+    if(stat.isDirectory())walk(next);
+    else entries.push([next,hash(readFile(file))]);
+  }
+}
+walk('');
+assert.equal(entries.length,5);
+assert(entries.some(([name])=>name==='index.html'));
+assert.equal(hash(JSON.stringify(entries)),actual.distSha256);
+console.log('ARTIFACT_COMPATIBILITY_PASS');
+console.log('OWNER_ARTIFACT_BYTES_PASS: 5/5');
+console.log('VERIFIED_SOURCE='+sha);
+console.log('VERIFIED_MANIFEST_SHA256='+expected);
+console.log('ARTIFACT_READY_NO_DEPLOY');
+JS
+```
+
+Return the safe PASS markers (or exact redacted failure). The script is a static continuation of the existing release guard contract; owner-local execution has not been observed. It intentionally stops before publication. Do not substitute the integration SHA or bypass any failed check.
