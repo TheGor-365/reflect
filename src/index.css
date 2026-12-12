@@ -4433,7 +4433,7 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
 @media (max-width: 770px) {
   .reflect-session-conversation-actions {gap: 3px;}
   .reflect-mode-trigger {min-width: 40px; padding: 0 10px;}
-  .reflect-mode-trigger > span {display: none;}
+  .reflect-mode-trigger > span {display: inline; max-width: 140px; white-space: normal; text-align: left; line-height: 1.25;}
   .reflect-app .reflect-session-conversation-bar h2 {font-size: .97rem;}
   .reflect-session-tool-drawer {
     right: 8px;
@@ -5594,13 +5594,24 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
   padding-top: 8px;
 }
 .reflect-app .reflect-session-tool-list .reflect-session-tool-delete {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 9px 11px;
+  border: 0;
+  border-radius: 11px;
+  text-align: left;
+  background: transparent;
   color: color-mix(in srgb, #e99b9b 72%, var(--reflect-ink));
   min-height: 42px;
   font-size: .8rem;
 }
 .reflect-app .reflect-session-tool-list .reflect-session-tool-delete > svg {
+  flex: none;
   color: #b58a96;
 }
+.reflect-app .reflect-session-tool-delete > span { min-width: 0; flex: 1; }
 .reflect-app .reflect-session-tool-list .reflect-session-tool-delete:hover {
   background: rgba(178, 89, 107, .11);
 }
@@ -6645,4 +6656,22 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
 @media (max-width: 640px) {
   .reflect-app .reflect-goal-review-log .reflect-goal-return-entry { padding: 12px 10px; }
   .reflect-app .reflect-goal-review-entry > .reflect-detail-source-link { margin-inline-start: 0; }
+}
+
+/* Reply identity is metadata, not a second chat bubble. */
+.reflect-app .reflect-reply-identity { margin: 0 0 5px; min-width: 0; }
+.reflect-app .reflect-reply-identity > .reflect-disclosure-trigger {
+  color: var(--reflect-ink); font-size: .78rem; padding: 3px 4px;
+  min-width: 0; max-width: 100%; gap: 8px;
+}
+.reflect-app .reflect-reply-identity > .reflect-disclosure-trigger > span {
+  min-width: 0; overflow-wrap: anywhere; text-align: left;
+}
+.reflect-app .reflect-reply-identity .reflect-disclosure-inner {
+  display: grid; gap: 8px; padding: 5px 4px 9px;
+}
+.reflect-app .reflect-reply-identity .reflect-detail-row p { margin: 0; }
+@media (max-width: 770px) {
+  .reflect-app .reflect-session-conversation-bar { flex-wrap: wrap; }
+  .reflect-app .reflect-session-conversation-actions { flex-wrap: wrap; min-width: 0; }
 }

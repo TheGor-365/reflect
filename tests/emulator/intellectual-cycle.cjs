@@ -390,7 +390,9 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
    const savedAnswer=page.getByRole("log",{name:"История сообщений"}).locator('[data-reflect-turn-id="s2-review-a2"]');
    await savedAnswer.waitFor({state:"visible"});
    const answerTrigger=savedAnswer.getByRole("button",{name:"Результат анализа",exact:true});
-   await reviewMatrix(answerTrigger,savedAnswer.locator(".reflect-disclosure-content"),"SESSIONS_INSTRUCTOR_DISCLOSURE_BROWSER_PASS");
+   await reviewMatrix(answerTrigger,savedAnswer.locator(".reflect-chat-review-disclosure > .reflect-disclosure-content"),"SESSIONS_INSTRUCTOR_DISCLOSURE_BROWSER_PASS");
+   const identity=savedAnswer.getByRole("button",{name:"Инструктор цели",exact:true});
+   await reviewMatrix(identity,savedAnswer.locator(".reflect-reply-identity > .reflect-disclosure-content"),"SESSIONS_REPLY_IDENTITY_MOTION_PASS");
    await page.setViewportSize({width:1440,height:900});
    const all=page.getByRole("button",{name:"Все сеансы",exact:true});
    const search=page.getByRole("button",{name:"Открыть полный список сеансов",exact:true});
@@ -399,6 +401,24 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
    assert.equal(await all.evaluate(el=>getComputedStyle(el).textDecorationLine),"none");
    assert.equal(await all.locator("svg").getAttribute("aria-hidden"),"true");
    console.log("SIDEBAR_LIBRARY_BUTTON_GEOMETRY_PASS");
+   for(const width of [1440,390]){
+    await page.setViewportSize({width,height:width===390?844:900});
+    for(const mode of ["dark","light"]){
+     await theme(mode);
+     await page.getByRole("button",{name:"Инструменты сеанса"}).click();
+     const deletion=page.getByRole("menuitem",{name:"Удалить сеанс"});
+     const g=await deletion.evaluate(el=>{
+      const b=el.getBoundingClientRect(),i=el.querySelector("svg").getBoundingClientRect(),
+       t=el.querySelector("span").getBoundingClientRect();
+      return {gap:t.left-i.right,center:Math.abs((i.top+i.bottom-t.top-t.bottom)/2),
+       inside:t.right<=b.right+1&&i.left>=b.left-1&&t.bottom<=b.bottom+1};
+     });
+     assert.ok(g.gap>=8&&g.center<=3&&g.inside,"delete menu icon/text aligned "+JSON.stringify(g));
+     await page.keyboard.press("Escape");
+     console.log("SESSION_DELETE_MENU_GEOMETRY_PASS "+width+"-"+mode);
+    }
+   }
+   await page.setViewportSize({width:1440,height:900});
    // The same saved reply must reach the dated Diary event without another send.
    await nav("Дневник");
    const diaryReview=page.locator(".reflect-journal-session-return").filter({hasText:"Инструктор цели"});

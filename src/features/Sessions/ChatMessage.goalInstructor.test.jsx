@@ -29,3 +29,18 @@ test('new saved instructor result has its own role and links to exact goal; hist
  fireEvent.click(screen.getByRole('button',{name:'Открыть цель'}));
  expect(onOpenGoals).toHaveBeenCalledWith('g1');
 });
+
+test('reply identity displays saved explicit mode and never guesses inherited historical role',()=>{
+ const message={role:'assistant',id:'a2',content:'Сохранённый ответ',interactionMode:'coach'};
+ const {rerender}=render(<ChatMessage message={message}/>);
+ const trigger=screen.getByRole('button',{name:'Reflect · Коучинг'});
+ const panel=document.getElementById(trigger.getAttribute('aria-controls'));
+ expect(panel).toHaveAttribute('aria-hidden','true');
+ fireEvent.click(trigger);
+ expect(panel).toHaveTextContent('Режим в сохранённом ответе: Коучинг');
+ fireEvent.click(trigger);
+ expect(panel).toHaveAttribute('aria-hidden','true');
+ rerender(<ChatMessage message={{role:'assistant',id:'a3',content:'Исторический ответ'}}/>);
+ expect(screen.getByRole('button',{name:'Reflect · режим не зафиксирован'})).toBeInTheDocument();
+ expect(screen.queryByRole('button',{name:'Reflect · Коучинг'})).not.toBeInTheDocument();
+});

@@ -15,7 +15,7 @@ import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutatio
  * Grok request, provider cost or additional history grant is performed here.
  */
 export default function SessionModePicker({
-  userId, sessionId = null, value = ACCOUNT_MODE,
+  userId, sessionId = null, value = ACCOUNT_MODE, accountMode = null,
   onSaved, onNewSessionMode, onDirtyChange, disabled = false
 }) {
   const safe = normalizedSessionMode(value);
@@ -100,16 +100,22 @@ export default function SessionModePicker({
     }
   };
 
+  const inherited = draft === ACCOUNT_MODE &&
+    normalizedSessionMode(accountMode) && accountMode !== ACCOUNT_MODE ? accountMode : null;
+  const displayedMode = inherited || draft;
+  const displayedCaption = inherited ? MODE_CAPTIONS[inherited] + ' · по умолчанию' :
+    MODE_CAPTIONS[draft] || 'Режим AI';
+
   return (
     <div className="reflect-mode-control" ref={rootRef}>
       <button type="button" className="reflect-mode-trigger"
         aria-label="Режим AI этого сеанса" aria-haspopup="listbox"
         aria-expanded={open}
-        title={'Режим AI: ' + (MODE_CAPTIONS[draft] || 'Недоступен')}
+        title={'Режим AI: ' + displayedCaption}
         disabled={disabled || pending || safe === null}
         onClick={() => setOpen(previous => !previous)}>
-        <ReflectContentIcon kind={draft} size={19}/>
-        <span>{MODE_CAPTIONS[draft] || 'Режим AI'}</span>
+        <ReflectContentIcon kind={displayedMode} size={19}/>
+        <span>{displayedCaption}</span>
         <ChevronDown size={15} aria-hidden="true"/>
       </button>
       {open && (
@@ -128,8 +134,7 @@ export default function SessionModePicker({
             </button>
           ))}
           <p className="reflect-mode-options-footnote">
-            Настройка аккаунта задаёт режим по умолчанию. История передаётся
-            только по отдельному разрешению.
+            Настройка аккаунта задаёт режим по умолчанию. Выбор режима не меняет разрешения на контекст.
           </p>
         </div>
       )}

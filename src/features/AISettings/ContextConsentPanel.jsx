@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { LockKeyhole, ShieldCheck } from 'lucide-react';
+import { LockKeyhole } from 'lucide-react';
+import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import {
   CONTEXT_CONSENT_VERSION, CONTEXT_SCOPE,
   contextConsentUiEnabled, requestContextConsent
@@ -143,13 +144,14 @@ export default function ContextConsentPanel({ userId, sessions = [] }) {
         <LockKeyhole size={19} aria-hidden="true"/>
         <h3>Контекст и доступ к истории</h3>
       </div>
-      <p className="reflect-context-consent-intro">
-        <ShieldCheck size={16} aria-hidden="true"/>
-        По умолчанию доступ закрыт. Можно разрешить только один конкретный
-        сохранённый сеанс на 15 минут и отозвать доступ в любое время.
-        Выдача разрешения не передаёт историю в Grok. В выбранном сеансе
-        отдельно проверьте выдержки и подтвердите отправку.
-      </p>
+      <SmoothDisclosure label="Как работает отдельное разрешение на историю"
+        iconKind="information" className="reflect-ai-setting-help">
+        <p>По умолчанию доступ закрыт для отдельной истории вне обычного контекста
+          текущей беседы. Можно разрешить только один конкретный сохранённый
+          сеанс на 15 минут и отозвать доступ в любое время.
+          Выдача разрешения не передаёт историю в Grok. В выбранном сеансе
+          отдельно проверьте выдержки и подтвердите отправку.</p>
+      </SmoothDisclosure>
       {!contextConsentUiEnabled ? (
         <p role="status" className="reflect-context-consent-off">
           Управление разрешениями ещё не включено на этом сервере.

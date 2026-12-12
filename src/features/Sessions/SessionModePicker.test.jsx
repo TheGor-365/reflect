@@ -126,3 +126,14 @@ test('C1 queued mode cannot write after recovery intent',async()=>{
   expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
   expect(mocks.save).not.toHaveBeenCalled();
 });
+
+test('account mode shows read-back preference without saving or pretending to be a past answer',()=>{
+ const {rerender}=render(<SessionModePicker userId="synthetic" value="account" accountMode="coach"/>);
+ const trigger=screen.getByRole('button',{name:'Режим AI этого сеанса'});
+ expect(trigger).toHaveTextContent('Коучинг · по умолчанию');
+ rerender(<SessionModePicker userId="synthetic" value="account" accountMode="reflection"/>);
+ expect(trigger).toHaveTextContent('Рефлексия · по умолчанию');
+ rerender(<SessionModePicker userId="synthetic" value="account"/>);
+ expect(trigger).toHaveTextContent('Как в настройках AI');
+ expect(mocks.save).not.toHaveBeenCalled();
+});

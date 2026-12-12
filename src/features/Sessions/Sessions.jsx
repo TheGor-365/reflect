@@ -907,6 +907,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                 userId={userId}
                 sessionId={isNewSessionView ? null : activeSession?.id}
                 value={effectiveSessionMode}
+                accountMode={ownerContext?.interactionMode}
                 disabled={isLoading || savingSession || sendLock.current}
                 onNewSessionMode={setNewSessionMode}
                 onDirtyChange={dirty => {

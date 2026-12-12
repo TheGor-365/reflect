@@ -4,6 +4,7 @@ import InteractionResult from './InteractionResult';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
 import ReflectDetailRow from '../../components/common/ReflectDetailRow';
+import AIReplyIdentity from '../../components/common/AIReplyIdentity';
 import { isSupportedInteraction } from './interactionVersions';
 import { normalizeContextCoverage } from '../../api/contextLevels';
 
@@ -37,9 +38,9 @@ const ChatMessage = React.memo(({ message, onPlayAudio, isSpeaking, currentlySpe
         <span className="reflect-chat-avatar" aria-hidden="true"><Bot size={18} /></span>
       )}
       <div className="reflect-chat-message-body">
-        <p className="reflect-chat-message-author">{isUser ? (
-          <><UserRound size={14} aria-hidden="true"/><span className={reviewCommand ? undefined : 'sr-only'}>{reviewCommand ? 'Запрос анализа цели' : 'Моё сообщение'}</span></>
-        ) : instructorReply ? 'Инструктор цели' : reviewReply ? 'Анализ цели Reflect' : 'Reflect'}</p>
+        {isUser ? <p className="reflect-chat-message-author">
+          <UserRound size={14} aria-hidden="true"/><span className={reviewCommand ? undefined : 'sr-only'}>{reviewCommand ? 'Запрос анализа цели' : 'Моё сообщение'}</span>
+        </p> : <AIReplyIdentity message={message} instructor={instructorReply} review={reviewReply}/>} 
         <div className="reflect-chat-bubble">
           {coverageLabel && <small className="reflect-ai-provisional-label">{coverageLabel}</small>}
           {!isUser && isSupportedInteraction(message.interaction) &&

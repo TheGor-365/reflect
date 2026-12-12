@@ -203,7 +203,6 @@ export default function AISettings({ userId, sessions = [] }) {
               <BrainCircuit size={19}/><h3>Формат диалога</h3>
             </div>
             <ReflectSelectRow label="Режим Reflect AI"
-              description="Определяет назначение диалога, но не предоставляет доступ к личным данным."
               name="interactionMode" value={draft.interactionMode} disabled={disabled}
               onChange={change} options={[
                 ['reflection', 'Рефлексия — понять себя и ситуацию'],
@@ -299,9 +298,12 @@ export default function AISettings({ userId, sessions = [] }) {
                 ['detailed', 'Подробный — больше деталей'],
                 ['deep', 'Глубокий — до шести реплик']
               ]}/>
-            <p>После изменения нажмите «Сохранить настройки».
-              Настройка применяется к следующему сообщению. Другие сеансы,
-              дневник и профиль остаются закрытыми без отдельного разрешения.</p>
+            <SmoothDisclosure label="Как применяются настройки контекста"
+              iconKind="information" className="reflect-ai-setting-help">
+              <p>После изменения нажмите «Сохранить настройки».
+                Настройка применяется к следующему сообщению. Другие сеансы,
+                дневник и профиль остаются закрытыми без отдельного разрешения.</p>
+            </SmoothDisclosure>
           </div>
 
           {/* Consent management is deliberately separate from AI preferences. */}

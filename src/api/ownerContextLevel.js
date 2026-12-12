@@ -12,11 +12,13 @@ export async function readOwnerSessionContext(uid) {
   const ref = doc(db, 'artifacts', appId, 'users', uid, 'aiSettings', 'preferences');
   const snap = await getDocFromServer(ref);
   if (!snap.exists()) return Object.freeze({ contextLevel: DEFAULT_CONTEXT_LEVEL,
-    sessionContextEnabled: AI_SETTINGS_DEFAULTS.sessionContextEnabled });
+    sessionContextEnabled: AI_SETTINGS_DEFAULTS.sessionContextEnabled,
+    interactionMode: AI_SETTINGS_DEFAULTS.interactionMode });
   const settings = parseAiSettings(snap.data());
   if (!settings) throw new Error('context-level-unavailable');
   return Object.freeze({ contextLevel: settings.contextLevel,
-    sessionContextEnabled: settings.sessionContextEnabled });
+    sessionContextEnabled: settings.sessionContextEnabled,
+    interactionMode: settings.interactionMode });
 }
 
 export async function readOwnerContextLevel(uid) {
