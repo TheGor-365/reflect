@@ -116,6 +116,15 @@ function checkSession(snapshot, target, expectedMessage) {
   const result = sourceEvidence(scoped, target.sourceTurnId, expectedMessage);
   return { data, ...result };
 }
+// A previously prepared structured attempt can be repeated only with
+// the same effective policy and exact serialized provider body. Historical
+// receipts without either field retain their prior settlement contract;
+// partially recorded bindings never qualify for retry.
+function completeRetryBinding(receipt){
+  const identity=receipt?.executionIdentity,digest=receipt?.executionDispatchDigest;
+  return (identity===undefined&&digest===undefined)||
+    (plain(identity)&&identity.version==="reflect.execution-identity.v1"&&valid(/^[a-f0-9]{64}$/,digest));
+}
 function publicState(receipt, hasReply, nowMs, retrySafe=false) {
   if (!receipt) {
     return { status: hasReply ? "reply_exists" : "not_tracked",
@@ -130,7 +139,7 @@ function publicState(receipt, hasReply, nowMs, retrySafe=false) {
     ["provider_pending","outcome_unknown","failed_after_provider","persisted_reply"].includes(status);
   // Explicit history approval has no supported retry route yet. A known
   // financial outcome alone cannot authorize reusing an old consent grant.
-  const canRetry = !hasReply && retrySafe===true && receipt.contextMode!=="consented-session" &&
+  const canRetry = !hasReply && retrySafe===true && completeRetryBinding(receipt) && receipt.contextMode!=="consented-session" &&
     ["failed_before_provider","failed_after_provider"].includes(status) &&
     Number.isInteger(receipt.attemptsCount) &&
     receipt.attemptsCount < MAX_ATTEMPTS;
@@ -332,8 +341,10 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
   }
   const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
   const claimedMessages = new WeakMap();
-  // No extra durable prompt digest; exact body binding stays in process.
+  // Only a private source-linked SHA-256 is retained for retry equality;
+  // never store the body itself or expose the digest in status/answer.
   const preparedDispatches = new WeakMap();
+  const retryBindings = new WeakMap();
   const refs = target => ({ session: db.doc(sessionPath(target)),
     receipt: db.doc(receiptPath(target)),
     guard: db.doc(`_reflectAiPrivate/${NAMESPACE}/attemptOwners/${target.uid}/sessions/${target.sessionId}`) });
@@ -413,7 +424,9 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
         attemptsCount: previous ? previous.attemptsCount + 1 : 1,
         attemptRequestIds:[...priorIds,requestId],
         leaseUntilMs: nowMs + LEASE_MS, updatedAt: new Date(nowMs),
-        createdAt: previous?.createdAt ?? new Date(nowMs), assistantTurnId: null
+        createdAt: previous?.createdAt ?? new Date(nowMs), assistantTurnId: null,
+        ...(previous?.executionIdentity!==undefined?{executionIdentity:previous.executionIdentity,
+          executionDispatchDigest:previous.executionDispatchDigest}:{})
       });
       const attempt = Object.freeze({
         ...target, requestId,contextMode:routeMode,
@@ -421,11 +434,22 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
         ...(collectEvidence ? { evidenceSnapshot: evidenceSnapshot(data) } : {})
       });
       if (signing) claimedMessages.set(attempt, message);
+      if(previous?.executionIdentity!==undefined)retryBindings.set(attempt,{
+        identity:previous.executionIdentity,digest:previous.executionDispatchDigest});
       return attempt;
     });
   }
 
+  function assertPreparedRetry(attempt,prepared=null){
+    const prior=retryBindings.get(attempt);
+    if(!prior)return;
+    if(!prepared||prepared.bodySha256!==prior.digest||
+       !isDeepStrictEqual(executionIdentityForRequest(prepared,attempt),prior.identity))
+      fail("permission-denied");
+  }
+
   async function providerStarted(attempt,prepared=null) {
+    assertPreparedRetry(attempt,prepared);
     const target = validateTurnTarget(attempt);
     const identity=prepared===null?null:executionIdentityForRequest(prepared,attempt);
     if(attempt.interactionMode==="auto"&&!identity)fail("permission-denied");
@@ -438,13 +462,17 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       const data = snap.exists && snap.data();
       if (!data || data.requestId !== attempt.requestId ||
           data.status !== "provider_pending") fail("already-exists");
+      if(data.billedPossible!==false)fail("already-exists");
+      const prior=retryBindings.get(attempt);
       if(identity){
         const stored=await tx.get(session);
         const {history,index,hasReply}=checkSession(stored,target);
-        if(hasReply||!sourceMatches(data,history[index])||data.executionIdentity!==undefined)fail("permission-denied");
-      }
+        if(hasReply||!sourceMatches(data,history[index])||
+           (prior?data.executionDispatchDigest!==prior.digest||!isDeepStrictEqual(data.executionIdentity,prior.identity):
+             data.executionIdentity!==undefined||data.executionDispatchDigest!==undefined))fail("permission-denied");
+      }else if(data.executionIdentity!==undefined||data.executionDispatchDigest!==undefined)fail("permission-denied");
       tx.update(receipt, { billedPossible: true, updatedAt: new Date(nowMs),
-        ...(identity?{executionIdentity:identity}:{}) });
+        ...(identity?{executionIdentity:identity,executionDispatchDigest:prepared.bodySha256}:{}) });
     });
     if(identity)preparedDispatches.set(attempt,{bodySha256:prepared.bodySha256,identity});
   }
@@ -495,7 +523,9 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       if (!data || data.requestId !== attempt.requestId ||
           data.status !== "provider_pending") fail("already-exists");
       if(!sourceMatches(data,history[index]))fail("permission-denied");
-      if(dispatch&&!isDeepStrictEqual(data.executionIdentity,executionIdentity))fail("permission-denied");
+      if(dispatch&&(data.executionDispatchDigest!==dispatch.bodySha256||
+         !isDeepStrictEqual(data.executionIdentity,executionIdentity)))fail("permission-denied");
+      if(retryBindings.has(attempt)&&!dispatch)fail("permission-denied");
       if (hasReply || history.some(x => x?.id === answerId)) fail("already-exists");
       // Trusted memory route adds the grant and exact approved source to
       // this transaction's read set. A concurrent revoke conflicts with
@@ -558,7 +588,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
     });
   }
 
-  return Object.freeze({ claim, providerStarted, finishFailed, persistReply, status });
+  return Object.freeze({ claim, assertPreparedRetry, providerStarted, finishFailed, persistReply, status });
 }
 module.exports = {
   createAiTurnRecovery, validateAttemptPayload, validateStatusBody,

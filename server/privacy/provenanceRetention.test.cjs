@@ -51,7 +51,7 @@ function fixture(count = 2, clock = Date.now) {
           const next = { ...docs.get(r.path) };
           assert.ok(Object.keys(data).length > 0);
           for (const [field, value] of Object.entries(data)) {
-            assert.ok(["provenance","executionIdentity"].includes(field));
+            assert.ok(["provenance","executionIdentity","executionDispatchDigest"].includes(field));
             assert.equal(value, DELETE);
             delete next[field];
           }
@@ -627,8 +627,8 @@ test("A6 execution policy provenance is scrubbed with the source, preserving fin
   const {docs,foreign,service}=fixture();
   docs.set(root,{provenanceRevoked:true});
   const path=root+"/turns/u000";
-  docs.set(path,{...docs.get(path),executionIdentity:{version:"reflect.execution-identity.v1"}});
-  docs.set(root+"/turns/u002",{status:"persisted_reply",billedPossible:true,executionIdentity:{version:"reflect.execution-identity.v1"}});
+  docs.set(path,{...docs.get(path),executionIdentity:{version:"reflect.execution-identity.v1"},executionDispatchDigest:"a".repeat(64)});
+  docs.set(root+"/turns/u002",{status:"persisted_reply",billedPossible:true,executionIdentity:{version:"reflect.execution-identity.v1"},executionDispatchDigest:"b".repeat(64)});
   docs.set(foreign,{...docs.get(foreign),executionIdentity:{version:"reflect.execution-identity.v1"}});
   assert.deepEqual(await service.scrubDeletedSession({sessionId:"s1"},{uid:"alice"}),{scrubbed:3,done:true});
   assert.deepEqual(docs.get(path),{status:"persisted_reply",billedPossible:true});

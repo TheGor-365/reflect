@@ -169,6 +169,7 @@ function createHostedHandler({
         ? settingsForCommittedTurn(await readOwnerSettings(db,input.uid,{projectId,accountFenceEnabled}),attempt)
         : null;
       prepared=prepareXaiRequest(input.message,settings,null,evidenceV2Enabled);
+      recovery?.assertPreparedRetry?.(attempt,interactionEnabled?prepared:null);
       await budget.reserve({
         uid: input.uid, requestId: input.requestId,
         message: input.message, nowMs, structured: interactionEnabled,

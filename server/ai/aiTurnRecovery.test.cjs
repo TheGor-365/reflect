@@ -745,6 +745,19 @@ test("A5 ordinary recovery composes real selector, receipt, budget and adapter w
    await forbid(()=>execute(request(ID2,true)));
    assert.equal(calls,1);assert.equal(db.docs.get(path).chatHistory.length,3);continue;
   }
+  const originalBinding=db.docs.get(receiptPath(UID));
+  const originalDigest=originalBinding.executionDispatchDigest;
+  assert.match(originalDigest,/^[a-f0-9]{64}$/);
+  // A fresh, still-authorized context must not alter previously bound bytes.
+  const changed=clone(history);changed[0].content="Изменённый старый факт";
+  db.docs.set(path,{ownerUid:UID,chatHistory:changed});
+  const rejectedId="retry-changed-context-001";
+  await forbid(()=>execute(request(rejectedId,true)),"permission-denied");
+  assert(!db.docs.has(requestLedgerPath(UID,rejectedId)));
+  assert.equal(calls,mode==="no-dispatch"?0:1);
+  assert.equal(db.docs.get(receiptPath(UID)).executionDispatchDigest,originalDigest);
+  assert.deepEqual(db.docs.get(receiptPath(UID)).executionIdentity,originalBinding.executionIdentity);
+  db.docs.set(path,{ownerUid:UID,chatHistory:history});
   const result=await execute(request(ID2,true));
   assert.equal(result.sourceTurnId,USER_ID);assert.equal(result.requestId,ID2);
   assert.deepEqual(result.contextCoverage,{availableTurns:2,omittedTurns:0,clippedTurns:0});
@@ -1021,5 +1034,41 @@ test("A6 account Auto retains other effective settings without retroactively rou
   assert.equal(prepared.request.settings.responseDepth,"deep");
   assert.equal(prepared.request.settings.assistantRole,"mentor");
   assert.equal(prepared.request.classification.routing?.reasonCode,mode==="auto"?"listen-only":undefined);
+ }
+});
+
+test("A6 retry refuses changed effective policy before budget and preserves original binding across claims",async()=>{
+ const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+ const {settingsForCommittedTurn}=require("./hostedHandler.cjs");
+ for(const mode of [undefined,"auto","coach"]){
+  const {store,db}=setup(signingOptions,true);
+  if(mode)db.docs.get(sessionPath(UID)).chatHistory[0].interactionMode=mode;
+  const raw={schemaVersion:1,responseDepth:"deep",responseTone:"strategic",interactionMode:"support",assistantRole:"mentor",
+   empathyLevel:"high",addressForm:"ty",askClarifyingQuestions:true,recommendationsEnabled:false,
+   autoSaveRecommendations:false,recommendationFrequency:"rare"};
+  const first=await store.claim(params());
+  const prepared=prepareXaiRequest(TEXT,settingsForCommittedTurn(raw,first));
+  await store.providerStarted(first,prepared);
+  await forbid(()=>store.providerStarted(first,prepared));
+  const original=db.docs.get(receiptPath(UID));
+  await store.finishFailed(first,{beforeProvider:false,error:{code:"invalid-provider-response"}});
+  db.docs.set(requestLedgerPath(UID,ID1),knownLedger());
+  const second=await store.claim(params(ID2,true));
+  const drift=prepareXaiRequest(TEXT,settingsForCommittedTurn({...raw,responseDepth:"concise"},second));
+  assert.throws(()=>store.assertPreparedRetry(second,drift),e=>e.code==="permission-denied");
+  await forbid(()=>store.providerStarted(second,drift),"permission-denied");
+  assert.equal(db.docs.get(receiptPath(UID)).billedPossible,false);
+  await store.finishFailed(second,{beforeProvider:true,error:{code:"permission-denied"}});
+  const saved=db.docs.get(receiptPath(UID));
+  assert.deepEqual(saved.executionIdentity,original.executionIdentity);
+  assert.equal(saved.executionDispatchDigest,original.executionDispatchDigest);
+  assert.equal((await store.status({...statusInput,includeExecutionIdentity:true})).executionDispatchDigest,undefined);
+  const third=await store.claim(params("request-retry-0000003",true));
+  const same=prepareXaiRequest(TEXT,settingsForCommittedTurn(raw,third));
+  store.assertPreparedRetry(third,same);
+  await store.providerStarted(third,same);
+  await store.persistReply(third,{...signedReply,model:same.request.body.model},null,null,same);
+  assert.equal(db.docs.get(sessionPath(UID)).chatHistory.length,2);
+  assert.deepEqual(db.docs.get(receiptPath(UID)).executionIdentity,original.executionIdentity);
  }
 });

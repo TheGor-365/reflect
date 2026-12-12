@@ -186,6 +186,9 @@ function createMemoryReplyExecutor({
           assertOrdinaryFootprint(prepared.footprint);
         }
       }
+      // Reject drift before reserving another request; current consent and
+      // exact source still need all normal subsequent authorization checks.
+      recovery.assertPreparedRetry?.(attempt,hasTransportBoundary(adapter)?prepared:null);
       await budget.reserve({
         uid, requestId: input.requestId, message: input.message,
         nowMs: clock(), structured: true,
