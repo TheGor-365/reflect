@@ -571,12 +571,12 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
     switch (activeTab) {
       case 'mindspace':
         return <Mindspace
-          sessions={sessions} goals={goals} userId={userId}
+          sessions={sessions} goals={goals} userId={userId} replyIdentityEnabled={sessionMemoryReplyUiEnabled}
           onOpenSource={openMindspaceSource}
           onOpenJourney={() => navigateToTab('sessionSchema')}
         />;
       case 'dashboard':
-        return <Dashboard sessions={sessions} goals={goals}
+        return <Dashboard sessions={sessions} goals={goals} userId={userId} replyIdentityEnabled={sessionMemoryReplyUiEnabled}
           diaryNotes={diaryNotes}
           onOpenGoal={openDashboardGoal}
           onOpenSession={selectSession}

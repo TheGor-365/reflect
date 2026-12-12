@@ -13,6 +13,7 @@ import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutatio
 import { MINDSPACE_ZONES, mindZoneLabel } from './mindspaceZones';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
+import SourceReplyIdentity,{LinkedGoalReplyIdentity,LastSavedSourceIdentity} from '../../components/common/SourceReplyIdentity';
 import { isArchivedRecord } from '../Archive/archiveSelectors';
 import './mindspace.css';
 
@@ -49,8 +50,9 @@ function MindNode({node,selected,pendingSource,onSelect}){
 
 /** Read-only rendering until a user explicitly confirms a semantic link. */
 export default function Mindspace({
-  sessions=[],goals=[],userId,onOpenSource,onOpenJourney
+  sessions=[],goals=[],userId,onOpenSource,onOpenJourney,replyIdentityEnabled=false
 }){
+  const identityContext={sessions,userId,enabled:replyIdentityEnabled};
   const [showIdeas,setShowIdeas]=useState(true);
   const [showArchived,setShowArchived]=useState(false);
   const hasArchived=sessions.some(isArchivedRecord)||goals.some(isArchivedRecord);
@@ -563,6 +565,10 @@ export default function Mindspace({
               Это предложение модели из сохранённого ответа — не подтверждённая тема и не вывод о вас.
             </p>
           )}
+          {selected.kind==='proposal'&&<SourceReplyIdentity {...identityContext}
+            sessionId={selected.sourceRef?.sessionId} answerId={selected.sourceRef?.turnId}/>}
+          {selected.kind==='goal'&&<LinkedGoalReplyIdentity {...identityContext} goals={goals} goalId={selected.refId}/>}
+          {selected.kind==='session'&&<LastSavedSourceIdentity {...identityContext} sessionId={selected.refId}/>}
           {connected.length>0&&(
             <div className="reflect-mindspace-linked">
               <h4>Связано с</h4>

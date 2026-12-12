@@ -38,3 +38,27 @@ export default function SourceReplyIdentity({sessions,userId,sessionId,answerId,
     instructor={source.answer.goalInstructorVersion==='reflect.goal-instructor.v1'}
     verification={check.forReply(source.answer.id)} onVerify={()=>check.request(source.answer.id)}/>;
 }
+
+/** Current goal text remains the owner's record, not the model reply. */
+export function LinkedGoalReplyIdentity({goals,goalId,...context}){
+  const matches=(Array.isArray(goals)?goals:[]).filter(goal=>goal?.id===goalId);
+  const goal=matches.length===1?matches[0]:null;
+  if(goal?.sourceType!=='user-accepted-ai-recommendation')return null;
+  return <SourceReplyIdentity {...context} sessionId={goal.sessionId}
+    answerId={goal.sourceAssistantMessageId} goal={goal}/>;
+}
+
+/** The session may contain mixed authors and modes. Never label its
+ * entire history with the latest answer's settings. */
+export function LastSavedSourceIdentity({sessions,sessionId,userId,enabled}){
+  const matches=(Array.isArray(sessions)?sessions:[]).filter(s=>s?.id===sessionId);
+  const history=matches.length===1&&Array.isArray(matches[0].chatHistory)?matches[0].chatHistory:[];
+  const last=history.length<=1000?history.findLast(t=>t?.role==='assistant'&&typeof t.content==='string'&&t.content.trim()):null;
+  if(!last)return null;
+  return <div className="reflect-session-source-identity">
+    <p className="reflect-session-last-identity"><ReflectContentIcon kind="session" size={16}/>
+      <span>Последний сохранённый ответ (не режим всего сеанса)</span></p>
+    <SourceReplyIdentity sessions={sessions} sessionId={sessionId} userId={userId} enabled={enabled}
+      answerId={last.id} expectedText={last.content}/>
+  </div>;
+}

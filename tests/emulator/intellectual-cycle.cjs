@@ -429,10 +429,10 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
    await historicalReview.waitFor({state:"visible",timeout:30000});
    async function diarySourceGeometry(card){
     const bounds=await card.evaluate(el=>{
-     const link=el.querySelector(".reflect-detail-source-link");
+     const link=el.querySelector(":scope > .reflect-detail-source-link");
      const text=link?.querySelector("span"),icon=link?.querySelector("svg");
-     const trigger=el.querySelector(".reflect-disclosure-trigger");
-     const panel=el.querySelector(".reflect-disclosure-content");
+     const trigger=el.querySelector(".reflect-journal-review-disclosure > .reflect-disclosure-trigger");
+     const panel=el.querySelector(".reflect-journal-review-disclosure > .reflect-disclosure-content");
      if(!link||!text||!icon||!trigger||!panel)return null;
      const b=link.getBoundingClientRect(),t=text.getBoundingClientRect(),i=icon.getBoundingClientRect();
      const r=el.getBoundingClientRect(),h=trigger.getBoundingClientRect(),p=panel.getBoundingClientRect();
@@ -450,7 +450,7 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
      await theme(mode);
      for(const card of [diaryReview,historicalReview]){
       const trigger=card.getByRole("button",{name:"Ответ Reflect",exact:true});
-      const panel=card.locator(".reflect-disclosure-content");
+      const panel=card.locator(".reflect-journal-review-disclosure > .reflect-disclosure-content");
       await diarySourceGeometry(card);
       await qualifyDisclosure(trigger,panel);
       await diarySourceGeometry(card);

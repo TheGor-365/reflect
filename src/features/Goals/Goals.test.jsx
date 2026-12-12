@@ -486,7 +486,7 @@ test('saved review rows preserve distinct roles and exact source navigation with
     expect(row.firstElementChild.tagName.toLowerCase()).toBe('svg');
     expect(row.lastElementChild).toHaveClass('reflect-detail-row-content');
   }
-  fireEvent.click(articles[0].querySelector('button'));
+  fireEvent.click(articles[0].querySelector('.reflect-goal-source-link'));
   expect(onOpenSession).toHaveBeenCalledWith('session-review','a2');
   expect(updateGoal).not.toHaveBeenCalled();
 });
