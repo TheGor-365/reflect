@@ -90,3 +90,5 @@ it('M4.2 persists an owner-selected mode with the first turn and nothing from an
   expect(data).not.toHaveProperty('includeHistory');
   expect(data).not.toHaveProperty('otherSessions');
 });
+
+it('A6 one-turn suggestion leaves new-session configured mode intact',async()=>{const turn={...userTurn,interactionMode:'support'};await createDurableSession('synthetic-eric',turn,'coach');expect(mocks.setDoc.mock.calls[0][1]).toMatchObject({interactionMode:'coach',chatHistory:[turn]});await createDurableSession('synthetic-eric',turn,'account');expect(mocks.setDoc.mock.calls[1][1]).not.toHaveProperty('interactionMode');});

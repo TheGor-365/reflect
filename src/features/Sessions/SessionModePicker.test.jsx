@@ -137,3 +137,15 @@ test('account mode shows read-back preference without saving or pretending to be
  expect(trigger).toHaveTextContent('Как в настройках AI');
  expect(mocks.save).not.toHaveBeenCalled();
 });
+
+test('A6 Auto option is explicit, persists only session mode and can return to manual',async()=>{
+ const onSaved=vi.fn();
+ const view=render(<SessionModePicker userId="synthetic" sessionId="session-1" value="coach" autoAvailable onSaved={onSaved}/>);
+ mocks.save.mockResolvedValueOnce('auto');choose('Авто');
+ await waitFor(()=>expect(onSaved).toHaveBeenCalledWith('auto'));
+ expect(mocks.save).toHaveBeenCalledWith({userId:'synthetic',sessionId:'session-1',mode:'auto'});
+ view.rerender(<SessionModePicker userId="synthetic" sessionId="session-1" value="auto" autoAvailable onSaved={onSaved}/>);
+ mocks.save.mockResolvedValueOnce('support');choose('Поддержка');
+ await waitFor(()=>expect(onSaved).toHaveBeenCalledWith('support'));
+ expect(mocks.save).toHaveBeenCalledTimes(2);
+});

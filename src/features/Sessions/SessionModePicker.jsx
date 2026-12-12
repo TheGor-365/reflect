@@ -3,7 +3,7 @@ import { Check, ChevronDown } from 'lucide-react';
 import ReflectContentIcon, {
   MODE_CAPTIONS
 } from '../../components/common/ReflectContentIcon';
-import { ACCOUNT_MODE, MODE_OPTIONS, normalizedSessionMode } from './sessionModeModel';
+import { ACCOUNT_MODE, AUTO_MODE, MODE_OPTIONS, normalizedSessionMode } from './sessionModeModel';
 import { saveSessionMode } from './sessionModePersistence';
 import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
 import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
@@ -16,7 +16,7 @@ import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutatio
  */
 export default function SessionModePicker({
   userId, sessionId = null, value = ACCOUNT_MODE, accountMode = null,
-  onSaved, onNewSessionMode, onDirtyChange, disabled = false
+  onSaved, onNewSessionMode, onDirtyChange, disabled = false, autoAvailable = false
 }) {
   const safe = normalizedSessionMode(value);
   const [draft, setDraft] = useState(safe || ACCOUNT_MODE);
@@ -66,7 +66,7 @@ export default function SessionModePicker({
 
   const choose = async next => {
     if (disabled || pending || pendingBinding.current === binding || !current() || safe === null ||
-        normalizedSessionMode(next) === null) return;
+        normalizedSessionMode(next) === null || (next === AUTO_MODE && !autoAvailable)) return;
     setOpen(false);
     setDraft(next);
     setFeedback('');
@@ -122,7 +122,7 @@ export default function SessionModePicker({
         <div className="reflect-mode-options" role="listbox"
           aria-label="Выбор режима AI">
           <p className="reflect-mode-options-caption">Стиль следующих ответов в этом сеансе</p>
-          {MODE_OPTIONS.map(([mode, title]) => (
+          {MODE_OPTIONS.filter(([mode]) => mode !== AUTO_MODE || autoAvailable).map(([mode, title]) => (
             <button type="button" role="option" key={mode}
               aria-selected={mode === draft}
               className="reflect-mode-option"

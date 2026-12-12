@@ -9,9 +9,10 @@ import SessionDeleteDialog from './SessionDeleteDialog';
 import { deleteOwnerSession } from './sessionDeletion';
 import { createDurableSession, appendDurableTurn } from './sessionPersistence';
 import SessionModePicker from './SessionModePicker';
+import { manualModeSuggestion } from './manualModeSuggestion';
 import SessionToolsMenu, { SessionToolPanel } from './SessionToolsMenu';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
-import { ACCOUNT_MODE, normalizedSessionMode, turnModeFields }
+import { ACCOUNT_MODE, AUTO_MODE, normalizedSessionMode, turnModeFields }
   from './sessionModeModel';
 import ChatMessage from './ChatMessage';
 import useSessionReplyIdentities from './useSessionReplyIdentities';
@@ -204,7 +205,10 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     matched?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   }, [focusTurnId, activeSession?.id, activeSession?.chatHistory]);
 
-  const handleSendMessage = async (e, review = null) => {
+  const autoAvailable=Boolean(railwayAiRecoveryEnabled);
+  const modeSuggestion=autoAvailable&&!modeChangePending&&!isLoading&&!isArchivedRecord(activeSession)
+    ? manualModeSuggestion(userInput,effectiveSessionMode,ownerContext?.interactionMode):null;
+  const handleSendMessage = async (e, review = null, suggestedMode = null) => {
     e?.preventDefault?.();
     if (isArchivedRecord(activeSession)) {
       setSendError('Сеанс находится в архиве. Восстановите его перед отправкой.');
@@ -219,7 +223,13 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       setSendError('Недопустимый режим сеанса. Проверьте настройки и повторите.');
       return;
     }
-    const turnMode = effectiveSessionMode;
+    // Recheck against the current draft; alternative applies to this turn.
+    if(suggestedMode!==null&&(review||!modeSuggestion||suggestedMode!==modeSuggestion.method))return;
+    const turnMode = suggestedMode??effectiveSessionMode;
+    if(turnMode===AUTO_MODE&&!autoAvailable){
+      setSendError('Авто недоступен в этом подключении. Выберите ручной режим. Сообщение не отправлено.');
+      return;
+    }
     if (!AI_SESSION_ENABLED || !message || isLoading || sendLock.current ||
         !db || !userId || (!isNewSessionView && !activeSession) || !currentWriter()) return;
     if (localMessages.length && sessionSaveError) {
@@ -274,7 +284,9 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       // leaves the text in the composer; there is no paid provider call.
       try {
         if (!durableSessionId) {
-          const created = await runSessionEffect(() => createDurableSession(owner, userTurn),
+          const created = await runSessionEffect(() => suggestedMode===null
+            ? createDurableSession(owner,userTurn)
+            : createDurableSession(owner,userTurn,effectiveSessionMode),
             () => requireSession('new'));
           durableSessionId = created.id;
           if (currentWriter()) {
@@ -282,7 +294,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
               userId: owner, id: durableSessionId,
               session: {
                 id: durableSessionId, title: created.title,
-                ...turnModeFields(turnMode),
+                ...turnModeFields(effectiveSessionMode),
                 chatHistory: [userTurn], recommendations: [], exercises: []
               }
             });
@@ -917,6 +929,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                 sessionId={isNewSessionView ? null : activeSession?.id}
                 value={effectiveSessionMode}
                 accountMode={ownerContext?.interactionMode}
+                autoAvailable={autoAvailable}
                 disabled={isLoading || savingSession || sendLock.current}
                 onNewSessionMode={setNewSessionMode}
                 onDirtyChange={dirty => {
@@ -1115,7 +1128,10 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
             focusRequest={composerFocusRequest}
             onChange={(value) => { noteSave.clearFeedback(); setSendError(''); setUserInput(value); }}
             onSubmit={handleSendMessage}
-            sendDisabled={isArchivedRecord(activeSession) || modeChangePending || effectiveSessionMode === null}
+             modeSuggestion={modeSuggestion}
+             onSuggestedSend={mode=>handleSendMessage(null,null,mode)}
+            sendDisabled={isArchivedRecord(activeSession) || modeChangePending || effectiveSessionMode === null ||
+               (effectiveSessionMode===AUTO_MODE&&!autoAvailable)}
             onToggleRecording={handleToggleUserRecording}
             onSaveToDiary={handleSaveToDiary}
             diarySaveStatus={noteSave.status}

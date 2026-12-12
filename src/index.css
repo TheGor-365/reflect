@@ -6699,3 +6699,10 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
 .reflect-app .reflect-session-last-identity > span { min-width: 0; overflow-wrap: anywhere; }
 .reflect-app .reflect-actual-reply-detail { display: grid; gap: 8px; min-width: 0; padding: 0; }
 .reflect-app .reflect-reply-identity .reflect-detail-source-link { justify-self: start; }
+
+/* Optional pre-send method suggestion, shared motion/semantic detail actions. */
+.reflect-app .reflect-mode-suggestion { display: flex; align-items: flex-start; gap: 11px; min-width: 0; margin: 6px 0; padding: 8px 10px; border: 1px solid var(--reflect-hairline); border-radius: 10px; color: var(--reflect-muted); font-size: .78rem; line-height: 1.45; }
+.reflect-app .reflect-mode-suggestion > svg { flex: none; margin-top: 3px; color: var(--reflect-accent); }
+.reflect-app .reflect-mode-suggestion-content { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.reflect-app .reflect-mode-suggestion-content p { margin: 0 0 6px; }
+.reflect-app .reflect-mode-suggestion-actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }

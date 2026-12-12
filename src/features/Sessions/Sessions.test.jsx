@@ -369,3 +369,29 @@ test('A5 ordinary recovery sends one explicitly confirmed same-mode attempt with
  expect(await screen.findByText('Восстановленный ответ')).toBeInTheDocument();
  expect(screen.getByText('Контекст: 1 из 1 предыдущих реплик · сокращено: 0 · пропущено: 0')).toBeInTheDocument();
 });
+
+for(const action of ['auto','keep','switch']){
+ test('A6 '+action+' sends one committed turn without silently changing the session mode',async()=>{
+  mocks.enabled=true;
+  const session={id:'session-test',title:'Сеанс',interactionMode:action==='auto'?'auto':'coach',chatHistory:[
+   {id:'user-prior',role:'user',content:'Предыдущая реплика'},
+   {id:'assistant-prior',role:'assistant',content:'Предыдущий ответ'}]};
+  render(<Sessions {...defaults} sessions={[session]} currentSessionId={session.id}/>);
+  const field=screen.getByRole('textbox',{name:'Сообщение для сеанса'});
+  const message='Просто хочу выговориться, без советов';
+  fireEvent.change(field,{target:{value:message}});
+  expect(mocks.append).not.toHaveBeenCalled();expect(mocks.memory).not.toHaveBeenCalled();
+  if(action==='auto'){
+   expect(screen.queryByRole('button',{name:'Сменить для ответа и отправить'})).not.toBeInTheDocument();
+   fireEvent.click(screen.getByRole('button',{name:'Отправить сообщение'}));
+  }else{
+   const button=screen.getByRole('button',{name:action==='switch'?'Сменить для ответа и отправить':'Оставить режим и отправить'});
+   fireEvent.click(button);fireEvent.click(button);
+  }
+  await waitFor(()=>expect(mocks.memory).toHaveBeenCalledOnce());
+  expect(mocks.append).toHaveBeenCalledOnce();expect(mocks.ai).not.toHaveBeenCalled();
+  expect(mocks.append.mock.calls[0][2]).toMatchObject({content:message,interactionMode:action==='auto'?'auto':action==='switch'?'support':'coach'});
+  expect(screen.getByRole('button',{name:'Режим AI этого сеанса'})).toHaveTextContent(action==='auto'?'Авто':'Коучинг');
+  expect(field).toHaveValue('');
+ });
+}
