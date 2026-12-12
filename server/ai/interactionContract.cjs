@@ -5,7 +5,7 @@
 const { PolicyError } = require("./policy.cjs");
 const { MODEL, ENDPOINT, MAX_STRUCTURED_OUTPUT_TOKENS } = require("./xaiContract.cjs");
 const { approvedProviderHistory } = require("./providerSessionContext.cjs");
-const { modePolicy, modePrompt } = require("./interactionModes.cjs");
+const { modePolicy, modePrompt, resolveAutoMode } = require("./interactionModes.cjs");
 const { instructorFromContext, instructorPrompt, instructorEvidenceRefs, instructorAssessmentSchema, validInstructorAssessment, bindInstructorAssessment } = require("./goalInstructor.cjs");
 const VERSION = "reflect.interaction.v1";
 const plain = v => !!v && typeof v === "object" && !Array.isArray(v) &&
@@ -268,8 +268,14 @@ function buildRequest(message, rawSettings, consentedContext = null) {
     ? null : approvedProviderHistory(consentedContext);
   const settings = normalizeSettings(rawSettings);
   const instructor = instructorFromContext(consentedContext);
+  // Only settingsForCommittedTurn supplies this server-owned sentinel.
+  // It is not a provider method and is never accepted from HTTP input.
+  const routing = !instructor && rawSettings?.committedAutoMode === true
+    ? resolveAutoMode(message,prior ? consentedContext.authorizedContext.turns : []) : null;
+  if(routing)settings.interactionMode=routing.method;
   const evidenceRefs = instructor ? instructorEvidenceRefs(instructor) : [];
-  const classification = instructor ? Object.freeze({intent:"plan",explicitPlan:false,unverifiedCause:false,recommendationEligible:false,goalInstructor:true,instructorEvidenceRefs:evidenceRefs,instructorEvidenceBindings:instructor.sourceBindings}) : preflight(message);
+  const classification = instructor ? Object.freeze({intent:"plan",explicitPlan:false,unverifiedCause:false,recommendationEligible:false,goalInstructor:true,instructorEvidenceRefs:evidenceRefs,instructorEvidenceBindings:instructor.sourceBindings}) :
+    routing ? Object.freeze({...preflight(message),routing}) : preflight(message);
   return Object.freeze({
     endpoint: ENDPOINT,
     body: {

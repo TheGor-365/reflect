@@ -197,7 +197,7 @@ function createMemoryReplyExecutor({
 
       // Reserve and receipt are owned by the server. Mark potentially billable
       // BEFORE egress, so a crash/timeout cannot authorize a silent retry.
-      await recovery.providerStarted(attempt);
+      await recovery.providerStarted(attempt,hasTransportBoundary(adapter) ? prepared : null);
       // Last privileged read immediately before adapter.invoke: session
       // content, current turn, source owner and grant must still match.
       checked = await memory.authorize(target);

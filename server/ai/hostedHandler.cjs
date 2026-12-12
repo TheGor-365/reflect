@@ -62,13 +62,21 @@ const fail = code => { throw new PolicyError(code); };
  */
 function settingsForCommittedTurn(raw, attempt) {
   const selected = attempt?.interactionMode;
-  if (selected === undefined) return raw;
-  if (!modePolicy(selected)) fail("invalid-session-history");
+  // Strip any unrecognized stored marker. Only an exact committed turn
+  // can opt in to Auto in this increment; legacy account defaults unchanged.
+  if (selected === undefined) {
+    if(raw&&Object.hasOwn(raw,"committedAutoMode")){
+      const {committedAutoMode,...clean}=raw;return clean;
+    }
+    return raw;
+  }
+  if (selected !== "auto" && !modePolicy(selected)) fail("invalid-session-history");
   const normalized = normalizeSettings(raw);
   return {
     schemaVersion: 1, ...normalized,
     autoSaveRecommendations: false,
-    interactionMode: selected
+    interactionMode: selected === "auto" ? normalized.interactionMode : selected,
+    ...(selected === "auto" ? {committedAutoMode:true} : {})
   };
 }
 // Trusted server-only callback for adapter checks. Never accepts a request-supplied DB or UID.
@@ -177,7 +185,7 @@ function createHostedHandler({
     try {
       // If the private receipt cannot be marked "potentially billable",
       // fail BEFORE contacting xAI. No silent automatic provider retry.
-      if (recovery) await recovery.providerStarted(attempt);
+      if (recovery) await recovery.providerStarted(attempt,interactionEnabled ? prepared : null);
       // This concrete adapter synchronously marks the transport boundary
       // even in legacy unfenced mode; this does not grant owner authorization.
       const value = await adapter.invoke(input.message, settings, null,

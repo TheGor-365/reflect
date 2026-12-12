@@ -948,3 +948,59 @@ test("A6 unsigned, unfenced and historical responses remain unknown even on expl
   assert.equal(status.status,"persisted_reply");assert.equal(status.executionIdentity,undefined);
  }
 });
+
+
+test("A6 semantic Auto chooses only bounded methods from current intent and permitted complete owner context",()=>{
+ const {resolveAutoMode,validAutoRouting}=require("./interactionModes.cjs");
+ const cases=[
+  ["Мне тяжело, просто хочу выговориться, без советов","support","listen-only"],
+  ["Мне нужна поддержка","support","emotional-support"],
+  ["Помоги понять свои чувства","reflection","self-understanding"],
+  ["Составь мне план на завтра","coach","explicit-plan"],
+  ["Сравни плюсы и минусы","analytic","compare-options"],
+  ["Привет!","companion","casual-dialogue"],
+  ["Сегодня был обычный день","reflection","ambiguous-purpose"]
+ ];
+ for(const [message,method,reason] of cases){
+  const value=resolveAutoMode(message);
+  assert.equal(value.method,method);assert.equal(value.reasonCode,reason);assert(validAutoRouting(value));
+  assert(!JSON.stringify(value).includes(message));
+ }
+ const history=[{role:"user",content:"Составь мне план",truncated:false},
+  {role:"assistant",content:"Сравни варианты",truncated:false}];
+ assert.equal(resolveAutoMode("Продолжим",history).method,"coach");
+ assert.equal(resolveAutoMode("Просто хочу выговориться",history).method,"support");
+ assert.equal(resolveAutoMode("Продолжим",[{...history[0],truncated:true},history[1]]).method,"reflection");
+ assert.equal(resolveAutoMode("Продолжим",[history[1]]).method,"reflection");
+});
+
+test("A6 Auto is bound to committed source and prepared dispatch; manual mode never silently switches",async()=>{
+ const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+ const {settingsForCommittedTurn}=require("./hostedHandler.cjs");
+ for(const mode of ["auto","coach"]){
+  const {store,db}=setup(signingOptions,true);
+  const source=db.docs.get(sessionPath(UID)).chatHistory[0];
+  source.interactionMode=mode;source.content="Просто хочу выговориться, без советов";
+  const a=await store.claim({...params(),message:source.content});
+  const prepared=prepareXaiRequest(source.content,settingsForCommittedTurn({},a));
+  assert.equal(prepared.request.settings.interactionMode,mode==="auto"?"support":"coach");
+  assert.equal(prepared.request.classification.routing?.reasonCode,mode==="auto"?"listen-only":undefined);
+  assert.equal(prepared.request.settings.recommendationsEnabled,false);
+  if(mode==="auto")await forbid(()=>store.providerStarted(a),"permission-denied");
+  await store.providerStarted(a,prepared);
+  const receipt=db.docs.get(receiptPath(UID));
+  assert.equal(receipt.executionIdentity.selection,mode==="auto"?"auto":"manual");
+  assert.equal(receipt.executionIdentity.method,mode==="auto"?"support":"coach");
+  assert.equal((await store.status({...statusInput,includeExecutionIdentity:true})).executionIdentity,undefined);
+  const other=prepareXaiRequest("Составь мне план",settingsForCommittedTurn({},a));
+  const reply={...signedReply,model:prepared.request.body.model};
+  await forbid(()=>store.persistReply(a,reply,null,null,other),"permission-denied");
+  await store.persistReply(a,reply,null,null,prepared);
+  const projected=await store.status({...statusInput,includeExecutionIdentity:true});
+  assert.deepEqual(projected.executionIdentity,db.docs.get(receiptPath(UID)).executionIdentity);
+  assert.equal(db.docs.get(sessionPath(UID)).chatHistory[1].interactionMode,mode==="auto"?"support":"coach");
+  await forbid(()=>store.claim({...params(ID2,true),message:source.content}),"already-exists");
+ }
+ // A client-controlled account preference cannot supply the internal marker.
+ assert.equal(settingsForCommittedTurn({committedAutoMode:true},null).committedAutoMode,undefined);
+});

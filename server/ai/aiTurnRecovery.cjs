@@ -13,7 +13,7 @@ const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.
 const { PolicyError, CAPACITY_CODES, capacityCode } = require("./policy.cjs");
 const {createHash}=require("node:crypto");
 const {requestLedgerPath,ORDINARY_ACCOUNTING_VERSION}=require("./hostedBudget.cjs");
-const { modePolicy } = require("./interactionModes.cjs");
+const { modePolicy, validAutoRouting, ROUTER_VERSION } = require("./interactionModes.cjs");
 const { normalizeSettings } = require("./interactionContract.cjs");
 const { MODEL } = require("./xaiContract.cjs");
 const { isDeepStrictEqual } = require("node:util");
@@ -210,20 +210,18 @@ function validateStatusBody(body) {
 // digest the concrete adapter verified before transport. No client/model
 // identity field is accepted. This records policy actually applied, not a
 // claim that the model followed the prompt or a professional qualification.
-function executionIdentityForReply(prepared, attempt, reply) {
+function executionIdentityForRequest(prepared, attempt) {
   const request = prepared?.request;
   if (!request || !plain(request.settings) || !plain(request.classification) ||
-      request.body?.model !== MODEL || reply.model !== MODEL ||
+      request.body?.model !== MODEL ||
       !valid(/^[a-f0-9]{64}$/, prepared.bodySha256)) fail("invalid-provider-response");
   const settings = normalizeSettings({schemaVersion:1, autoSaveRecommendations:false, ...request.settings});
   if (!isDeepStrictEqual(settings, request.settings)) fail("invalid-provider-response");
   const format = request.body?.text?.format?.name;
   const promptVersion = format === "reflect_interaction_v1" ? "reflect.interaction.v1" :
     format === "reflect_interaction_v2" ? "reflect.interaction.v2" : null;
-  if (!promptVersion || reply.interaction?.version !== promptVersion) fail("invalid-provider-response");
+  if (!promptVersion) fail("invalid-provider-response");
   const instructor = request.classification.goalInstructor === true;
-  if (instructor !== (reply.goalInstructorVersion === "reflect.goal-instructor.v1") ||
-      (!instructor && reply.goalInstructorVersion !== undefined)) fail("invalid-provider-response");
   // Instructor uses its distinct task prompt, not the ordinary mode/manner.
   // Its only applied conversational preference is address form.
   if (instructor) return Object.freeze({
@@ -232,14 +230,28 @@ function executionIdentityForReply(prepared, attempt, reply) {
     selection:"goal-review", reasonCode:"authorized-goal-review", method:null,
     settingsVersion:1, effectiveSettings:Object.freeze({addressForm:settings.addressForm})
   });
-  const manual = attempt.interactionMode !== undefined;
+  const auto = attempt.interactionMode === "auto";
+  const routing = request.classification.routing;
+  if(auto){
+    if(!validAutoRouting(routing)||routing.method!==settings.interactionMode)fail("permission-denied");
+  }else if(routing!==undefined)fail("permission-denied");
+  const manual = !auto && attempt.interactionMode !== undefined;
   if (manual && attempt.interactionMode !== settings.interactionMode) fail("permission-denied");
   return Object.freeze({
     version:"reflect.execution-identity.v1", author:"ai", model:MODEL,
     promptVersion, policyVersion:"reflect.interaction-modes.v1", taskRole:"conversation",
-    selection:manual?"manual":"inherited", reasonCode:manual?"committed-turn-mode":"account-or-safe-default",
+    selection:auto?"auto":manual?"manual":"inherited",
+    reasonCode:auto?routing.reasonCode:manual?"committed-turn-mode":"account-or-safe-default",
+    ...(auto?{routingVersion:ROUTER_VERSION,candidates:Object.freeze([...routing.candidates])}:{}),
     method:settings.interactionMode, settingsVersion:1, effectiveSettings:Object.freeze({...settings})
   });
+}
+function executionIdentityForReply(prepared,attempt,reply){
+  const identity=executionIdentityForRequest(prepared,attempt);
+  if(reply.model!==MODEL||reply.interaction?.version!==identity.promptVersion||
+     (identity.taskRole==="goal-instructor"?reply.goalInstructorVersion!=="reflect.goal-instructor.v1":
+       reply.goalInstructorVersion!==undefined))fail("invalid-provider-response");
+  return identity;
 }
 
 // Owner-writable chatHistory alone is never proof of actual execution.
@@ -275,13 +287,17 @@ function verifiedExecutionProjection({receipt,history,index,target,projectId,sig
       effectiveSettings:{addressForm:settings.addressForm}};
   }else{
     if(answer.goalInstructorVersion!==undefined || !modePolicy(method) ||
-       !["manual","inherited"].includes(selection) ||
+       !["manual","inherited","auto"].includes(selection) ||
        (selection==="manual" ? source.interactionMode!==method || answer.interactionMode!==method :
+        selection==="auto" ? source.interactionMode!=="auto" || answer.interactionMode!==method :
          source.interactionMode!==undefined || answer.interactionMode!==undefined))return null;
+    if(selection==="auto"&&!validAutoRouting({version:identity.routingVersion,method,
+      reasonCode:identity.reasonCode,candidates:identity.candidates}))return null;
     const normalized=normalizeSettings({schemaVersion:1,autoSaveRecommendations:false,...settings});
     if(normalized.interactionMode!==method)return null;
     expected={...common,policyVersion:"reflect.interaction-modes.v1",taskRole:"conversation",
-      selection,reasonCode:selection==="manual"?"committed-turn-mode":"account-or-safe-default",
+      selection,reasonCode:selection==="auto"?identity.reasonCode:selection==="manual"?"committed-turn-mode":"account-or-safe-default",
+      ...(selection==="auto"?{routingVersion:ROUTER_VERSION,candidates:[...identity.candidates]}:{}),
       method,effectiveSettings:normalized};
   }
   if(!isDeepStrictEqual(identity,expected))return null;
@@ -316,6 +332,8 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
   }
   const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
   const claimedMessages = new WeakMap();
+  // No extra durable prompt digest; exact body binding stays in process.
+  const preparedDispatches = new WeakMap();
   const refs = target => ({ session: db.doc(sessionPath(target)),
     receipt: db.doc(receiptPath(target)),
     guard: db.doc(`_reflectAiPrivate/${NAMESPACE}/attemptOwners/${target.uid}/sessions/${target.sessionId}`) });
@@ -368,7 +386,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
          (expectedContextMode==="consented-session"&&contextMode!==undefined&&contextMode!=="consented-session")))
         fail("permission-denied");
       const turnMode = source?.interactionMode;
-      if (turnMode !== undefined && !modePolicy(turnMode)) {
+      if (turnMode !== undefined && turnMode !== "auto" && !modePolicy(turnMode)) {
         fail("invalid-session-history");
       }
       if (hasReply) fail("already-exists");
@@ -407,10 +425,12 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
     });
   }
 
-  async function providerStarted(attempt) {
+  async function providerStarted(attempt,prepared=null) {
     const target = validateTurnTarget(attempt);
+    const identity=prepared===null?null:executionIdentityForRequest(prepared,attempt);
+    if(attempt.interactionMode==="auto"&&!identity)fail("permission-denied");
     const nowMs = clock();
-    const { receipt, guard } = refs(target);
+    const { receipt, guard, session } = refs(target);
     await db.runTransaction(async tx => {
       if(accountFence) await accountFence.requireActive(tx,target.uid);
       await requireUnrevoked(tx, guard);
@@ -418,8 +438,15 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       const data = snap.exists && snap.data();
       if (!data || data.requestId !== attempt.requestId ||
           data.status !== "provider_pending") fail("already-exists");
-      tx.update(receipt, { billedPossible: true, updatedAt: new Date(nowMs) });
+      if(identity){
+        const stored=await tx.get(session);
+        const {history,index,hasReply}=checkSession(stored,target);
+        if(hasReply||!sourceMatches(data,history[index])||data.executionIdentity!==undefined)fail("permission-denied");
+      }
+      tx.update(receipt, { billedPossible: true, updatedAt: new Date(nowMs),
+        ...(identity?{executionIdentity:identity}:{}) });
     });
+    if(identity)preparedDispatches.set(attempt,{bodySha256:prepared.bodySha256,identity});
   }
 
   async function finishFailed(attempt, { beforeProvider, error } = {}) {
@@ -451,6 +478,9 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
     if (!reply || typeof reply.text !== "string" || !reply.text.trim() ||
         reply.text.length > 2400) fail("invalid-provider-response");
     const executionIdentity = prepared === null ? null : executionIdentityForReply(prepared, attempt, reply);
+    const dispatch=preparedDispatches.get(attempt);
+    if((attempt.interactionMode==="auto"&&!dispatch)||(dispatch&&(!prepared||
+       dispatch.bodySha256!==prepared.bodySha256||!isDeepStrictEqual(dispatch.identity,executionIdentity))))fail("permission-denied");
     const nowMs = clock(), { session, receipt, guard } = refs(target);
     const answerId = "assistant-" + attempt.requestId;
     const sourceText = signing ? claimedMessages.get(attempt) : undefined;
@@ -465,6 +495,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       if (!data || data.requestId !== attempt.requestId ||
           data.status !== "provider_pending") fail("already-exists");
       if(!sourceMatches(data,history[index]))fail("permission-denied");
+      if(dispatch&&!isDeepStrictEqual(data.executionIdentity,executionIdentity))fail("permission-denied");
       if (hasReply || history.some(x => x?.id === answerId)) fail("already-exists");
       // Trusted memory route adds the grant and exact approved source to
       // this transaction's read set. A concurrent revoke conflicts with
@@ -477,8 +508,9 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
         ...(instructor?{goalInstructorVersion:instructor}:{}),
         content: reply.text.trim(), timestamp: new Date(nowMs),
         ...(coverage?{contextCoverage:coverage}:{}),
-        ...(attempt.interactionMode
-          ? { interactionMode: attempt.interactionMode } : {}),
+        ...(attempt.interactionMode==="auto"
+          ? (executionIdentity?.method?{interactionMode:executionIdentity.method}:{})
+          : attempt.interactionMode ? { interactionMode: attempt.interactionMode } : {}),
         ...(reply.interaction?.version === "reflect.interaction.v1" ||
              reply.interaction?.version === "reflect.interaction.v2"
           ? { interaction: reply.interaction } : {})
