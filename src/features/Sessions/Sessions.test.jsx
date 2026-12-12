@@ -410,3 +410,31 @@ for(const configured of [undefined,'coach']){
   expect(mocks.append.mock.calls[0][2].interactionMode).toBe(configured||'auto');
  });
 }
+
+test('A6 first inherited Auto turn commits once without converting the session to explicit Auto',async()=>{
+ mocks.enabled=true;
+ mocks.create.mockResolvedValueOnce({id:'session-test',title:'Новый сеанс'});
+ mocks.context.mockResolvedValue({contextLevel:'deep',sessionContextEnabled:true,interactionMode:'auto'});
+ render(<Sessions {...defaults}/>);
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Режим AI этого сеанса'})).toHaveTextContent('Авто · по умолчанию'));
+ const field=screen.getByRole('textbox',{name:'Сообщение для сеанса'});
+ fireEvent.change(field,{target:{value:'Первое размышление'}});
+ fireEvent.click(screen.getByRole('button',{name:'Отправить сообщение'}));
+ await waitFor(()=>expect(mocks.ai).toHaveBeenCalledOnce());
+ expect(mocks.create).toHaveBeenCalledExactlyOnceWith(defaults.userId,
+   expect.objectContaining({role:'user',content:'Первое размышление',interactionMode:'auto'}),'account');
+ expect(mocks.ai.mock.calls[0][2]).toMatchObject({sessionId:'session-test',sourceTurnId:mocks.create.mock.calls[0][1].id});
+ expect(mocks.append).not.toHaveBeenCalled();expect(mocks.memory).not.toHaveBeenCalled();
+});
+test('A6 fresh account preference failure leaves first-turn draft intact and never dispatches',async()=>{
+ mocks.enabled=true;
+ mocks.context.mockRejectedValue(Error('offline'));
+ render(<Sessions {...defaults}/>);
+ const field=screen.getByRole('textbox',{name:'Сообщение для сеанса'});
+ fireEvent.change(field,{target:{value:'Сохранить мой черновик'}});
+ fireEvent.click(screen.getByRole('button',{name:'Отправить сообщение'}));
+ await screen.findByText(/Не удалось подтвердить настройки контекста/);
+ expect(field).toHaveValue('Сохранить мой черновик');
+ expect(mocks.create).not.toHaveBeenCalled();expect(mocks.ai).not.toHaveBeenCalled();
+ expect(mocks.memory).not.toHaveBeenCalled();
+});

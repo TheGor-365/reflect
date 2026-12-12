@@ -321,3 +321,14 @@ test('A6 account Auto requires explicit save, readback and can be switched off',
  fireEvent.click(screen.getByRole('button',{name:'Сохранить настройки'}));
  await waitFor(()=>expect(setDoc.mock.calls[1][1].interactionMode).toBe('support'));
 });
+
+test('A6 account Auto is not offered by an unsupported runtime; existing value is labeled unavailable',async()=>{
+ const view=render(<AISettings userId="synthetic-owner"/>);
+ fireEvent.click(await screen.findByRole('combobox',{name:/Режим Reflect AI/}));
+ expect(screen.queryByRole('option',{name:/Авто/})).not.toBeInTheDocument();
+ view.unmount();
+ getDocFromServer.mockResolvedValue({exists:()=>true,data:()=>({...AI_SETTINGS_DEFAULTS,interactionMode:'auto'})});
+ render(<AISettings userId="synthetic-owner"/>);
+ expect(await screen.findByRole('combobox',{name:/Режим Reflect AI/})).toHaveTextContent('Авто — недоступен в этом подключении');
+ expect(setDoc).not.toHaveBeenCalled();
+});

@@ -8,6 +8,10 @@ import { createOwnerDeletionScope } from './security/accountDeletionOwnerScope';
 import { createDemoOwnerAdmission } from './security/accountDeletionAdmission';
 import { createAccountDeletionRecovery } from './security/accountDeletionRecovery.mjs';
 
+const capability=vi.hoisted(()=>({auto:false}));
+vi.mock('./api/sessionMemoryReplyService',()=>({
+  get sessionMemoryReplyUiEnabled(){return capability.auto;}
+}));
 vi.mock('./firebase/config', () => ({ db: {}, appId: 'reflect-8fdc8' }));
 vi.mock('firebase/firestore', () => ({
   doc: vi.fn(() => ({})),
@@ -34,7 +38,7 @@ vi.mock('./components/layout/Sidebar', () => ({
 }));
 vi.mock('./components/layout/Header', () => ({ default: () => null }));
 vi.mock('./features/AISettings/AISettings', () => ({
-  default: () => <div data-testid="ai-settings-content">AI Settings</div>
+  default: ({autoAvailable}) => <div data-testid="ai-settings-content" data-auto-available={String(autoAvailable)}>AI Settings</div>
 }));
 vi.mock('./features/Diary/Diary', () => ({
   default: ({onAppend,onRenameSession}) => <div data-testid="diary-content">Diary
@@ -94,6 +98,7 @@ vi.mock('./components/modals/ChecklistFeedbackModal', () => ({
 
 beforeEach(() => {
   window.history.replaceState(null, '', '/');
+  capability.auto=false;
   vi.clearAllMocks();
   setDoc.mockReset().mockResolvedValue(undefined);
   runTransaction.mockReset();
@@ -522,3 +527,13 @@ test('S5 direct reload of sessions still restores latest saved conversation', as
   await waitFor(()=>expect(screen.getByTestId('session-intent')).toHaveTextContent('saved|'));
   expect(screen.getByTestId('session-intent')).toHaveAttribute('data-library-requested','false');
 });
+
+for(const enabled of [false,true]){
+ test('A6 App forwards the supported account Auto capability '+enabled,async()=>{
+  capability.auto=enabled;
+  getDoc.mockResolvedValue({exists:()=>true,data:()=>({name:'Demo'})});
+  render(<App/>);
+  fireEvent.click(await screen.findByRole('button',{name:'AI Settings nav'}));
+  expect(await screen.findByTestId('ai-settings-content')).toHaveAttribute('data-auto-available',String(enabled));
+ });
+}

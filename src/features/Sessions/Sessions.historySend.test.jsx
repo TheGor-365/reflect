@@ -316,3 +316,25 @@ test('AI goal review commits actual selected snapshot before one contextual call
   expect(mocks.history.mock.calls[0][0].message).toBe(turn.content);
   expect(screen.getByRole('textbox',{name:'Сообщение для сеанса'})).toHaveValue('Не стирать мой черновик');
 });
+
+test('A6 inherited account Auto uses the unchanged explicit history approval and one committed turn',async()=>{
+ mocks.context.mockResolvedValue({contextLevel:'optimal',sessionContextEnabled:true,interactionMode:'auto'});
+ const button=await prepare();
+ fireEvent.click(button);
+ await waitFor(()=>expect(mocks.history).toHaveBeenCalledOnce());
+ expect(mocks.append).toHaveBeenCalledExactlyOnceWith('synthetic-eric','synthetic-session',
+   expect.objectContaining({id:'user-synthetic-request-123456',role:'user',content:'Это новый вопрос',
+     interactionMode:'auto',contextMode:'consented-session'}));
+ expect(mocks.history.mock.calls[0][0]).toEqual({sessionId:'synthetic-session',requestId:'synthetic-request-123456',
+   message:'Это новый вопрос',grantId:'grant-synthetic123456789',approvedDigest:'a'.repeat(64),confirmed:true,contextLevel:'optimal'});
+ expect(mocks.regular).not.toHaveBeenCalled();
+});
+test('A6 changed context level after explicit preview prevents an Auto commit and paid request',async()=>{
+ mocks.context.mockResolvedValue({contextLevel:'optimal',sessionContextEnabled:true,interactionMode:'auto'});
+ const button=await prepare();
+ mocks.context.mockResolvedValue({contextLevel:'deep',sessionContextEnabled:true,interactionMode:'auto'});
+ fireEvent.click(button);
+ await screen.findByText(/не удалось сохранить/i);
+ expect(mocks.append).not.toHaveBeenCalled();expect(mocks.history).not.toHaveBeenCalled();expect(mocks.regular).not.toHaveBeenCalled();
+ expect(screen.getByRole('textbox',{name:'Сообщение для сеанса'})).toHaveValue('Это новый вопрос');
+});
