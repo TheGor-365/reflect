@@ -331,7 +331,16 @@ async function runVisualSavedSessionMatrix(page,title){
    await document.fonts.ready;
    await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
   });
-  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth-document.documentElement.clientWidth<=2),label+": no page overflow");
+  const overflow=await page.evaluate(()=>{
+   const width=document.documentElement.clientWidth,excess=document.documentElement.scrollWidth-width;
+   const suspects=excess<=2?[]:[...document.querySelectorAll(".reflect-ai-settings, .reflect-ai-settings *")].flatMap(el=>{
+    const r=el.getBoundingClientRect();
+    if(r.width<=0||r.height<=0||getComputedStyle(el).visibility==="hidden")return [];
+    return r.right>width+2||r.left< -2?[{tag:el.tagName,cls:typeof el.className==="string"?el.className.slice(0,120):"",left:Math.round(r.left),right:Math.round(r.right),width:Math.round(r.width)}]:[];
+   }).slice(0,12);
+   return {width,excess,suspects};
+  });
+  assert.ok(overflow.excess<=2,label+": no page overflow "+JSON.stringify(overflow));
   const bounds=await root.evaluate(el=>{const r=el.getBoundingClientRect();return {left:r.left,right:r.right,width:document.documentElement.clientWidth}});
   assert.ok(bounds.left>=-2&&bounds.right<=bounds.width+2,label+": screen bounds");
   await page.screenshot({path:path.join(dir,label+".png"),animations:"disabled",caret:"hide"});
@@ -491,6 +500,34 @@ async function runVisualSavedSessionMatrix(page,title){
     await capture(settings,"ai-settings-"+width+"-"+mode);
     await page.keyboard.press("Enter");
     assert.equal(await help.getAttribute("aria-expanded"),"false");
+    // The two new info disclosures must fit both their card and the viewport,
+    // with no preference save or consent issuance as a side effect.
+    for(const label of ["Как применяются настройки контекста","Как работает отдельное разрешение на историю"]){
+     const trigger=settings.getByRole("button",{name:label,exact:true});
+     await trigger.scrollIntoViewIfNeeded();
+     assert.equal(await trigger.getAttribute("aria-expanded"),"false");
+     for(const expanded of [false,true,false]){
+      if((await trigger.getAttribute("aria-expanded"))!==String(expanded)){
+       await trigger.focus();
+       await page.keyboard.press("Enter");
+      }
+      assert.equal(await trigger.getAttribute("aria-expanded"),String(expanded));
+      const geometry=await trigger.evaluate(el=>{
+       const r=el.getBoundingClientRect(),card=el.closest(".reflect-ai-settings-card").getBoundingClientRect(),
+        text=el.querySelector("span"),t=text.getBoundingClientRect(),icons=[...el.querySelectorAll("svg")].map(x=>x.getBoundingClientRect()),
+        panel=document.getElementById(el.getAttribute("aria-controls"));
+       return {overflow:document.documentElement.scrollWidth-document.documentElement.clientWidth,
+        cardFits:r.left>=card.left-1&&r.right<=card.right+1,textFits:t.left>=r.left-1&&t.right<=r.right+1&&text.scrollWidth<=text.clientWidth+1,
+        iconsFit:icons.length===2&&icons[0].right<=t.left+1&&icons[1].left>=t.right-1,
+        hidden:panel.getAttribute("aria-hidden"),panelHeight:panel.getBoundingClientRect().height};
+      });
+      assert.ok(geometry.overflow<=2&&geometry.cardFits&&geometry.textFits&&geometry.iconsFit&&
+       geometry.hidden===String(!expanded)&&(expanded?geometry.panelHeight>10:geometry.panelHeight<1),
+       "Settings info disclosure containment "+JSON.stringify({label,expanded,geometry}));
+     }
+    }
+    assert.equal(await settings.getByRole("button",{name:"Сохранить настройки",exact:true}).isDisabled(),true);
+    console.log("AI_SETTINGS_INFO_DISCLOSURE_GEOMETRY_PASS "+width+"-"+mode);
     console.log("S5_REMAINING_SECTION_PASS "+width+"-"+mode);
    }
   }
