@@ -20,11 +20,8 @@ async function runAccountAutoBrowser(context,{base}){
    await page.getByRole("option",{name:caption,exact:true}).click();
    assert.equal(await mode.getAttribute("aria-expanded"),"false");
   };
-  const commit=async()=>{
-   await save.click();
-   await page.getByText(/Настройки сохранены и подтверждены Firebase/).waitFor({timeout:30000});
-   assert.equal(await save.isDisabled(),true);
-  };
+  // The shared demo emulator deliberately grants owner GET only for
+  // preferences. Do not widen Rules or treat a synthetic capability as write authority.
   await ready(reflection);
   for(const width of [1440,390]){
    await page.setViewportSize({width,height:width===390?844:900});
@@ -49,13 +46,20 @@ async function runAccountAutoBrowser(context,{base}){
     console.log("ACCOUNT_AUTO_SETTINGS_BROWSER_PASS "+width+"-"+theme);
    }
   }
-  await choose(auto);await commit();
-  await page.reload();await ready(auto);
-  await page.getByRole("button",{name:"Доступность Auto",exact:true}).click();
-  assert.match(await mode.textContent(),/Авто — недоступен/);
-  await choose(reflection);await commit();
+  await choose(auto);
+  await save.click();
+  await page.getByText(/Сохранение не подтверждено \(код: permission-denied\)/).waitFor({timeout:30000});
+  assert.match(await mode.textContent(),/Авто/,"denied save retains selected draft");
+  assert.equal(await save.isEnabled(),true);
+  assert.equal(await page.getByText(/Настройки сохранены и подтверждены Firebase/).count(),0);
+  await page.getByRole("button",{name:"Отменить изменения",exact:true}).click();
+  await ready(reflection);
   await page.reload();await ready(reflection);
-  console.log("ACCOUNT_AUTO_SETTINGS_READBACK_PASS");
+  await page.getByRole("button",{name:"Доступность Auto",exact:true}).click();
+  await mode.click();
+  assert.equal(await page.getByRole("option",{name:auto,exact:true}).count(),0);
+  await page.keyboard.press("Escape");
+  console.log("ACCOUNT_AUTO_SETTINGS_READONLY_DENIAL_PASS");
  }finally{await page.close();}
 }
 module.exports={runAccountAutoBrowser};
