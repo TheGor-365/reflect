@@ -2,6 +2,8 @@
 
 2026-12-12. Operational handoff for the existing CURRENT.md release barrier, not a separate plan or new authorization. Exact qualified release `6f0c37191f5a0d84d60d9a4757edf4ea2f6d0029`, pinned `release/reflect-reply-identity-6f0c371-2026-12-12`. Retain live backend `426919d16940cdb50f88527c9357715c4af69ced`. Exact source CI and synthetic compatibility already accepted in RELEASE_MATRIX. Do not build integration/docs HEAD. No Rules, Railway, IAM, secret, user-data or paid request changes.
 
+Owner terminal 2026-12-12 reported Bash syntax error at `;;` before preparation. The original case syntax parses in isolation; exact cause of pasted input failure is unverified. Revised block removes case/semicolon syntax and passes local `bash -n` and embedded `node --check` (syntax only, not owner execution). Use this corrected block, not the previous pasted command.
+
 Owner action: open a terminal **inside the existing dedicated clean Reflect checkout previously used for staging preparation**, with existing ignored `.env.staging.local`. No HOME search, clone, reset, clean, or config replacement. This command verifies the checkout and existing effective public config before building; it stops if any precondition fails. It prepares only, not deploys. If an exact already-prepared 6f0c371 artifact exists, reuse it instead of rebuilding and verify against the same manifest rules.
 
 ```bash
@@ -10,16 +12,23 @@ set -euo pipefail
 SHA=6f0c37191f5a0d84d60d9a4757edf4ea2f6d0029
 REF=release/reflect-reply-identity-6f0c371-2026-12-12
 ARCHIVE=docs/release_control/evidence/reflect-synthetic-ai-a3ca879-owner-manifest.json
-ROOT=$(git rev-parse --show-toplevel)
-cd "$ROOT"
+cd "$HOME/Рабочий стол/react/reflect-release-c16fa10"
 ORIGIN=$(git remote get-url origin)
-case "$ORIGIN" in
-  https://github.com/TheGor-365/reflect|https://github.com/TheGor-365/reflect.git|git@github.com:TheGor-365/reflect.git|ssh://git@github.com/TheGor-365/reflect.git) ;;
-  *) echo 'STOP: unexpected origin'; exit 1 ;;
-esac
-STATUS=$(git status --porcelain)
-test -z "$STATUS" || { echo 'STOP: dirty worktree'; exit 1; }
-test -f .env.staging.local && git check-ignore -q .env.staging.local
+if [[ "$ORIGIN" != 'https://github.com/TheGor-365/reflect' &&
+      "$ORIGIN" != 'https://github.com/TheGor-365/reflect.git' &&
+      "$ORIGIN" != 'git@github.com:TheGor-365/reflect.git' &&
+      "$ORIGIN" != 'ssh://git@github.com/TheGor-365/reflect.git' ]]
+then
+  echo 'STOP: unexpected origin'
+  exit 1
+fi
+if [[ -n "$(git status --porcelain)" ]]
+then
+  echo 'STOP: dirty worktree'
+  exit 1
+fi
+test -f .env.staging.local
+git check-ignore -q .env.staging.local
 git fetch --no-tags origin "refs/heads/$REF"
 test "$(git rev-parse FETCH_HEAD)" = "$SHA"
 git switch --detach "$SHA"
