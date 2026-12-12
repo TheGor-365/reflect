@@ -909,6 +909,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     return (
       <>
       <SessionLibrary sessions={sessions} activeSessionId={currentSessionId}
+        userId={userId} replyIdentityEnabled={railwayAiRecoveryEnabled}
         warning={navigationWarning}
         onSelectSession={selectFromLibrary} onNewSession={startFromLibrary}
         onDeleteSession={requestSessionDeletion}

@@ -305,3 +305,33 @@ test('C1 queued semantic link never dispatches after recovery intent',async()=>{
   expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
   expect(saveMindLink).not.toHaveBeenCalled();
 });
+
+const identityRead=vi.hoisted(()=>vi.fn());
+vi.mock('../../api/reflectRailwayService',()=>({readRailwayReplyIdentity:identityRead}));
+const identityUser={id:'user-source-1234567890',role:'user',content:'Синтетический вопрос'};
+const identityAnswer={id:'assistant-source-1234567890',sourceTurnId:identityUser.id,role:'assistant',
+ content:'Синтетический ответ',interactionMode:'coach',
+ interaction:{version:'reflect.interaction.v1',recommendationCandidates:[{title:'Проверить вариант',rationale:'Исходная идея',sourceRefs:['current-message']}]}};
+const identitySession={id:'identity-session',ownerUid:'synthetic-owner',title:'Синтетическая тема',chatHistory:[identityUser,identityAnswer]};
+const actualIdentity={taskRole:'conversation',method:'support',selection:'inherited',
+ model:'grok-4.3',promptVersion:'reflect.interaction.v1',effectiveSettings:{assistantRole:'mentor',
+ responseTone:'supportive',responseDepth:'deep',empathyLevel:'high',addressForm:'ty',
+ askClarifyingQuestions:true,recommendationsEnabled:false}};
+function resetIdentity(){identityRead.mockReset().mockResolvedValue(actualIdentity);}
+async function verifyIdentity(){
+ fireEvent.click(screen.getByRole('button',{name:'Исходный ответ · Reflect · Коучинг'}));
+ fireEvent.click(screen.getByRole('button',{name:'Проверить сведения об ответе'}));
+ await screen.findByRole('button',{name:'Исходный ответ · Reflect · Поддержка'});
+ expect(identityRead).toHaveBeenCalledExactlyOnceWith(identitySession.id,identityAnswer,expect.objectContaining({expectedOwner:'synthetic-owner'}));
+}
+
+test('A6 selected Mindspace topic and proposal expose source without reading on selection or changing semantic links',async()=>{
+ resetIdentity();
+ render(<Mindspace sessions={[identitySession]} userId="synthetic-owner" replyIdentityEnabled/>);
+ fireEvent.click(screen.getByRole('button',{name:/Тема: Синтетическая тема/}));
+ expect(screen.getByText('Последний сохранённый ответ (не режим всего сеанса)')).toBeInTheDocument();
+ expect(identityRead).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:/Идея AI: Проверить вариант/}));
+ await verifyIdentity();
+ expect(saveMindLink).not.toHaveBeenCalled();expect(renameMindTopic).not.toHaveBeenCalled();
+});

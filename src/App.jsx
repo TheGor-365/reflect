@@ -630,7 +630,7 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
             onOpenGoals={goalId => setFocusGoalId(goalId || null)}
           />;
       case 'sessionSchema':
-        return <SessionSchema 
+        return <SessionSchema userId={userId} replyIdentityEnabled={sessionMemoryReplyUiEnabled}
           sessions={sessions} 
           goals={goals} 
           onViewContent={setViewingContent}
