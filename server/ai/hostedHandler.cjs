@@ -194,7 +194,7 @@ function createHostedHandler({
       if(!requireKnownSettlement)lifecycle?.markCompleted();
       if (recovery) {
         // Atomic server-owned answer + receipt BEFORE HTTP 200.
-        await recovery.persistReply(attempt, value);
+        await recovery.persistReply(attempt, value, null, null, interactionEnabled ? prepared : null);
       }
       // Budget closeout is best effort after a durably committed response.
       // Failure leaves the full existing reserve, never grants extra credit.

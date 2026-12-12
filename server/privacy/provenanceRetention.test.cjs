@@ -616,3 +616,16 @@ test("AD5.4c.3c fenced scheduler rejects injected worker and unsafe metadata",()
  db.projectId="foreign";
  assert.throws(()=>createProvenanceRetentionScheduler(opts),/unsafe-scheduler-environment/);
 });
+
+test("A6 execution policy provenance is scrubbed with the source, preserving financial metadata", async () => {
+  const {docs,foreign,service}=fixture();
+  docs.set(root,{provenanceRevoked:true});
+  const path=root+"/turns/u000";
+  docs.set(path,{...docs.get(path),executionIdentity:{version:"reflect.execution-identity.v1"}});
+  docs.set(root+"/turns/u002",{status:"persisted_reply",billedPossible:true,executionIdentity:{version:"reflect.execution-identity.v1"}});
+  docs.set(foreign,{...docs.get(foreign),executionIdentity:{version:"reflect.execution-identity.v1"}});
+  assert.deepEqual(await service.scrubDeletedSession({sessionId:"s1"},{uid:"alice"}),{scrubbed:3,done:true});
+  assert.deepEqual(docs.get(path),{status:"persisted_reply",billedPossible:true});
+  assert.deepEqual(docs.get(root+"/turns/u002"),{status:"persisted_reply",billedPossible:true});
+  assert.equal(docs.get(foreign).executionIdentity.version,"reflect.execution-identity.v1");
+});

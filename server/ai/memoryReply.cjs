@@ -237,7 +237,8 @@ function createMemoryReplyExecutor({
       if(checked.goalInstructor&&reply.goalInstructorVersion!==checked.goalInstructor.version)fail("invalid-provider-response");
       if(!checked.goalInstructor&&reply.goalInstructorVersion!==undefined)fail("invalid-provider-response");
       await recovery.persistReply(attempt, reply,
-        typeof memory.authorizeCommit==="function"?(tx,stored)=>memory.authorizeCommit(tx,target,stored):null,coverage);
+        typeof memory.authorizeCommit==="function"?(tx,stored)=>memory.authorizeCommit(tx,target,stored):null,coverage,
+        preciseDispatch ? prepared : null);
       // The previously reserved budget remains held if closeout fails.
       try {
         await budget.finish({

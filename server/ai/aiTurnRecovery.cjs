@@ -4,7 +4,9 @@ const {createAccountRevocationFence}=require("../privacy/accountRevocationFence.
 /**
  * P0.1 opt-in STAGING-only server owned AI turn receipts.
  * The existing immutable quota/money ledger remains separate; no prompt,
- * reply, token, profile or diary data is ever written to a receipt.
+ * reply, token, raw profile or diary data is ever written to a receipt.
+ * Completed structured replies may retain bounded effective policy settings;
+ * these are source-linked provenance, scrubbed by the existing deletion worker.
  * Successful replies are stored only in the authenticated owner's existing
  * session, atomically with the metadata receipt BEFORE HTTP success.
  */
@@ -12,6 +14,9 @@ const { PolicyError, CAPACITY_CODES, capacityCode } = require("./policy.cjs");
 const {createHash}=require("node:crypto");
 const {requestLedgerPath,ORDINARY_ACCOUNTING_VERSION}=require("./hostedBudget.cjs");
 const { modePolicy } = require("./interactionModes.cjs");
+const { normalizeSettings } = require("./interactionContract.cjs");
+const { MODEL } = require("./xaiContract.cjs");
+const { isDeepStrictEqual } = require("node:util");
 const { normalizeOrdinaryCoverage } = require("./contextLevels.cjs");
 const { evidenceSnapshot } = require("./ownerEvidenceV2.cjs");
 const { createProvenanceKeyring } = require("./recommendationProvenanceKeyring.cjs");
@@ -199,6 +204,42 @@ function validateStatusBody(body) {
   return body;
 }
 
+// Only the trusted executor may pass the exact prepared request whose body
+// digest the concrete adapter verified before transport. No client/model
+// identity field is accepted. This records policy actually applied, not a
+// claim that the model followed the prompt or a professional qualification.
+function executionIdentityForReply(prepared, attempt, reply) {
+  const request = prepared?.request;
+  if (!request || !plain(request.settings) || !plain(request.classification) ||
+      request.body?.model !== MODEL || reply.model !== MODEL ||
+      !valid(/^[a-f0-9]{64}$/, prepared.bodySha256)) fail("invalid-provider-response");
+  const settings = normalizeSettings({schemaVersion:1, autoSaveRecommendations:false, ...request.settings});
+  if (!isDeepStrictEqual(settings, request.settings)) fail("invalid-provider-response");
+  const format = request.body?.text?.format?.name;
+  const promptVersion = format === "reflect_interaction_v1" ? "reflect.interaction.v1" :
+    format === "reflect_interaction_v2" ? "reflect.interaction.v2" : null;
+  if (!promptVersion || reply.interaction?.version !== promptVersion) fail("invalid-provider-response");
+  const instructor = request.classification.goalInstructor === true;
+  if (instructor !== (reply.goalInstructorVersion === "reflect.goal-instructor.v1") ||
+      (!instructor && reply.goalInstructorVersion !== undefined)) fail("invalid-provider-response");
+  // Instructor uses its distinct task prompt, not the ordinary mode/manner.
+  // Its only applied conversational preference is address form.
+  if (instructor) return Object.freeze({
+    version:"reflect.execution-identity.v1", author:"ai", model:MODEL,
+    promptVersion, policyVersion:"reflect.goal-instructor.v1", taskRole:"goal-instructor",
+    selection:"goal-review", reasonCode:"authorized-goal-review", method:null,
+    settingsVersion:1, effectiveSettings:Object.freeze({addressForm:settings.addressForm})
+  });
+  const manual = attempt.interactionMode !== undefined;
+  if (manual && attempt.interactionMode !== settings.interactionMode) fail("permission-denied");
+  return Object.freeze({
+    version:"reflect.execution-identity.v1", author:"ai", model:MODEL,
+    promptVersion, policyVersion:"reflect.interaction-modes.v1", taskRole:"conversation",
+    selection:manual?"manual":"inherited", reasonCode:manual?"committed-turn-mode":"account-or-safe-default",
+    method:settings.interactionMode, settingsVersion:1, effectiveSettings:Object.freeze({...settings})
+  });
+}
+
 function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = null, accountFenceEnabled = false }) {
   if (projectId !== PROJECT || !db || typeof db.doc !== "function" ||
       typeof db.runTransaction !== "function" || typeof clock !== "function") {
@@ -350,7 +391,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
     });
   }
 
-  async function persistReply(attempt, reply, authorizeCommit = null, contextCoverage = null) {
+  async function persistReply(attempt, reply, authorizeCommit = null, contextCoverage = null, prepared = null) {
     if(authorizeCommit!==null&&typeof authorizeCommit!=="function")fail("unsafe-environment");
     // Descriptive counts supplied separately by the guarded ordinary executor,
     // never by the model or the public request. Store no excerpts or digest.
@@ -360,6 +401,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
     const target = validateTurnTarget(attempt);
     if (!reply || typeof reply.text !== "string" || !reply.text.trim() ||
         reply.text.length > 2400) fail("invalid-provider-response");
+    const executionIdentity = prepared === null ? null : executionIdentityForReply(prepared, attempt, reply);
     const nowMs = clock(), { session, receipt, guard } = refs(target);
     const answerId = "assistant-" + attempt.requestId;
     const sourceText = signing ? claimedMessages.get(attempt) : undefined;
@@ -406,6 +448,9 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
         status: "persisted_reply", billedPossible: true,
         assistantTurnId: answerId, errorCode: null, updatedAt: new Date(nowMs),
         ...(coverage?{contextCoverage:coverage}:{}),
+        // Private receipt links the actual policy to this exact assistant ID.
+        // Do not trust a client-writable chatHistory identity projection.
+        ...(executionIdentity ? { executionIdentity } : {}),
         ...(provenanceReceipt ? { provenance: provenanceReceipt } : {})
       });
     });

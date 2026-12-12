@@ -86,8 +86,12 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
       checkAttempt();
       let scrubbed = 0;
       for (const snapshot of page.docs) {
-        if (Object.hasOwn(snapshot.data(), "provenance")) {
-          tx.update(snapshot.ref, { provenance: deleteField() });
+        const data = snapshot.data(), patch = {};
+        for (const field of ["provenance", "executionIdentity"]) {
+          if (Object.hasOwn(data, field)) patch[field] = deleteField();
+        }
+        if (Object.keys(patch).length) {
+          tx.update(snapshot.ref, patch);
           scrubbed++;
         }
       }

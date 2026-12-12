@@ -747,6 +747,10 @@ test("A5 ordinary recovery composes real selector, receipt, budget and adapter w
   const saved=db.docs.get(path).chatHistory;
   assert.equal(saved.length,4);assert.equal(saved.filter(x=>x.id===USER_ID).length,1);
   assert.equal(saved.at(-1).sourceTurnId,USER_ID);assert.equal(saved.at(-1).id,"assistant-"+ID2);
+  const executionIdentity=db.docs.get(receiptPath(UID)).executionIdentity;
+  assert.equal(executionIdentity.method,"reflection");
+  assert.equal(executionIdentity.selection,"inherited");
+  assert.equal(executionIdentity.promptVersion,"reflect.interaction.v1");
   assert.equal((await store.status(statusInput)).status,"persisted_reply");
   await forbid(()=>execute(request("request-retry-0000003",true)),"permission-denied");
   assert.equal(calls,mode==="no-dispatch"?1:2);
@@ -814,6 +818,11 @@ test("A6 Instructor structured result crosses real ordinary executor, signed rec
   const receipt=db.docs.get(receiptPath(UID));
   assert(!JSON.stringify(receipt).includes(visitId));
   assert(!JSON.stringify(receipt).includes(assessment.outcome));
+  assert.equal(receipt.executionIdentity.taskRole,"goal-instructor");
+  assert.equal(receipt.executionIdentity.method,null);
+  assert.equal(receipt.executionIdentity.selection,"goal-review");
+  assert.deepEqual(receipt.executionIdentity.effectiveSettings,{addressForm:"vy"});
+  assert.equal(receipt.executionIdentity.promptVersion,raw.version);
   assert.equal(verify({projectId:"reflect-ai-staging",uid:UID,sessionId:SID,sourceTurnId:USER_ID,assistantTurnId:answer.id,
    sourceText:question,assistantText:answer.content,interaction:answer.interaction},receipt.provenance,signingKey),true);
   const reopened=createAiTurnRecovery({db,projectId:"reflect-ai-staging",clock,provenance:signingOptions,accountFenceEnabled:true});
@@ -822,4 +831,54 @@ test("A6 Instructor structured result crosses real ordinary executor, signed rec
   await forbid(()=>execute(request(ID2,true)),"permission-denied");
   assert.equal(calls,1);assert.deepEqual(db.docs.get(path).chatHistory,saved);
  }
+});
+
+test("A6 actual execution identity is private, atomic, normalized and not inferred from later preferences", async () => {
+  const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+  const {settingsForCommittedTurn}=require("./hostedHandler.cjs");
+  for (const explicit of [undefined,"support"]) {
+    const {store,db}=setup();
+    if(explicit) db.docs.get(sessionPath(UID)).chatHistory[0].interactionMode=explicit;
+    const attempt=await store.claim(params());
+    const raw={schemaVersion:1,responseDepth:"deep",responseTone:"strategic",
+      interactionMode:"coach",assistantRole:"mentor",empathyLevel:"high",addressForm:"ty",
+      askClarifyingQuestions:true,recommendationsEnabled:true,recommendationFrequency:"rare",
+      autoSaveRecommendations:false,irrelevant:"private-not-a-policy-field"};
+    const prepared=prepareXaiRequest(TEXT,settingsForCommittedTurn(raw,attempt));
+    raw.interactionMode="analytic"; raw.assistantRole="challenger";
+    await store.providerStarted(attempt);
+    const reply={text:"Проверенный ответ.",model:prepared.request.body.model,
+      interaction:{version:"reflect.interaction.v1"}};
+    await store.persistReply(attempt,reply,null,null,prepared);
+    const saved=db.docs.get(receiptPath(UID));
+    assert.equal(saved.assistantTurnId,"assistant-"+ID1);
+    assert.equal(saved.executionIdentity.version,"reflect.execution-identity.v1");
+    assert.equal(saved.executionIdentity.method,explicit||"coach");
+    assert.equal(saved.executionIdentity.selection,explicit?"manual":"inherited");
+    assert.equal(saved.executionIdentity.effectiveSettings.assistantRole,"mentor");
+    assert.equal(saved.executionIdentity.effectiveSettings.responseDepth,"deep");
+    assert.equal(saved.executionIdentity.effectiveSettings.addressForm,"ty");
+    assert(!JSON.stringify(saved.executionIdentity).includes("private-not-a-policy-field"));
+    assert(!JSON.stringify(saved.executionIdentity).includes(TEXT));
+    assert.equal(db.docs.get(sessionPath(UID)).chatHistory[1].executionIdentity,undefined);
+    assert.equal((await store.status({uid:UID,sessionId:SID,sourceTurnId:USER_ID})).executionIdentity,undefined);
+    await forbid(()=>store.persistReply(attempt,reply,null,null,prepared));
+    assert.deepEqual(db.docs.get(receiptPath(UID)).executionIdentity,saved.executionIdentity);
+  }
+});
+
+test("A6 mismatched manual mode or prompt version cannot create a completed identity", async () => {
+  const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+  const {settingsForCommittedTurn}=require("./hostedHandler.cjs");
+  const {store,db}=setup();
+  db.docs.get(sessionPath(UID)).chatHistory[0].interactionMode="support";
+  const attempt=await store.claim(params());
+  await store.providerStarted(attempt);
+  const wrong=prepareXaiRequest(TEXT,{});
+  const correct=prepareXaiRequest(TEXT,settingsForCommittedTurn({},attempt));
+  const reply={text:"Проверенный ответ.",model:correct.request.body.model,interaction:{version:"reflect.interaction.v1"}};
+  await forbid(()=>store.persistReply(attempt,reply,null,null,wrong),"permission-denied");
+  await forbid(()=>store.persistReply(attempt,{...reply,interaction:{version:"reflect.interaction.v2"}},null,null,correct),"invalid-provider-response");
+  assert.equal(db.docs.get(sessionPath(UID)).chatHistory.length,1);
+  assert.equal(db.docs.get(receiptPath(UID)).executionIdentity,undefined);
 });
