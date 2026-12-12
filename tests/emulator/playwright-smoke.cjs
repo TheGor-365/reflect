@@ -916,6 +916,7 @@ async function runBrowserSuite() {
     await require('./mixed-identity-browser.cjs').runMixedIdentityBrowser(browser,{protectBrowser,base:BASE});
     await require('./derived-identity-browser.cjs').runDerivedIdentityBrowser(browser,{protectBrowser,base:BASE});
     await require('./mode-choice-browser.cjs').runModeChoiceBrowser(browser,{protectBrowser,base:BASE});
+    await require('./history-mode-choice-browser.cjs').runHistoryModeChoiceBrowser(browser,{protectBrowser,base:BASE});
     await require('./visual-s5.cjs').runPrototypeExportBrowser(browser,{protectBrowser,profile,uidInSidebar,base:BASE});
     console.log("PASS: synthetic anonymous UID persists across reload");
     console.log("PASS: synthetic profile and journal survive reload");
