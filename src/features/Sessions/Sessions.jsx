@@ -225,7 +225,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     }
     // Recheck against the current draft; alternative applies to this turn.
     if(suggestedMode!==null&&(review||!modeSuggestion||suggestedMode!==modeSuggestion.method))return;
-    const turnMode = suggestedMode??effectiveSessionMode;
+    let turnMode = suggestedMode??effectiveSessionMode;
     if(turnMode===AUTO_MODE&&!autoAvailable){
       setSendError('Авто недоступен в этом подключении. Выберите ручной режим. Сообщение не отправлено.');
       return;
@@ -252,13 +252,15 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     let ordinaryContext = null;
     // Fresh server preferences before committing the intent; a stale screen
     // must not silently switch a contextual send to the one-message route.
-    if (priorTurns && sessionMemoryReplyUiEnabled) {
+    if (sessionMemoryReplyUiEnabled && (priorTurns || (autoAvailable&&turnMode===ACCOUNT_MODE))) {
       try {
-        const policy = await runSessionEffect(() => readOwnerSessionContext(owner), () => requireSession(activeSession.id));
-        assertWriter(); requireSession(activeSession.id);
-        if (policy.sessionContextEnabled && activeSession.sessionContextEnabled !== false)
+        const policySessionId=isNewSessionView?'new':activeSession.id;
+        const policy = await runSessionEffect(() => readOwnerSessionContext(owner), () => requireSession(policySessionId));
+        assertWriter(); requireSession(policySessionId);
+        if (priorTurns && policy.sessionContextEnabled && activeSession.sessionContextEnabled !== false)
           ordinaryContext = policy.contextLevel;
-        setContextPreference({userId:owner,sessionId:activeSession.id,value:policy});
+        if(turnMode===ACCOUNT_MODE&&policy.interactionMode===AUTO_MODE)turnMode=AUTO_MODE;
+        setContextPreference({userId:owner,sessionId:policySessionId,value:policy});
       } catch {
         if (currentWriter()) setSendError('Не удалось подтвердить настройки контекста. Текст сохранён в поле ввода; запрос к Grok не отправлен.');
         if (activeWriterBinding.current === writerBinding) {sendLock.current=false; if(currentWriter()) setIsLoading(false);}
@@ -284,7 +286,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       // leaves the text in the composer; there is no paid provider call.
       try {
         if (!durableSessionId) {
-          const created = await runSessionEffect(() => suggestedMode===null
+          const created = await runSessionEffect(() => suggestedMode===null&&turnMode===effectiveSessionMode
             ? createDurableSession(owner,userTurn)
             : createDurableSession(owner,userTurn,effectiveSessionMode),
             () => requireSession('new'));
@@ -434,7 +436,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     }
     const message = userInput.trim();
     const owner = userId, sessionId = activeSession?.id;
-    const turnMode = effectiveSessionMode;
+    let turnMode = effectiveSessionMode;
     const requestId = approval?.requestId;
     if (!sessionMemoryReplyUiEnabled || !railwayAiRecoveryEnabled ||
         !AI_SESSION_ENABLED || !db || !owner || !sessionId || !currentWriter() ||
@@ -462,6 +464,14 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     setIsLoading(true); setSendError(''); setSessionSaveError('');
     let committed = false;
     try {
+      // Refresh account selection without changing the already approved
+      // history/message digest. Never silently downgrade a displayed Auto.
+      if(turnMode===ACCOUNT_MODE){
+        const policy=await runSessionEffect(()=>readOwnerSessionContext(owner),()=>requireSession(sessionId));
+        assertWriter();requireSession(sessionId);
+        if(policy.contextLevel!==ownerContextLevel)throw Error('context-level-unavailable');
+        if(policy.interactionMode===AUTO_MODE)turnMode=AUTO_MODE;
+      }
       // Adds EXACTLY one owner-authored turn before any provider contact.
       const userTurn = {
         id: 'user-' + requestId, role: 'user', content: message,

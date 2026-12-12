@@ -395,3 +395,18 @@ for(const action of ['auto','keep','switch']){
   expect(field).toHaveValue('');
  });
 }
+
+for(const configured of [undefined,'coach']){
+ test('A6 account Auto commits inherited new turn but explicit session selection wins '+configured,async()=>{
+  mocks.enabled=true;
+  mocks.context.mockResolvedValue({contextLevel:'deep',sessionContextEnabled:true,interactionMode:'auto'});
+  const session={id:'session-test',title:'Сеанс',...(configured?{interactionMode:configured}:{}),chatHistory:[
+   {id:'user-prior',role:'user',content:'Предыдущая реплика'},{id:'assistant-prior',role:'assistant',content:'Предыдущий ответ'}]};
+  render(<Sessions {...defaults} sessions={[session]} currentSessionId={session.id}/>);
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Режим AI этого сеанса'})).toHaveTextContent(configured?'Коучинг':'Авто · по умолчанию'));
+  fireEvent.change(screen.getByRole('textbox',{name:'Сообщение для сеанса'}),{target:{value:'Обычная реплика'}});
+  fireEvent.click(screen.getByRole('button',{name:'Отправить сообщение'}));
+  await waitFor(()=>expect(mocks.memory).toHaveBeenCalledOnce());
+  expect(mocks.append.mock.calls[0][2].interactionMode).toBe(configured||'auto');
+ });
+}

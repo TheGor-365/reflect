@@ -1008,3 +1008,18 @@ test("A6 Auto is bound to committed source and prepared dispatch; manual mode ne
  // A client-controlled account preference cannot supply the internal marker.
  assert.equal(settingsForCommittedTurn({committedAutoMode:true},null).committedAutoMode,undefined);
 });
+
+test("A6 account Auto retains other effective settings without retroactively routing old unmarked turns",()=>{
+ const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+ const {settingsForCommittedTurn}=require("./hostedHandler.cjs");
+ const raw={schemaVersion:1,responseDepth:"deep",responseTone:"strategic",interactionMode:"auto",
+  assistantRole:"mentor",empathyLevel:"high",addressForm:"ty",askClarifyingQuestions:true,
+  recommendationsEnabled:true,autoSaveRecommendations:false,recommendationFrequency:"rare"};
+ for(const mode of [undefined,"auto","coach"]){
+  const prepared=prepareXaiRequest("Просто хочу выговориться, без советов",settingsForCommittedTurn(raw,{interactionMode:mode}));
+  assert.equal(prepared.request.settings.interactionMode,mode==="auto"?"support":mode||"reflection");
+  assert.equal(prepared.request.settings.responseDepth,"deep");
+  assert.equal(prepared.request.settings.assistantRole,"mentor");
+  assert.equal(prepared.request.classification.routing?.reasonCode,mode==="auto"?"listen-only":undefined);
+ }
+});

@@ -14,6 +14,7 @@ import Diary from './features/Diary/Diary';
 import Dashboard from './features/Dashboard/Dashboard';
 import Mindspace from './features/Mindspace/Mindspace';
 import AISettings from './features/AISettings/AISettings';
+import { sessionMemoryReplyUiEnabled } from './api/sessionMemoryReplyService';
 import { currentTabFromLocation, pushTabToHistory } from './navigation/tabRoute';
 import Goals from './features/Goals/Goals';
 import Sessions from './features/Sessions/Sessions';
@@ -613,7 +614,7 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
           onOpenSession={selectSession}
           onOpenGoals={() => navigateToTab('goals')} />;
       case 'aiSettings':
-        return <AISettings key={userId} userId={userId} sessions={sessions}/>;
+        return <AISettings key={userId} userId={userId} sessions={sessions} autoAvailable={sessionMemoryReplyUiEnabled}/>;
       case 'goals':
         return <Goals key={userId}
             goals={goals}

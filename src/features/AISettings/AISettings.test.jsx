@@ -306,3 +306,18 @@ test('context application help is reversible and redundant mode description is r
  expect(panel).toHaveAttribute('aria-hidden','true');
  expect(setDoc).not.toHaveBeenCalled();
 });
+
+test('A6 account Auto requires explicit save, readback and can be switched off',async()=>{
+ const view=render(<AISettings userId="synthetic-owner" autoAvailable/>);
+ await choosePreference('Режим Reflect AI','Авто — выбрать метод по намерению');
+ expect(setDoc).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'Сохранить настройки'}));
+ await screen.findByText(/Настройки сохранены и подтверждены Firebase/);
+ expect(setDoc.mock.calls[0][1].interactionMode).toBe('auto');
+ view.unmount();
+ render(<AISettings userId="synthetic-owner" autoAvailable/>);
+ expect(await screen.findByRole('combobox',{name:/Режим Reflect AI/})).toHaveTextContent('Авто');
+ await choosePreference('Режим Reflect AI','Поддержка — быть услышанным');
+ fireEvent.click(screen.getByRole('button',{name:'Сохранить настройки'}));
+ await waitFor(()=>expect(setDoc.mock.calls[1][1].interactionMode).toBe('support'));
+});

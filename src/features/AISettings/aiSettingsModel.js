@@ -25,7 +25,7 @@ export const AI_SETTINGS_DEFAULTS = Object.freeze({
 
 export const AI_SETTINGS_OPTIONS = Object.freeze({
   responseDepth: Object.freeze(['concise', 'balanced', 'deep']),
-  interactionMode: Object.freeze(['reflection', 'support', 'coach', 'companion', 'analytic']),
+  interactionMode: Object.freeze(['auto', 'reflection', 'support', 'coach', 'companion', 'analytic']),
   contextLevel: Object.freeze(['optimal', 'detailed', 'deep']),
   responseTone: Object.freeze(['supportive', 'analytical', 'strategic']),
   assistantRole: Object.freeze(['companion', 'mentor', 'challenger', 'reflective']),

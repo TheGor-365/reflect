@@ -62,14 +62,15 @@ const fail = code => { throw new PolicyError(code); };
  */
 function settingsForCommittedTurn(raw, attempt) {
   const selected = attempt?.interactionMode;
-  // Strip any unrecognized stored marker. Only an exact committed turn
-  // can opt in to Auto in this increment; legacy account defaults unchanged.
-  if (selected === undefined) {
-    if(raw&&Object.hasOwn(raw,"committedAutoMode")){
-      const {committedAutoMode,...clean}=raw;return clean;
-    }
-    return raw;
+  // The account's Auto preference is committed by the supported composer
+  // as the turn sentinel. Old unmarked turns cannot acquire Auto later.
+  // Normalize other valid account settings even when the preference is Auto.
+  const rawAuto=raw?.interactionMode==="auto";
+  if(rawAuto)raw={...raw,interactionMode:"reflection"};
+  if(raw&&Object.hasOwn(raw,"committedAutoMode")){
+    const {committedAutoMode,...clean}=raw;raw=clean;
   }
+  if (selected === undefined) return raw;
   if (selected !== "auto" && !modePolicy(selected)) fail("invalid-session-history");
   const normalized = normalizeSettings(raw);
   return {
