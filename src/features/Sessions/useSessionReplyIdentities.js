@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { readRailwayReplyIdentity } from '../../api/reflectRailwayService';
 import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 
 // Only the current owner/session and a unique persisted source + answer can
@@ -30,7 +29,7 @@ function candidates(history) {
   return result;
 }
 
-export default function useSessionReplyIdentities({userId,sessionId,history,ownerScope,enabled}){
+export default function useSessionReplyIdentities({userId,sessionId,history,ownerScope,enabled,autoVerify=true}){
   const binding=useMemo(()=>({userId,sessionId,ownerScope,enabled}),[userId,sessionId,ownerScope,enabled]);
   const turns=useMemo(()=>candidates(history),[history]);
   const latest=Array.isArray(history)?history.findLast(turn=>turn?.role==='assistant'):null;
@@ -70,15 +69,18 @@ export default function useSessionReplyIdentities({userId,sessionId,history,owne
     // dispatching a request before its cleanup. No provider call or write.
     Promise.resolve().then(()=>runOwnerMutation(ownerScope,userId,()=>{
       assertCurrent();
-      return readRailwayReplyIdentity(sessionId,row.answer,{expectedOwner:userId,assertCurrent});
+      return import('../../api/reflectRailwayService').then(({readRailwayReplyIdentity})=>{
+        assertCurrent();
+        return readRailwayReplyIdentity(sessionId,row.answer,{expectedOwner:userId,assertCurrent});
+      });
     })).then(value=>finish(value?'verified':'unknown',value||null),()=>finish('error'));
   };
   useEffect(()=>{
-    if(!available||!latestKey)return undefined;
+    if(!autoVerify||!available||!latestKey)return undefined;
     let live=true;
     Promise.resolve().then(()=>{if(live)request(latest.id);});
     return ()=>{live=false;};
-  },[binding,available,latestKey]);
+  },[binding,available,latestKey,autoVerify]);
   const forReply=id=>{
     if(!available||!turns.has(id))return {state:'unavailable',identity:null};
     const row=cache.current.rows.get(id);

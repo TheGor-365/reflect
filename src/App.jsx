@@ -603,6 +603,7 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
               onAppend={handleAppendToEntry}
               onRenameSession={handleRenameSession}
               focusNoteSource={focusDiaryNoteSource}
+              replyIdentityEnabled={sessionMemoryReplyUiEnabled}
               onOpenSession={selectSession}
               onOpenJourney={id => { setCurrentSessionId(id); navigateToTab('sessionSchema'); }}
               isLoading={isLoadingData}

@@ -41,7 +41,7 @@ export function SessionLastReplyIdentity({latest,verification}){
 
 // Verified data is supplied separately by the guarded read, never read
 // from a client-writable message.executionIdentity or current preferences.
-export default function AIReplyIdentity({message, instructor=false, review=false, verification=null, onVerify}){
+export default function AIReplyIdentity({message, instructor=false, review=false, verification=null, onVerify, sourceOnly=false}){
   const actual=verification?.state==='verified'?verification.identity:null;
   const actualInstructor=actual?.taskRole==='goal-instructor';
   const mode=KNOWN.has(actual?.method)?actual.method:!actual&&KNOWN.has(message?.interactionMode)?message.interactionMode:null;
@@ -57,7 +57,8 @@ export default function AIReplyIdentity({message, instructor=false, review=false
     state==='error'?'Не удалось проверить сведения.':
     state==='unknown'?'Подтверждённые сведения об этом ответе отсутствуют.':
     'Точные настройки генерации и причина выбора режима не подтверждены.';
-  return <SmoothDisclosure label={label} iconKind={icon} className="reflect-reply-identity">
+  return <SmoothDisclosure label={sourceOnly?'Исходный ответ · '+label:label} iconKind={icon} className="reflect-reply-identity">
+    {sourceOnly&&<ReflectDetailRow kind="information"><p>Сведения относятся к исходному ответу, а не к авторству, выполнению или изменённому тексту этой карточки.</p></ReflectDetailRow>}
     <ReflectDetailRow kind={icon}><p>{actual?'Автор: Reflect AI':'Автор в истории: Reflect AI · не подтверждён сервером'}</p></ReflectDetailRow>
     {(actualInstructor||(!actual&&instructor))&&<ReflectDetailRow kind="coach"><p>{actualInstructor?'Специализация: инструктор цели':'Специализация в истории: инструктор цели'}</p></ReflectDetailRow>}
     <ReflectDetailRow kind={mode||'information'}><p>{actualInstructor?'Отдельный метод анализа сохранённой цели.':

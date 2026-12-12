@@ -6,6 +6,7 @@ import CollapsibleContent from '../../components/common/CollapsibleContent';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import ReflectDetailRow from '../../components/common/ReflectDetailRow';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
+import SourceReplyIdentity from '../../components/common/SourceReplyIdentity';
 import { formatDate } from '../../utils/formatDate';
 import { sessionDisplayTitle, sessionExcerpt } from './diaryPresentation';
 import { statusOf, progressOf, dueDayOf, dateLabel } from '../Goals/goalDomain';
@@ -106,7 +107,7 @@ function GoalDiaryDetails({ goal, onOpenSession }) {
   );
 }
 
-const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSession, onOpenSession, onOpenJourney }) => {
+const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSession, onOpenSession, onOpenJourney, identityContext }) => {
   const [editing, setEditing] = React.useState(false);
   const [versionsOpen, setVersionsOpen] = React.useState(false);
   const [editDraft, setEditDraft] = React.useState({ title: '', text: '' });
@@ -192,6 +193,8 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
               </ReflectDetailRow>
               <GoalAssessmentDetails assessment={review.assessment}/>
             </SmoothDisclosure>
+            {identityContext&&<SourceReplyIdentity {...identityContext} sessionId={entry.sourceId}
+              answerId={review.id} expectedText={review.text}/>}
             {onOpenSession && <button type="button" className="reflect-detail-source-link"
               onClick={() => onOpenSession(entry.sourceId, review.id)}>
               <ReflectContentIcon kind="session" size={15}/><span>Открыть ответ Reflect</span>
@@ -232,6 +235,7 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
         }
         const { reflection, question, count, history } = sessionExcerpt(entry.data);
         const headline = sessionDisplayTitle(entry.data);
+        const displayedAnswer=history.findLast(msg=>msg?.role==='assistant'&&typeof msg.content==='string'&&msg.content.trim());
         return (
           <div className="reflect-journal-session">
             <div className="reflect-journal-session-heading">
@@ -267,6 +271,8 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
             ) : (
               <p className="reflect-journal-ai-empty">{question || 'Сеанс пока не содержит размышления Reflect.'}</p>
             )}
+            {reflection&&identityContext&&<SourceReplyIdentity {...identityContext}
+              sessionId={entry.sourceId} answerId={displayedAnswer?.id} expectedText={displayedAnswer?.content}/>}
             {reflection && question && (
               <CollapsibleContent title="Исходный вопрос">
                 <p className="reflect-journal-speaker-text">{question}</p>
@@ -306,6 +312,10 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
             {entry.isAppend && <p className="reflect-journal-append-caption">Дополнение к цели</p>}
             <h4 className="reflect-journal-content-title">Цель: {entry.data.text}</h4>
             <GoalDiaryDetails goal={entry.data} onOpenSession={onOpenSession}/>
+            {identityContext&&entry.data.sourceType==='user-accepted-ai-recommendation'&&
+              <SourceReplyIdentity {...identityContext} sessionId={entry.data.sessionId}
+                answerId={entry.data.sourceAssistantMessageId} goal={entry.data}/>}
+
             {entry.data.type === 'reflection' && (
               <div className="mt-3 space-y-2">
                 <h5 className="font-semibold">Проработка:</h5>

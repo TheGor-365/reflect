@@ -44,7 +44,7 @@ function autoSizeTextarea(element) {
  */
 const Diary = ({
   sessions = [], goals = [], moods = [], diaryNotes = [],
-  userId, onAppend, onRenameSession, onOpenSession, onOpenJourney, focusNoteSource, isLoading
+  userId, onAppend, onRenameSession, onOpenSession, onOpenJourney, focusNoteSource, isLoading, replyIdentityEnabled=false
 }) => {
   const [selectedMood, setSelectedMood] = useState({ type: null, intensity: 3 });
   const [moodComment, setMoodComment] = useState('');
@@ -172,6 +172,7 @@ const Diary = ({
     () => mergeConfirmed(moods, localConfirmed.moods),
     [moods, localConfirmed.moods]
   );
+  const identityContext=useMemo(()=>({sessions,userId,enabled:replyIdentityEnabled}),[sessions,userId,replyIdentityEnabled]);
   const timelineEvents = useMemo(
     () => buildDiaryTimeline({
       sessions, goals, moods: visibleMoods, diaryNotes: visibleNotes
@@ -487,7 +488,7 @@ const Diary = ({
                         ? 'reflect-diary-entering' : ''}`}>
                       <span className="reflect-diary-event-marker" data-kind={entry.sourceKind}
                         aria-hidden="true"/>
-                      <DiaryNarrativeCard entry={entry}
+                      <DiaryNarrativeCard entry={entry} identityContext={identityContext}
                         onAppend={entry.archived ? undefined : onAppend}
                         onEditNote={entry.archived ? undefined : handleEditNote}
                         onRenameSession={entry.archived ? undefined : onRenameSession}
