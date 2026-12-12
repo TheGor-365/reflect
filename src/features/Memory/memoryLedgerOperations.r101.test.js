@@ -190,3 +190,68 @@ describe('R10.1 isolated, owner-scoped, append-only memory ledger', () => {
     expect(new TextEncoder().encode(summary).length).toBeLessThanOrEqual(100);
   });
 });
+
+it('C1 recommendation admission closes during ledger read before any staged write', async () => {
+  let open = true;
+  const assertCurrent = () => {if (!open) throw Error('account-admission-blocked');};
+  const tx = {
+    get:vi.fn(async ref=>{
+      const value = store.get(ref.path);
+      if (ref.path.startsWith(memoryTopics)) open = false;
+      return {exists:()=>value !== undefined,data:()=>clone(value)};
+    }),
+    set:vi.fn(), update:vi.fn()
+  };
+  runTransaction.mockImplementationOnce(async (_db, callback)=>callback(tx));
+  await expect(applyRecommendationDecision({...decision,assertCurrent}))
+    .rejects.toThrow('account-admission-blocked');
+  expect(tx.set).not.toHaveBeenCalled();
+  expect(tx.update).not.toHaveBeenCalled();
+  expect(writes).toEqual([]);
+  expect(memoryDocs()).toEqual([]);
+});
+
+it('C1 hypothesis correction closes during superseded event read without changing source or ledger', async () => {
+  const first=await saveHypothesisReview(review);
+  const previous=clone(store.get(sessionPath));
+  const oldEvents=memoryDocs();
+  const previousWrites=writes.length;
+  let open=true;
+  const assertCurrent=()=>{if(!open)throw Error('account-admission-blocked');};
+  const tx={
+    get:vi.fn(async ref=>{
+      const value=store.get(ref.path);
+      if(ref.path===memoryEvents+first.memoryEventId)open=false;
+      return {exists:()=>value!==undefined,data:()=>clone(value)};
+    }),
+    set:vi.fn(),update:vi.fn()
+  };
+  runTransaction.mockImplementationOnce(async (_db,fn)=>fn(tx));
+  await expect(saveHypothesisReview({...review,grade:3,comment:'Уточнение',assertCurrent}))
+    .rejects.toThrow('account-admission-blocked');
+  expect(tx.set).not.toHaveBeenCalled();
+  expect(tx.update).not.toHaveBeenCalled();
+  expect(writes).toHaveLength(previousWrites);
+  expect(store.get(sessionPath)).toEqual(previous);
+  expect(memoryDocs()).toEqual(oldEvents);
+});
+
+it('C1 return admission closes during ledger read before any staged write', async () => {
+  let open=true;
+  const assertCurrent=()=>{if(!open)throw Error('account-admission-blocked');};
+  const tx={
+    get:vi.fn(async ref=>{
+      const value=store.get(ref.path);
+      if(ref.path.startsWith(memoryTopics))open=false;
+      return {exists:()=>value!==undefined,data:()=>clone(value)};
+    }),
+    set:vi.fn(),update:vi.fn()
+  };
+  runTransaction.mockImplementationOnce(async (_db,callback)=>callback(tx));
+  await expect(saveSessionReturn({...visit,assertCurrent}))
+    .rejects.toThrow('account-admission-blocked');
+  expect(tx.set).not.toHaveBeenCalled();
+  expect(tx.update).not.toHaveBeenCalled();
+  expect(writes).toEqual([]);
+  expect(memoryDocs()).toEqual([]);
+});

@@ -60,7 +60,11 @@ test('UX R8: deleting a saved session is an explicit separate menu action', () =
   render(<SessionToolsMenu activePanel={null} onChange={onChange}
     hasSavedSession onDeleteRequest={requestDelete}/>);
   fireEvent.click(screen.getByRole('button', { name: 'Инструменты сеанса' }));
-  fireEvent.click(screen.getByRole('menuitem', { name: 'Удалить сеанс' }));
+  const deleteAction=screen.getByRole('menuitem',{name:'Удалить сеанс'});
+  expect(deleteAction.firstElementChild.tagName.toLowerCase()).toBe('svg');
+  expect(deleteAction.firstElementChild).toHaveAttribute('aria-hidden','true');
+  expect(deleteAction.lastElementChild).toHaveTextContent('Удалить сеанс');
+  fireEvent.click(deleteAction);
   expect(requestDelete).toHaveBeenCalledOnce();
   expect(onChange).not.toHaveBeenCalled();
   expect(screen.queryByRole('menuitem')).not.toBeInTheDocument();

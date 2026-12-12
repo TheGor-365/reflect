@@ -1,8 +1,11 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { doc, getDoc, setDoc, runTransaction, arrayUnion, Timestamp } from 'firebase/firestore';
-import { db, appId } from './firebase/config';
+import { db, appId, auth } from './firebase/config';
 import { useAuth } from './hooks/useAuth';
 import { useFirestore } from './hooks/useFirestore';
+import { OwnerDeletionBoundary, useOwnerDeletionScope } from './security/OwnerDeletionContext';
+import AccountDeletionAppHost from './security/AccountDeletionAppHost';
+import { ownerMutationOpen, runOwnerMutation } from './security/ownerMutationAdmission';
 
 import Sidebar from './components/layout/Sidebar';
 import Header from './components/layout/Header';
@@ -11,9 +14,9 @@ import Diary from './features/Diary/Diary';
 import Dashboard from './features/Dashboard/Dashboard';
 import Mindspace from './features/Mindspace/Mindspace';
 import AISettings from './features/AISettings/AISettings';
+import { sessionMemoryReplyUiEnabled } from './api/sessionMemoryReplyService';
 import { currentTabFromLocation, pushTabToHistory } from './navigation/tabRoute';
 import Goals from './features/Goals/Goals';
-import GoalSuggestions from './features/Goals/GoalSuggestions';
 import Sessions from './features/Sessions/Sessions';
 import Recommendations from './features/Recommendations/Recommendations';
 import { isArchivedRecord } from './features/Archive/archiveSelectors';
@@ -35,12 +38,41 @@ function LoadErrorView({ message }) {
   return <AppFailureView code={503} message={message} />;
 }
 
-export default function App() {
+export default function App({ ownerDeletionScope, deletionRecovery, authAdmission, demoLifecycle, demoAuth } = {}) {
+  if (demoLifecycle !== undefined || demoAuth !== undefined) {
+    if (!demoLifecycle || !demoAuth || demoAuth !== auth || ownerDeletionScope !== undefined ||
+        deletionRecovery !== undefined || authAdmission !== undefined) {
+      return <LoadErrorView message="Демо-доступ недоступен."/>;
+    }
+    return <AccountDeletionAppHost lifecycle={demoLifecycle} auth={demoAuth} Workspace={AppWorkspace}/>;
+  }
+  return <LegacyApp ownerDeletionScope={ownerDeletionScope} deletionRecovery={deletionRecovery} authAdmission={authAdmission}/>;
+}
+
+function LegacyApp({ ownerDeletionScope, deletionRecovery, authAdmission }) {
+  // Keep Auth alive outside the optional owner workspace. No production
+  // caller passes this capability; AD6.6/6.7 own Auth and intake integration.
+  const authState = useAuth({ deletionRecovery, ...(authAdmission === undefined ? {} : {authAdmission}) });
+  if (authState.deletionRecoveryBlocked) return (
+    <div role="status">Доступ приостановлен. Завершение удаления не подтверждено.</div>
+  );
+  if (ownerDeletionScope === undefined) return <AppWorkspace authState={authState}/>;
+  return <OwnerDeletionBoundary scope={ownerDeletionScope} ownerUid={authState.user?.uid}>
+    <AppWorkspace authState={authState}/>
+  </OwnerDeletionBoundary>;
+}
+
+function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequested = false }) {
   // --- Auth & Core Data ---
-  const { user, isAuthReady, authError, signedOut, refreshUser, startGuestSession } = useAuth();
+  const { user, isAuthReady, authError, signedOut, refreshUser, startGuestSession, runSignedOutAuth } = authState;
   const userId = user?.uid;
   const activeOwnerRef = useRef(userId);
   activeOwnerRef.current = userId;
+  const ownerScope = useOwnerDeletionScope();
+  const profileBinding = useMemo(() => ({userId, ownerScope}), [userId, ownerScope]);
+  const activeProfileBinding = useRef(profileBinding);
+  activeProfileBinding.current = profileBinding;
+  const profileBusyRef = useRef(null);
 
   const { data: sessions, loading: sessionsLoading, error: sessionsError } = useFirestore('sessions', userId);
   const { data: goals, loading: goalsLoading, error: goalsError } = useFirestore('goals', userId);
@@ -59,6 +91,14 @@ export default function App() {
   const [showAccountModal, setShowAccountModal] = useState(false);
   const [allowGuestProfile, setAllowGuestProfile] = useState(false);
   const profile = profileState.uid === userId ? profileState.data : null;
+  useEffect(() => {
+    activeProfileBinding.current = profileBinding;
+    profileBusyRef.current = null;
+    setProfileSaving(false);
+    return () => {
+      if (activeProfileBinding.current === profileBinding) activeProfileBinding.current = null;
+    };
+  }, [profileBinding]);
 
   useEffect(() => {
     // Never inherit account portal choices from the previous signed-in UID.
@@ -117,23 +157,27 @@ export default function App() {
     setReturnGoalIntent(null);
   }, [userId]);
   const [sessionLibraryRequested, setSessionLibraryRequested] = useState(true);
+  // Explicit library navigation wins over implicit latest-thread restoration.
+  // Owner-scoped, ephemeral UI intent; never persisted or used as authorization.
+  const [explicitLibraryOwner, setExplicitLibraryOwner] = useState(null);
 
   useEffect(() => {
     // A signed-in user must never inherit the previous owner's open thread.
     setCurrentSessionId(null);
     setSessionLibraryRequested(true);
+    setExplicitLibraryOwner(null);
   }, [userId]);
 
   useEffect(() => {
     // Restore the newest genuinely saved thread after browser refresh.
     // Resolve only from the authenticated owner's Firestore subscription:
     // no private identifiers, transcripts or profile in URL/localStorage.
-    if (!userId || currentSessionId !== null || activeTab !== 'sessions') return;
+    if (!userId || explicitLibraryOwner === userId || currentSessionId !== null || activeTab !== 'sessions') return;
     const latest = buildSessionLibrary(sessions.filter(s => !isArchivedRecord(s)))[0];
     if (!latest) return;
     setCurrentSessionId(latest.id);
     setSessionLibraryRequested(false);
-  }, [userId, currentSessionId, activeTab, sessions]);
+  }, [userId, explicitLibraryOwner, currentSessionId, activeTab, sessions]);
 
   // --- Modal State ---
   const [viewingContent, setViewingContent] = useState(null);
@@ -192,30 +236,67 @@ export default function App() {
 
   // --- Handlers ---
   const handleSaveProfile = async (profileData) => {
-    if (!userId || !db || profileSaving) return;
-    const profileRef = doc(db, `artifacts/${appId}/users/${userId}/profiles`, 'userProfile');
+    const current = () => activeProfileBinding.current === profileBinding &&
+      ownerMutationOpen(ownerScope, userId);
+    if (!db || !current() || profileBusyRef.current === profileBinding) return;
+    profileBusyRef.current = profileBinding;
     setProfileSaving(true);
     setProfileSaveError(null);
     try {
-      // Preserve any existing profile fields not handled by this simple modal.
-      await setDoc(profileRef, profileData, { merge: true });
-      setProfileState({
-        uid: userId, status: 'ready',
-        data: { ...(profile || {}), ...profileData }, error: null
+      await runOwnerMutation(ownerScope, userId, async () => {
+        if (!current()) throw Error('account-admission-blocked');
+        const profileRef = doc(db, `artifacts/${appId}/users/${userId}/profiles`, 'userProfile');
+        // Preserve any existing profile fields not handled by this modal.
+        await setDoc(profileRef, profileData, { merge: true });
+        if (!current()) return;
+        setProfileState({
+          uid: userId, status: 'ready',
+          data: { ...(profile || {}), ...profileData }, error: null
+        });
+        setShowProfileModal(false);
       });
-      setShowProfileModal(false);
     } catch (error) {
       console.error('Profile save failed:', error?.code || 'unknown');
-      setProfileSaveError('Не удалось сохранить профиль. Проверьте соединение и повторите попытку.');
+      if (current()) setProfileSaveError('Не удалось сохранить профиль. Проверьте соединение и повторите попытку.');
     } finally {
-      setProfileSaving(false);
+      if (profileBusyRef.current === profileBinding) {
+        profileBusyRef.current = null;
+        if (current()) setProfileSaving(false);
+      }
     }
   };
 
+  const currentWorkspace = () => activeProfileBinding.current === profileBinding &&
+    ownerMutationOpen(ownerScope, userId);
+  const assertWorkspace = () => {
+    if (!currentWorkspace()) throw new Error('Контекст пользователя изменился. Запись не выполнена.');
+  };
+  // Archive/restore keeps the original operation and its return value.
+  // Hold the outer admission through the complete transaction, including SDK
+  // retries; an internal recheck never acquires another Web Lock.
+  const archiveOwnerRecord = async (kind, recordId, archived) => {
+    const result = await runOwnerMutation(ownerScope, userId, () => {
+      assertWorkspace();
+      return setOwnerDocumentArchived({userId, kind, recordId, archived, assertCurrent: assertWorkspace});
+    });
+    assertWorkspace();
+    return result;
+  };
+  const archiveOwnerRecommendation = async (item, archived) => {
+    const result = await runOwnerMutation(ownerScope, userId, () => {
+      assertWorkspace();
+      return setOwnerRecommendationArchived({
+        userId, sessionId: item.sessionId, assistantMessageId: item.assistantMessageId,
+        candidateIndex: item.index, archived, assertCurrent: assertWorkspace
+      });
+    });
+    assertWorkspace();
+    return result;
+  };
   const handleSaveReflection = async (text) => {
     const targetEntry = reflectionGoal || editingNote;
     if (!targetEntry || !text.trim() || !db || !userId ||
-        targetEntry.editOwnerUid !== userId) {
+        targetEntry.editOwnerUid !== userId || targetEntry.editBinding !== profileBinding) {
       throw new Error('Контекст пользователя изменился. Запись не выполнена.');
     }
 
@@ -223,40 +304,38 @@ export default function App() {
     const collectionName = isGoal ? 'goals' : 'diaryNotes';
     const fieldToUpdate = isGoal ? 'reflections' : 'entries';
     
-    const entryId = targetEntry.id || targetEntry.data.id;
+    const entryId = targetEntry.id || targetEntry.data?.id;
     if (!entryId) {
-      console.error("Cannot save reflection, entry ID is missing.");
-      return;
+      throw new Error('Исходная запись не найдена.');
     }
 
     const owner = userId;
-    const entryRef = doc(db, `artifacts/${appId}/users/${owner}/${collectionName}`, entryId);
-    const newSubEntry = { text, createdAt: Timestamp.now() };
-    
-    // Writing a reflection is NOT evidence that the entire goal was
-    // completed. Completion is an explicit action on the Goals board.
-    const updatePayload = { [fieldToUpdate]: arrayUnion(newSubEntry) };
-    await runTransaction(db, async tx => {
-      const snapshot = await tx.get(entryRef);
-      if (!snapshot.exists()) throw new Error('Исходная запись больше не существует.');
-      if (isArchivedRecord(snapshot.data())) {
-        throw new Error('Запись в архиве. Восстановите её перед дополнением.');
-      }
-      if (activeOwnerRef.current !== owner) {
-        throw new Error('Контекст пользователя изменился. Запись не выполнена.');
-      }
-      tx.update(entryRef, updatePayload);
+    await runOwnerMutation(ownerScope, owner, async () => {
+      assertWorkspace();
+      const entryRef = doc(db, `artifacts/${appId}/users/${owner}/${collectionName}`, entryId);
+      const newSubEntry = { text, createdAt: Timestamp.now() };
+      // A reflection does not complete a goal. Preserve the existing array update.
+      const updatePayload = { [fieldToUpdate]: arrayUnion(newSubEntry) };
+      await runTransaction(db, async tx => {
+        assertWorkspace();
+        const snapshot = await tx.get(entryRef);
+        assertWorkspace();
+        if (!snapshot.exists()) throw new Error('Исходная запись больше не существует.');
+        if (isArchivedRecord(snapshot.data())) {
+          throw new Error('Запись в архиве. Восстановите её перед дополнением.');
+        }
+        tx.update(entryRef, updatePayload);
+      });
     });
-    if (activeOwnerRef.current === owner) {
-      setReflectionGoal(null);
-      setEditingNote(null);
-    }
+    assertWorkspace();
+    setReflectionGoal(current => current === targetEntry ? null : current);
+    setEditingNote(current => current === targetEntry ? null : current);
   };
   
   const handleSaveFeedback = async feedback => {
     // UID-scoped on both sides: transaction reads live owner goal and checks
     // the last visible feedback before writing. Never save a stale modal.
-    if (!userId || !feedbackGoal || feedbackGoal.feedbackOwnerUid !== userId) {
+    if (!userId || !feedbackGoal || feedbackGoal.feedbackOwnerUid !== userId || feedbackGoal.feedbackBinding !== profileBinding) {
       throw new Error('Контекст пользователя изменился. Итог не сохранён.');
     }
     const source = feedbackGoal.checklistFeedback;
@@ -264,15 +343,22 @@ export default function App() {
       rating: Number.isInteger(source.rating) ? source.rating : 0,
       comment: typeof source.comment === 'string' ? source.comment : ''
     } : null;
-    await saveGoalCompletionFeedback(userId, feedbackGoal.id, feedback, expected);
-    setFeedbackGoal(null);
+    const target = feedbackGoal;
+    await runOwnerMutation(ownerScope, userId, () => {
+      assertWorkspace();
+      return saveGoalCompletionFeedback(userId, target.id, feedback, expected, assertWorkspace);
+    });
+    assertWorkspace();
+    setFeedbackGoal(current => current === target ? null : current);
   };
 
   const handleAppendToEntry = (entry) => {
     if (entry.type === 'goal') {
-      setReflectionGoal({ ...entry, editOwnerUid: userId });
+      setEditingNote(null);
+      setReflectionGoal({ ...entry, editOwnerUid: userId, editBinding: profileBinding });
     } else if (entry.type === 'note') {
-      setEditingNote({ ...entry, editOwnerUid: userId });
+      setReflectionGoal(null);
+      setEditingNote({ ...entry, editOwnerUid: userId, editBinding: profileBinding });
     }
   };
 
@@ -287,18 +373,21 @@ export default function App() {
     // Only the title field is updated; no transcript, event history or
     // user-authored journal content is modified.
     const owner = userId;
-    const ref = doc(db, `artifacts/${appId}/users/${owner}/sessions`, sessionId);
-    await runTransaction(db, async tx => {
-      const snapshot = await tx.get(ref);
-      if (!snapshot.exists()) throw new Error('Сеанс больше не существует.');
-      if (isArchivedRecord(snapshot.data())) {
-        throw new Error('Сеанс в архиве. Восстановите его перед переименованием.');
-      }
-      if (activeOwnerRef.current !== owner) {
-        throw new Error('Контекст пользователя изменился. Запись не выполнена.');
-      }
-      tx.update(ref, { title: cleaned, titleSource: 'user' });
+    await runOwnerMutation(ownerScope, owner, async () => {
+      assertWorkspace();
+      const ref = doc(db, `artifacts/${appId}/users/${owner}/sessions`, sessionId);
+      await runTransaction(db, async tx => {
+        assertWorkspace();
+        const snapshot = await tx.get(ref);
+        assertWorkspace();
+        if (!snapshot.exists()) throw new Error('Сеанс больше не существует.');
+        if (isArchivedRecord(snapshot.data())) {
+          throw new Error('Сеанс в архиве. Восстановите его перед переименованием.');
+        }
+        tx.update(ref, { title: cleaned, titleSource: 'user' });
+      });
     });
+    assertWorkspace();
   };
 
   const navigateToTab = (tab) => {
@@ -308,17 +397,22 @@ export default function App() {
   };
   const changeTab = (tab) => {
     setReturnGoalIntent(null);
-    if (tab === 'sessions') setSessionLibraryRequested(!currentSessionId);
+    if (tab === 'sessions') {
+      setExplicitLibraryOwner(null);
+      setSessionLibraryRequested(!currentSessionId);
+    }
     if (tab === 'diary') setFocusDiaryNoteSource(null);
     navigateToTab(tab);
   };
   const openSessionLibrary = () => {
+    setExplicitLibraryOwner(userId);
     setReturnGoalIntent(null);
     setFocusTurnId(null);
     setSessionLibraryRequested(true);
     navigateToTab('sessions');
   };
   const selectSession = (id, turnId = null) => {
+    setExplicitLibraryOwner(null);
     setReturnGoalIntent(null);
     setFocusTurnId(turnId);
     setSessionLibraryRequested(false);
@@ -326,6 +420,7 @@ export default function App() {
     navigateToTab('sessions');
   };
   const handleNewSession = () => {
+    setExplicitLibraryOwner(null);
     setReturnGoalIntent(null);
     setFocusTurnId(null);
     setSessionLibraryRequested(false);
@@ -379,7 +474,7 @@ export default function App() {
   if (signedOut && !userId) {
     return (
       <div className="reflect-app" data-theme={theme}>
-        <AccountAccess user={null} signedOut onGuest={startGuestSession}
+        <AccountAccess user={null} signedOut onGuest={startGuestSession} runSignedOutAuth={runSignedOutAuth}
           onAccountChanged={account => refreshUser?.(account)} />
       </div>
     );
@@ -476,12 +571,12 @@ export default function App() {
     switch (activeTab) {
       case 'mindspace':
         return <Mindspace
-          sessions={sessions} goals={goals} userId={userId}
+          sessions={sessions} goals={goals} userId={userId} replyIdentityEnabled={sessionMemoryReplyUiEnabled}
           onOpenSource={openMindspaceSource}
           onOpenJourney={() => navigateToTab('sessionSchema')}
         />;
       case 'dashboard':
-        return <Dashboard sessions={sessions} goals={goals}
+        return <Dashboard sessions={sessions} goals={goals} userId={userId} replyIdentityEnabled={sessionMemoryReplyUiEnabled}
           diaryNotes={diaryNotes}
           onOpenGoal={openDashboardGoal}
           onOpenSession={selectSession}
@@ -508,41 +603,34 @@ export default function App() {
               onAppend={handleAppendToEntry}
               onRenameSession={handleRenameSession}
               focusNoteSource={focusDiaryNoteSource}
+              replyIdentityEnabled={sessionMemoryReplyUiEnabled}
               onOpenSession={selectSession}
               onOpenJourney={id => { setCurrentSessionId(id); navigateToTab('sessionSchema'); }}
               isLoading={isLoadingData}
           />;
       case 'recommendations':
-        return <Recommendations key={userId} sessions={sessions} userId={userId}
+        return <Recommendations key={userId} sessions={sessions} userId={userId} replyIdentityEnabled={sessionMemoryReplyUiEnabled}
           onNewGoalId={() => newGoalId(userId)}
-          onSetArchived={(item, archived) => setOwnerRecommendationArchived({
-            userId, sessionId: item.sessionId,
-            assistantMessageId: item.assistantMessageId,
-            candidateIndex: item.index, archived
-          })}
+          onSetArchived={archiveOwnerRecommendation}
           onOpenSession={selectSession}
           onOpenGoals={() => navigateToTab('goals')} />;
       case 'aiSettings':
-        return <AISettings key={userId} userId={userId} sessions={sessions}/>;
+        return <AISettings key={userId} userId={userId} sessions={sessions} autoAvailable={sessionMemoryReplyUiEnabled}/>;
       case 'goals':
-        return <>
-          <GoalSuggestions sessions={sessions} onOpenSession={selectSession}/>
-          <Goals
+        return <Goals key={userId} replyIdentityEnabled={sessionMemoryReplyUiEnabled}
             goals={goals}
             sessions={sessions}
             userId={userId}
             onAppend={handleAppendToEntry}
-            onFeedback={goal => setFeedbackGoal({ ...goal, feedbackOwnerUid: userId })}
-            onSetArchived={(recordId, archived) => setOwnerDocumentArchived({
-              userId, kind: 'goals', recordId, archived
-            })}
+            onFeedback={goal => setFeedbackGoal({ ...goal, feedbackOwnerUid: userId, feedbackBinding: profileBinding })}
+            onSetArchived={(recordId, archived) => archiveOwnerRecord('goals', recordId, archived)}
             onOpenSession={selectSession}
             onOpenGoalReturn={openGoalReturn}
             focusGoalId={focusGoalId}
-          />
-        </>;
+            onOpenGoals={goalId => setFocusGoalId(goalId || null)}
+          />;
       case 'sessionSchema':
-        return <SessionSchema 
+        return <SessionSchema userId={userId} replyIdentityEnabled={sessionMemoryReplyUiEnabled}
           sessions={sessions} 
           goals={goals} 
           onViewContent={setViewingContent}
@@ -565,9 +653,7 @@ export default function App() {
             navigateToTab('goals');
           }}
           onOpenRecommendations={() => navigateToTab('recommendations')}
-          onSetArchived={(recordId, archived) => setOwnerDocumentArchived({
-            userId, kind: 'sessions', recordId, archived
-          })}
+          onSetArchived={(recordId, archived) => archiveOwnerRecord('sessions', recordId, archived)}
           libraryRequested={sessionLibraryRequested}
           onCloseLibrary={() => setSessionLibraryRequested(false)}
           onOpenLibrary={() => setSessionLibraryRequested(true)}
@@ -580,16 +666,17 @@ export default function App() {
 
   return (
     <div className="reflect-app min-h-screen font-sans" data-theme={theme}>
-      {showAccountModal && (
+      {showAccountModal && !deletionRequested && (
         <AccountAccess user={user} hasLocalData={hasLocalData}
           guestProfileOnly={guestProfileOnly}
+          deletionDemo={deletionDemo} onOpenDeletion={onOpenDeletion}
           onClose={() => setShowAccountModal(false)}
           onAccountChanged={account => refreshUser?.(account)} />
       )}
       <a className="reflect-skip-link" href="#reflect-main">Перейти к содержимому</a>
 
-      {feedbackGoal?.feedbackOwnerUid === userId && <ChecklistFeedbackModal goal={feedbackGoal} onSave={handleSaveFeedback} onCancel={() => setFeedbackGoal(null)} />}
-      {(reflectionGoal || editingNote) && <ReflectionModal entry={reflectionGoal || editingNote} onSave={handleSaveReflection} onCancel={() => {setReflectionGoal(null); setEditingNote(null);}} />}
+      {feedbackGoal?.feedbackBinding === profileBinding && <ChecklistFeedbackModal goal={feedbackGoal} onSave={handleSaveFeedback} onCancel={() => setFeedbackGoal(null)} />}
+      {(reflectionGoal || editingNote)?.editBinding === profileBinding && <ReflectionModal entry={reflectionGoal || editingNote} onSave={handleSaveReflection} onCancel={() => {setReflectionGoal(null); setEditingNote(null);}} />}
       {viewingContent && <ContentModal content={viewingContent} onClose={() => setViewingContent(null)} />}
 
       <Sidebar

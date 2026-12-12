@@ -18,7 +18,8 @@ function auditFailure(code) {
   throw new Error(FAILURES.includes(code) ? code : 'security-audit-unavailable');
 }
 
-async function postDiagnostics(headers = {}) {
+async function postDiagnostics(headers = {}, check = () => {}) {
+  check();
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
@@ -32,6 +33,7 @@ async function postDiagnostics(headers = {}) {
       signal: controller.signal
     });
     const result = await response.json().catch(() => null);
+    check();
     // Return only allowlisted protocol fields. Never return tokens, UID,
     // request/response bodies or unrecognized server diagnostics.
     return {
@@ -53,17 +55,25 @@ async function postDiagnostics(headers = {}) {
  * limited-use App Check accepted, (3) replay of exactly the SAME
  * App Check token rejected. Never log, export, or store these tokens.
  */
-export async function auditStagingAuthAppCheck() {
+export async function auditStagingAuthAppCheck({expectedOwner, assertCurrent = () => {}} = {}) {
   if (!railwayAiEnabled || !appCheckClient || !auth.currentUser) {
     auditFailure('unauthenticated');
   }
 
-  const noAuth = await postDiagnostics();
+  const currentUser = auth.currentUser;
+  const uid = expectedOwner === undefined ? currentUser.uid : expectedOwner;
+  const check = () => {
+    assertCurrent();
+    if (!uid || currentUser.uid !== uid || auth.currentUser !== currentUser ||
+        auth.currentUser?.uid !== uid) auditFailure('unauthenticated');
+  };
+  check();
+  const noAuth = await postDiagnostics({}, check);
   if (noAuth.status !== 401 || noAuth.error !== 'unauthenticated') {
     auditFailure('security-audit-unavailable');
   }
 
-  const currentUser = auth.currentUser;
+  check();
   let bearer, attestation;
   try {
     [bearer, attestation] = await Promise.all([
@@ -73,8 +83,8 @@ export async function auditStagingAuthAppCheck() {
   } catch {
     auditFailure('attestation-unavailable');
   }
-  if (!bearer || !attestation?.token ||
-      auth.currentUser?.uid !== currentUser.uid) {
+  check();
+  if (!bearer || !attestation?.token) {
     auditFailure('unauthenticated');
   }
 
@@ -82,17 +92,15 @@ export async function auditStagingAuthAppCheck() {
     Authorization: 'Bearer ' + bearer,
     'X-Firebase-AppCheck': attestation.token
   };
-  const permitted = await postDiagnostics(verifiedHeaders);
+  const permitted = await postDiagnostics(verifiedHeaders, check);
   if (permitted.status !== 200 || permitted.model !== 'grok-4.3' ||
       !permitted.readiness) {
     auditFailure(permitted.error);
   }
 
   // Verify the account did not switch before the replay probe.
-  if (auth.currentUser?.uid !== currentUser.uid) {
-    auditFailure('unauthenticated');
-  }
-  const replay = await postDiagnostics(verifiedHeaders);
+  check();
+  const replay = await postDiagnostics(verifiedHeaders, check);
   if (replay.status !== 401 || replay.error !== 'unauthenticated') {
     auditFailure('security-audit-unavailable');
   }

@@ -50,7 +50,7 @@ test('paid Sessions have an explicit send disclosure but no debug widgets or che
   const privacy = screen.getByText('Приватность и сохранение');
   expect(privacy.closest('details')).not.toHaveAttribute('open');
   fireEvent.click(privacy);
-  expect(screen.getByText(/История, профиль и дневник не добавляются автоматически/))
+  expect(screen.getByText(/Другие сеансы, профиль и дневник не добавляются автоматически/))
     .toBeInTheDocument();
   expect(screen.getByRole('textbox', { name: 'Сообщение для сеанса' }))
     .toHaveAttribute('aria-describedby',

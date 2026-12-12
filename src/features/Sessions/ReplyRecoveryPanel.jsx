@@ -1,6 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import { AlertCircle, CheckCircle2, ChevronDown, RefreshCcw, ShieldCheck } from 'lucide-react';
 import { readRailwayTurnStatus } from '../../api/reflectRailwayService';
+import { AI_CAPACITY_EXPLANATIONS } from '../../api/aiCapacityErrors';
 
 /**
  * P0: A missing reply is never regenerated automatically.
@@ -20,6 +23,7 @@ const STATES = {
 // Server-signed, privacy-safe diagnosis. Never render provider bodies,
 // untrusted text, request IDs, Auth headers or hidden error stacks.
 const SAFE_ERROR_EXPLANATIONS = Object.freeze({
+  ...AI_CAPACITY_EXPLANATIONS,
   'invalid-provider-response': 'Ответ провайдера не прошёл проверку структуры Reflect.',
   'xai-invalid-request': 'xAI отклонил формат запроса.',
   'xai-unauthorized': 'xAI отклонил авторизацию сервера.',
@@ -36,11 +40,12 @@ const SAFE_ERROR_EXPLANATIONS = Object.freeze({
   'xai-transport-invalid': 'Ответ Grok не был корректным JSON-ответом API.',
   'unavailable': 'Сервис не смог подтвердить ответ. Уточнение причины недоступно.',
   'resource-exhausted': 'Сработал лимит на сервере Reflect.',
+  'context-capacity-exceeded': 'Полный запрос превышает лимит контекста Reflect. Провайдер не вызывался.',
   'permission-denied': 'Операция отклонена проверкой доступа.',
   'already-exists': 'Для этой реплики уже есть ответ либо попытка.'
 });
 export default function ReplyRecoveryPanel({
-  sessionId, turn, disabled = false, onRetry, allowRetry = true
+  userId, sessionId, turn, disabled = false, onRetry, allowRetry = true
 }) {
   const [state, setState] = useState(null);
   const [checking, setChecking] = useState(false);
@@ -49,6 +54,20 @@ export default function ReplyRecoveryPanel({
   const [expanded, setExpanded] = useState(false);
   const [retried, setRetried] = useState(false);
   const [error, setError] = useState('');
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, sessionId, turnId:turn?.id, ownerScope}), [userId, sessionId, turn?.id, ownerScope]);
+  const active = useRef(binding);
+  active.current = binding;
+  const pending = useRef(null);
+  const current = () => active.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => { if (!current()) throw Error('account-admission-blocked'); };
+  useEffect(() => {
+    active.current = binding;
+    pending.current = null;
+    setState(null); setChecking(false); setRetrying(false); setConfirming(false);
+    setExpanded(false); setRetried(false); setError('');
+    return () => { if (active.current === binding) active.current = null; };
+  }, [binding]);
   const headline = state?.status === 'failed_before_provider' ||
     state?.status === 'failed_after_provider' ? 'Ответ Reflect не получен' :
     state?.status === 'persisted_reply' || state?.status === 'reply_exists' ?
@@ -56,37 +75,50 @@ export default function ReplyRecoveryPanel({
         'Reflect обрабатывает сообщение' : 'Проверить статус ответа';
 
   const check = async () => {
-    if (checking || retrying || disabled) return;
+    if (!current() || pending.current === binding || checking || retrying || disabled) return;
+    pending.current = binding;
     setExpanded(true);
     setChecking(true); setError(''); setConfirming(false);
     try {
       // Signed status endpoint, NO request body sent to Grok and NO charge.
-      const result = await readRailwayTurnStatus(sessionId, turn.id);
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertCurrent();
+        return readRailwayTurnStatus(sessionId, turn.id, {expectedOwner:userId, assertCurrent});
+      });
+      if (!current()) return;
       setState(result);
     } catch (failure) {
+      if (!current()) return;
       setState(null);
       setError(failure?.message === 'permission-denied'
         ? 'Доступ к Grok ограничен. Проверьте приватное разрешение аккаунта и повторите бесплатную проверку.'
         : 'Не удалось проверить статус. Нового запроса к Grok не было.');
     } finally {
-      setChecking(false);
+      if (pending.current === binding) pending.current = null;
+      if (current()) setChecking(false);
     }
   };
   const retry = async () => {
-    if (disabled || retrying || !allowRetry || !onRetry ||
+    if (!current() || pending.current === binding || disabled || checking || retrying || !allowRetry || !onRetry ||
         !confirming || !state?.canRetry) return;
+    pending.current = binding;
     setRetrying(true); setConfirming(false); setError('');
     try {
       // One explicit paid request; the original Firestore turn is NOT copied.
+      // Sessions owns the paid writer admission; do not nest its lock.
+      assertCurrent();
       await onRetry(turn);
+      if (!current()) return;
       setState(null);
       setRetried(true);
     } catch {
+      if (!current()) return;
       // The provider may have been billed. No automatic second attempt.
       setState(null);
       setError('Результат новой попытки неизвестен. Сначала снова проверьте статус бесплатно.');
     } finally {
-      setRetrying(false);
+      if (pending.current === binding) pending.current = null;
+      if (current()) setRetrying(false);
     }
   };
 
@@ -123,7 +155,9 @@ export default function ReplyRecoveryPanel({
                   {state.status === 'persisted_reply' || state.status === 'reply_exists'
                     ? <CheckCircle2 size={15} aria-hidden="true"/>
                     : <ShieldCheck size={15} aria-hidden="true"/>}
-                  {STATES[state.status] || 'Состояние требует проверки.'}
+                  {state.status === 'failed_after_provider' && state.settlement === 'settled'
+                    ? 'Предыдущая генерация завершилась без пригодного ответа; финансовый учёт закрыт.'
+                    : STATES[state.status] || 'Состояние требует проверки.'}
                 </p>
               ) : !error && !checking && (
                 <p>Сначала проверяется серверная квитанция, без вызова Grok.</p>
@@ -132,6 +166,9 @@ export default function ReplyRecoveryPanel({
                 <p role="note" className="reflect-ai-recovery-diagnosis">
                   {SAFE_ERROR_EXPLANATIONS[state.errorCode]}
                 </p>
+              )}
+              {state?.settlement === 'unknown' && !['persisted_reply','reply_exists','provider_pending'].includes(state.status) && (
+                <p>Исход предыдущей попытки не подтверждён. Новая генерация заблокирована до подтверждения.</p>
               )}
               {state?.canRetry && allowRetry && onRetry && !confirming && (
                 <div className="reflect-ai-recovery-actions">
@@ -156,9 +193,9 @@ export default function ReplyRecoveryPanel({
                   </div>
                 </div>
               )}
-              {!allowRetry && <p role="note">Это сообщение было отправлено с
-                отдельным разрешением на контекст. Его нельзя повторить без
-                нового разрешения. Статус по-прежнему можно проверить бесплатно.</p>}
+              {!allowRetry && <p role="note">{turn?.contextMode === 'current-session'
+                ? 'Это контекстное сообщение. Повтор без истории отключён, чтобы не изменить смысл запроса. Статус можно проверить бесплатно.'
+                : 'Это сообщение было отправлено с отдельным разрешением на контекст. Его нельзя повторить без нового разрешения. Статус по-прежнему можно проверить бесплатно.'}</p>}
               {retrying && <p role="status">Отправляем один запрос. Не нажимайте повторно:
                 результат фиксируется на сервере.</p>}
               {error && <p role="alert">{error}</p>}

@@ -76,7 +76,7 @@ export function validateSessionMemoryPreview(data, sourceId, requestId, contextL
   });
 }
 
-export async function requestSessionMemoryPreview({ grantId, sourceId, requestId, message, contextLevel }) {
+export async function requestSessionMemoryPreview({ grantId, sourceId, requestId, message, contextLevel }, {expectedOwner, assertCurrent = () => {}} = {}) {
   if (!sessionMemoryPreviewUiEnabled || !appCheckClient || !auth.currentUser) {
     throw new Error('preview-disabled');
   }
@@ -88,18 +88,27 @@ export async function requestSessionMemoryPreview({ grantId, sourceId, requestId
   }
   if (contextLevel !== undefined) contextLevelPolicy(contextLevel);
   const owner = auth.currentUser;
+  const uid = expectedOwner === undefined ? owner.uid : expectedOwner;
+  const check = () => {
+    assertCurrent();
+    if (!uid || owner.uid !== uid || auth.currentUser !== owner ||
+        auth.currentUser?.uid !== uid) throw Error('unauthenticated');
+  };
+  check();
   let token, appCheck;
   try {
     [token, appCheck] = await Promise.all([
       owner.getIdToken(), getLimitedUseToken(appCheckClient)
     ]);
   } catch { throw new Error('unauthenticated'); }
-  if (!token || !appCheck?.token || auth.currentUser?.uid !== owner.uid) {
+  check();
+  if (!token || !appCheck?.token) {
     throw new Error('unauthenticated');
   }
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), 15000);
   try {
+    check();
     const response = await fetch(origin + PATH, {
       method: 'POST', mode: 'cors', credentials: 'omit', cache: 'no-store',
       headers: {
@@ -113,7 +122,7 @@ export async function requestSessionMemoryPreview({ grantId, sourceId, requestId
       }), signal: abort.signal
     });
     const body = await response.json().catch(() => null);
-    if (auth.currentUser?.uid !== owner.uid) throw new Error('unauthenticated');
+    check();
     if (response.status !== 200) {
       throw new Error(ALLOWED_ERRORS.includes(body?.error) ?
         body.error : 'preview-unavailable');

@@ -8,6 +8,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const cp=require('node:child_process');
 const crypto=require('node:crypto');
+const os=require('node:os');
 const ROOT=path.resolve(__dirname,'..');
 const PROJECT='reflect-ai-staging';
 const SITE='reflect-ai-staging';
@@ -43,7 +44,48 @@ function loadEffectiveEnv(){
 }
 const fail=message=>{throw new Error(message);};
 const assert=(condition,message)=>{if(!condition)fail(message);};
-function checkConfig(env,config){
+const PROTOTYPE_PROFILE='prototype-isolated-v1';
+const PROTOTYPE_PREPARE_PROFILE='prototype-owner-preparation';
+const SYNTHETIC_AI_PROFILE='synthetic-ai-qa-v1';
+const SYNTHETIC_AI_PREPARE_PROFILE='synthetic-ai-owner-preparation';
+// Nondeployable integrated candidate, not an override of the owner Hosting guard.
+const PROTOTYPE_FLAGS=Object.freeze({
+  VITE_ENABLE_REFLECT_RAILWAY_AI:'false',
+  VITE_ENABLE_REFLECT_RAILWAY_PRECHECK:'false',
+  VITE_ENABLE_REFLECT_CLOUD_AI:'false',
+  VITE_ENABLE_REFLECT_CONTEXT_CONSENT:'true',
+  VITE_ENABLE_REFLECT_CONTEXT_PREVIEW:'false',
+  VITE_ENABLE_REFLECT_PREVIEW_GATE5_QA:'false',
+  VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW:'false',
+  VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY:'false',
+  VITE_ENABLE_REFLECT_AI_RECOVERY:'false',
+  VITE_ENABLE_REFLECT_SESSION_DELETION:'true',
+  VITE_REFLECT_PROTOTYPE_PRIMARY_COPY:'true'
+});
+// Distinct AI candidate artifact: neither CI nor owner preparation grants
+// hosted launch authorization or access to a real provider.
+const SYNTHETIC_AI_FLAGS=Object.freeze({...PROTOTYPE_FLAGS,
+  VITE_ENABLE_REFLECT_RAILWAY_AI:'true',
+  VITE_ENABLE_REFLECT_AI_RECOVERY:'true',
+  VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW:'true',
+  VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY:'true'
+});
+const PROTOTYPE_RULES='tests/staging/firestore.prototype-isolation.candidate.rules';
+const PROTOTYPE_RULES_CONFIG='firebase.prototype-rules.json';
+// A separate Rules-only config prevents implicit Functions, index, Storage,
+// or Hosting mutations. This validates a local candidate, never deploys.
+function checkPrototypeRulesConfig(config){
+  assert(config&&Object.keys(config).length===1&&
+    config.firestore&&Object.keys(config.firestore).length===1&&
+    config.firestore.rules===PROTOTYPE_RULES,'Prototype Rules config must select only the accepted isolation Rules.');
+  return true;
+}
+function checkConfig(env,config,{profile='hosting-only'}={}){
+  if(!['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_PREPARE_PROFILE].includes(profile))return ['Unknown release profile.'];
+  const ownerPreparation=profile===PROTOTYPE_PREPARE_PROFILE||profile===SYNTHETIC_AI_PREPARE_PROFILE;
+  const syntheticAI=profile===SYNTHETIC_AI_PROFILE||profile===SYNTHETIC_AI_PREPARE_PROFILE;
+  const prototype=profile===PROTOTYPE_PROFILE||ownerPreparation||syntheticAI;
+  const flags=syntheticAI?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS;
   const errors=[];
   const push=(condition,message)=>{if(!condition)errors.push(message);};
   push(config&&typeof config==='object'&&config.hosting?.site===SITE,
@@ -77,8 +119,8 @@ function checkConfig(env,config){
     'A configured public Enterprise App Check site key is required.');
   push(env.VITE_ENABLE_REFLECT_CLOUD_AI==='false',
     'Firebase callable AI must remain OFF: Railway is the signed staging provider.');
-  push(env.VITE_ENABLE_REFLECT_RAILWAY_AI==='true',
-    'Keep the existing signed Railway AI client ON for compatibility testing.');
+  push(env.VITE_ENABLE_REFLECT_RAILWAY_AI===(prototype&&!syntheticAI?'false':'true'),
+    prototype&&!syntheticAI?'Prototype paid AI client must remain OFF.':'Keep the existing signed Railway AI client ON for compatibility testing.');
   push(env.VITE_ENABLE_REFLECT_RAILWAY_PRECHECK==='false',
     'Do not mix normal AI transport and one-shot precheck mode.');
   push(env.VITE_REFLECT_RAILWAY_AI_ORIGIN===RAILWAY,
@@ -87,9 +129,56 @@ function checkConfig(env,config){
     'Private history Preview must remain OFF in this release.');
   push(env.VITE_ENABLE_REFLECT_PREVIEW_GATE5_QA==='false',
     'Gate 5 signed replay QA must remain OFF in the general product build.');
+  // This is a Hosting-only preflight, not approval to switch the API or
+  // Rules. Secure session deletion requires their coordinated activation;
+  // createRuntime still rejects the server flag. Keep the existing client
+  // transport selection unchanged until the separate integrated gate.
+  push(prototype ? env.VITE_ENABLE_REFLECT_SESSION_DELETION==='true' : (env.VITE_ENABLE_REFLECT_SESSION_DELETION===undefined ||
+    env.VITE_ENABLE_REFLECT_SESSION_DELETION==='false'),
+    'Secure session deletion must remain OFF in Hosting-only preflight pending coordinated API/Rules approval.');
+  // M3d uses independent gates, not the older AI-01K Context Preview flag.
+  // A Hosting-only release cannot authorize either new history route.
+  push(syntheticAI ? env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW==='true' : (env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW===undefined ||
+    env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW==='false'),
+    syntheticAI?'Synthetic AI QA requires exact VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW=true.':'Session memory Preview must remain OFF in Hosting-only preflight pending coordinated approval.');
+  push(syntheticAI ? env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY==='true' : (env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY===undefined ||
+    env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY==='false'),
+    syntheticAI?'Synthetic AI QA requires exact VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY=true.':'Session memory Reply must remain OFF in Hosting-only preflight pending coordinated approval.');
+  push(prototype ? env.VITE_REFLECT_PROTOTYPE_PRIMARY_COPY==='true' : (env.VITE_REFLECT_PROTOTYPE_PRIMARY_COPY===undefined ||
+    env.VITE_REFLECT_PROTOTYPE_PRIMARY_COPY==='false'),
+    'Prototype primary copy must remain OFF in Hosting-only preflight pending coordinated Rules/API approval.');
   // Consent management UI is independent of provider history transfer.
   push(['true','false'].includes(env.VITE_ENABLE_REFLECT_CONTEXT_CONSENT),
     'Set the existing context-consent UI flag explicitly true/false.');
+  if(prototype){
+    // CI uses exact synthetic, nondeployable public identifiers. Do not
+    // accept owner staging credentials or silently relax the normal guard.
+    if(ownerPreparation){
+      // Validate public configuration shape, not ownership or live attestation.
+      // This path never authorizes deployment.
+      push(env.CI!=='true'&&/^AIza[A-Za-z0-9_-]{35}$/.test(firebase?.apiKey||'')&&
+        /^[A-Za-z0-9_-]{30,128}$/.test(env.VITE_APP_CHECK_SITE_KEY||'')&&
+        !/nondeployable|placeholder|test-only|PASTE|CHANGE_ME/i.test(env.VITE_APP_CHECK_SITE_KEY||''),
+        'Owner preparation requires local public Firebase and App Check key shapes, not CI placeholders.');
+      const publicFields=new Set(['apiKey','authDomain','projectId','appId','messagingSenderId','storageBucket','measurementId']);
+      push(firebase&&Object.getPrototypeOf(firebase)===Object.prototype&&
+        Object.keys(firebase).every(key=>publicFields.has(key)&&typeof firebase[key]==='string')&&
+        (!Object.hasOwn(firebase,'storageBucket')||['reflect-ai-staging.appspot.com','reflect-ai-staging.firebasestorage.app'].includes(firebase.storageBucket))&&
+        (!Object.hasOwn(firebase,'measurementId')||/^G-[A-Z0-9]+$/.test(firebase.measurementId)),
+        'Owner preparation accepts only the approved public Firebase config fields.');
+    }else{
+      push(env.CI==='true'&&firebase?.apiKey==='ci-public-firebase-key-nondeployable-0000000'&&
+        env.VITE_APP_CHECK_SITE_KEY==='ci-public-nondeployable-app-check-key-000',
+        'Prototype candidate check accepts only nondeployable CI keys.');
+    }
+    for(const [key,value] of Object.entries(flags))
+      push(env[key]===value,'Prototype candidate requires exact '+key+'='+value+'.');
+    const allowed=new Set([...Object.keys(flags),'VITE_FIREBASE_CONFIG','VITE_APP_ID',
+      'VITE_AI_STAGING_PROJECT_ID','VITE_USE_FIREBASE_EMULATORS','VITE_ENABLE_STAGING_APP_CHECK',
+      'VITE_APP_CHECK_SITE_KEY','VITE_REFLECT_RAILWAY_AI_ORIGIN']);
+    push(Object.keys(env).filter(k=>k.startsWith('VITE_')).every(k=>allowed.has(k)),
+      'Unexpected Vite variable in prototype candidate.');
+  }
   for(const key of Object.keys(env).filter(k=>k.startsWith('VITE_'))){
     if(/(SECRET|PRIVATE|SERVICE_ACCOUNT|XAI_KEY|ADMIN_TOKEN|PASSWORD)/i.test(key)){
       errors.push('Secret-named VITE_ variable detected: remove before building.');
@@ -112,13 +201,12 @@ function checkGit(expected){
     'Local Firebase Web configuration file must be Git-ignored.');
   return actual;
 }
-function checkBundle(){
-  const dist=path.join(ROOT,'dist');
+function checkBundle(dist=path.join(ROOT,'dist')){
   assert(fs.existsSync(path.join(dist,'index.html')),
     'No built dist/index.html. Run npm run build -- --mode staging first.');
   const jsDir=path.join(dist,'assets');
   assert(fs.existsSync(jsDir),'Missing Vite assets directory.');
-  const js=fs.readdirSync(jsDir).filter(name=>name.endsWith('.js'));
+  const js=fs.readdirSync(jsDir).filter(name=>name.endsWith('.js')).sort();
   assert(js.length>0,'Missing JS application bundle.');
   const strings=js.map(file=>fs.readFileSync(path.join(jsDir,file),'utf8'));
   const all=strings.join('\n');
@@ -135,14 +223,138 @@ function checkBundle(){
   return {assets:js.length,jsBytes:strings.reduce((n,s)=>n+Buffer.byteLength(s),0),
     bundleDigest:crypto.createHash('sha256').update(all).digest('hex').slice(0,16)};
 }
+// Full file-tree digest, including non-JS assets and index, not a JS prefix.
+// Candidate manifest is deliberately not a release authorization or runtime attestation.
+// Match the exact toolchain used by the accepted server dependency audit.
+function checkPrototypeToolchain(nodeVersion=process.version,npmVersion){
+  assert(nodeVersion==='v22.23.5','Prototype preparation requires Node v22.23.5.');
+  if(npmVersion===undefined){
+    try{npmVersion=cp.execFileSync('npm',['--version'],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();}
+    catch{fail('Cannot verify prototype npm version.');}
+  }
+  assert(npmVersion==='10.9.9','Prototype preparation requires npm 10.9.9.');
+  return {node:nodeVersion,npm:npmVersion};
+}
+function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind='synthetic-ci',publicConfigDigest=null,profile=PROTOTYPE_PROFILE}={}){
+  assert(profile===PROTOTYPE_PROFILE||(profile===SYNTHETIC_AI_PROFILE&&((publicConfigKind==='synthetic-ci'&&publicConfigDigest===null)||(publicConfigKind==='owner-public-config'&&/^[a-f0-9]{64}$/.test(publicConfigDigest||'')))),'Unsupported artifact profile.');
+  const toolchain=checkPrototypeToolchain();
+  checkPrototypeRulesConfig(JSON.parse(fs.readFileSync(path.join(ROOT,PROTOTYPE_RULES_CONFIG),'utf8')));
+  const hash=data=>crypto.createHash('sha256').update(data).digest('hex');
+  const read=relative=>fs.readFileSync(path.join(ROOT,relative));
+  const entries=[];
+  function walk(relative){
+    for(const name of fs.readdirSync(path.join(dist,relative)).sort()){
+      const next=relative?relative+'/'+name:name;
+      const stat=fs.lstatSync(path.join(dist,next));
+      assert(!stat.isSymbolicLink(),'Unexpected symlink in candidate bundle.');
+      if(stat.isDirectory())walk(next);
+      else{
+        assert(stat.isFile(),'Unexpected non-file in candidate bundle.');
+        entries.push([next,hash(fs.readFileSync(path.join(dist,next)))]);
+      }
+    }
+  }
+  assert(!fs.lstatSync(dist).isSymbolicLink(),'Unexpected symlink at candidate bundle root.');
+  walk('');
+  assert(entries.some(([name])=>name==='index.html'),'Candidate dist/index.html missing.');
+  return {profile,deployable:false,sourceHead:actual,publicConfigKind,
+    ...(publicConfigDigest?{publicConfigSha256:publicConfigDigest}:{}),
+    rulesPath:PROTOTYPE_RULES,rulesSha256:hash(read(PROTOTYPE_RULES)),
+    rulesConfigPath:PROTOTYPE_RULES_CONFIG,rulesConfigSha256:hash(read(PROTOTYPE_RULES_CONFIG)),
+    hostingConfigSha256:hash(read('firebase.staging.json')),
+    railwayEntrySha256:hash(read('server/railway/index.cjs')),
+    railwayCandidateSha256:hash(read('server/railway/accountRuntimeCandidate.cjs')),
+    lockSha256:hash(read('package-lock.json')),
+    serverPackageSha256:hash(read('server/package.json')),
+    serverLockSha256:hash(read('server/package-lock.json')),
+    toolchain,
+    flags:profile===SYNTHETIC_AI_PROFILE?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS,distFiles:entries.length,distSha256:hash(JSON.stringify(entries))};
+}
+// Prepare a real-public-config artifact locally without replacing dist or
+// editing dotenv files. One build invocation binds exact effective flags to
+// the new output directory; no separately supplied or stale dist is accepted.
+async function preparePrototype(){return prepareOwnerArtifact(PROTOTYPE_PROFILE);}
+async function prepareSyntheticAi(){return prepareOwnerArtifact(SYNTHETIC_AI_PROFILE);}
+async function prepareOwnerArtifact(profile){
+  assert([PROTOTYPE_PROFILE,SYNTHETIC_AI_PROFILE].includes(profile),'Unknown owner artifact profile.');
+  const syntheticAI=profile===SYNTHETIC_AI_PROFILE;
+  const flags=syntheticAI?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS;
+  const prepareProfile=syntheticAI?SYNTHETIC_AI_PREPARE_PROFILE:PROTOTYPE_PREPARE_PROFILE;
+  const actual=checkGit(process.env.REFLECT_STAGING_EXPECTED_SHA);
+  assert(process.env.CI!=='true','Owner preparation must run outside CI.');
+  checkPrototypeToolchain();
+  const config=JSON.parse(fs.readFileSync(path.join(ROOT,'firebase.staging.json'),'utf8'));
+  checkPrototypeRulesConfig(JSON.parse(fs.readFileSync(path.join(ROOT,PROTOTYPE_RULES_CONFIG),'utf8')));
+  let loaded;
+  try{const vite=await import('vite');loaded=vite.loadEnv('staging',ROOT,'VITE_');}
+  catch{fail('Cannot load Vite public configuration. Install locked dependencies locally.');}
+  // The explicit preparation command sets only the profile switches in the
+  // child build. The owner's existing dotenv file is not modified.
+  const publicEnv={...loaded,...flags};
+  const errors=checkConfig({...publicEnv,CI:process.env.CI},config,{profile:prepareProfile});
+  if(errors.length)fail('STOP: Prototype preparation rejected configuration:\n'+errors.map(e=>' - '+e).join('\n'));
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),syntheticAI?'reflect-synthetic-ai-':'reflect-prototype-'));
+  const envDir=path.join(temp,'empty-env');
+  const dist=path.join(temp,'dist');
+  fs.mkdirSync(envDir,{mode:0o700});
+  try{
+    // Pass only checked VITE values, not inherited cloud credentials or
+    // NODE_OPTIONS. Vite sees an empty dotenv directory and a fresh outDir.
+    cp.execFileSync(process.execPath,['--input-type=module','-e',
+      'import {build} from "vite"; await build({mode:"staging",envDir:process.argv[1],build:{outDir:process.argv[2],emptyOutDir:true}});',
+      envDir,dist],{cwd:ROOT,env:{PATH:process.env.PATH||'',HOME:process.env.HOME||'',
+        NODE_ENV:'production',...publicEnv},stdio:'pipe',maxBuffer:8*1024*1024});
+    checkBundle(dist);
+    checkGit(actual);
+    const digest=crypto.createHash('sha256').update(JSON.stringify(Object.entries(publicEnv).sort(([a],[b])=>a.localeCompare(b)))).digest('hex');
+    const manifest=prototypeManifest(actual,{dist,publicConfigKind:'owner-public-config',publicConfigDigest:digest,profile});
+    // Copy immutable release inputs into the fresh private directory. The
+    // Firebase CLI paths are relative to these configs, not the source tree.
+    for(const [relative,field] of [['firebase.staging.json','hostingConfigSha256'],
+      [PROTOTYPE_RULES_CONFIG,'rulesConfigSha256'],[PROTOTYPE_RULES,'rulesSha256']]){
+      const bytes=fs.readFileSync(path.join(ROOT,relative));
+      assert(crypto.createHash('sha256').update(bytes).digest('hex')===manifest[field],
+        'Release input changed during preparation.');
+      const destination=path.join(temp,relative);
+      fs.mkdirSync(path.dirname(destination),{recursive:true,mode:0o700});
+      fs.writeFileSync(destination,bytes,{flag:'wx',mode:0o600});
+    }
+    const manifestRaw=JSON.stringify(manifest,null,2)+'\n';
+    fs.writeFileSync(path.join(temp,'manifest.json'),manifestRaw,{flag:'wx',mode:0o600});
+    const marker=syntheticAI?'C1_S3_SYNTHETIC_AI_OWNER':'C1_S3_PROTOTYPE_OWNER';
+    process.stdout.write(marker+'_MANIFEST_SHA256='+crypto.createHash('sha256').update(manifestRaw).digest('hex')+'\n');
+    process.stdout.write(marker+'_ARTIFACT_PREPARED='+JSON.stringify({directory:temp,...manifest})+'\n');
+    return manifest;
+  }catch{
+    // The private temporary directory is retained for local diagnosis. Do not
+    // leak build stderr, configuration values or secret-bearing exceptions.
+    fail('Prototype preparation failed; no deployment performed. Review local configuration and dependencies.');
+  }
+}
 function main(args=process.argv.slice(2)){
   const env=loadEffectiveEnv();
   const config=JSON.parse(fs.readFileSync(path.join(ROOT,'firebase.staging.json'),'utf8'));
-  const errors=checkConfig(env,config);
+  assert(args.every(arg=>['--post-build','--prototype-candidate','--synthetic-ai-candidate'].includes(arg)),
+    'Unknown staging guard argument.');
+  const syntheticAI=args.includes('--synthetic-ai-candidate');
+  assert(!(syntheticAI&&args.includes('--prototype-candidate')),'Conflicting release profiles.');
+  const prototype=args.includes('--prototype-candidate')||syntheticAI;
+  const profile=syntheticAI?SYNTHETIC_AI_PROFILE:prototype?PROTOTYPE_PROFILE:'hosting-only';
+  const errors=checkConfig(env,config,{profile});
   if(errors.length)fail('STOP: Staging guard rejected configuration:\n'+
     errors.map(e=>' - '+e).join('\n'));
   const actual=checkGit(env.REFLECT_STAGING_EXPECTED_SHA);
+  if(prototype)checkPrototypeRulesConfig(JSON.parse(fs.readFileSync(path.join(ROOT,PROTOTYPE_RULES_CONFIG),'utf8')));
   const summary=args.includes('--post-build')?checkBundle():null;
+  if(syntheticAI){
+    process.stdout.write('[SYNTHETIC AI CANDIDATE GUARD PASS] Git HEAD '+actual+'\n'+(summary?'C1_S3_SYNTHETIC_AI_ARTIFACT_MANIFEST='+JSON.stringify(prototypeManifest(actual,{profile}))+'\n':''));
+    return;
+  }
+  if(prototype){
+    process.stdout.write('[PROTOTYPE CANDIDATE GUARD PASS] Git HEAD '+actual+'\n'+
+      (summary?'C1_S3_PROTOTYPE_ARTIFACT_MANIFEST='+JSON.stringify(prototypeManifest(actual))+'\n':''));
+    return;
+  }
   const site='https://reflect-ai-staging.web.app';
   process.stdout.write(
     '[STAGING GUARD PASS] Git HEAD '+actual+'\n'+
@@ -153,9 +365,13 @@ function main(args=process.argv.slice(2)){
   );
 }
 if(require.main===module){
-  try{main();}catch(error){
+  (async()=>{
+    if(process.argv.length===3&&process.argv[2]==='--prepare-prototype')await preparePrototype();
+    else if(process.argv.length===3&&process.argv[2]==='--prepare-synthetic-ai')await prepareSyntheticAi();
+    else main();
+  })().catch(error=>{
     process.stderr.write('[STAGING GUARD FAIL] '+error.message+'\n');
     process.exitCode=1;
-  }
+  });
 }
-module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main};
+module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,preparePrototype,checkPrototypeToolchain,checkPrototypeRulesConfig,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_FLAGS,SYNTHETIC_AI_PREPARE_PROFILE,prepareSyntheticAi};

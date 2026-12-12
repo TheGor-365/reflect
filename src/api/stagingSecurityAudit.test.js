@@ -94,3 +94,35 @@ test('authentication switch before signed request denies audit', async () => {
   await expect(auditStagingAuthAppCheck()).rejects.toThrow('unauthenticated');
   expect(fetch).toHaveBeenCalledTimes(1);
 });
+
+
+test('C1 principal switch during unsigned probe stops before tokens',async()=>{
+  fetch.mockReset().mockResolvedValueOnce({status:401,json:async()=>{
+    auth.currentUser={...auth.currentUser};
+    return {error:'unauthenticated'};
+  }});
+  await expect(auditStagingAuthAppCheck({expectedOwner:'synthetic-owner'}))
+    .rejects.toThrow('security-audit-unavailable');
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(getLimitedUseToken).not.toHaveBeenCalled();
+});
+
+test('C1 closed admission during token acquisition stops signed dispatch',async()=>{
+  let open=true;
+  getLimitedUseToken.mockImplementationOnce(async()=>{open=false;return {token:'synthetic'};});
+  await expect(auditStagingAuthAppCheck({expectedOwner:'synthetic-owner',assertCurrent:()=>{
+    if(!open)throw Error('account-admission-blocked');
+  }})).rejects.toThrow('account-admission-blocked');
+  expect(fetch).toHaveBeenCalledOnce();
+});
+
+test('C1 admission closes during signed response: replay must not run',async()=>{
+  let open=true;
+  fetch.mockReset().mockResolvedValueOnce(denied()).mockResolvedValueOnce({status:200,json:async()=>{
+    open=false;return {status:'ready',model:'grok-4.3'};
+  }});
+  await expect(auditStagingAuthAppCheck({expectedOwner:'synthetic-owner',assertCurrent:()=>{
+    if(!open)throw Error('account-admission-blocked');
+  }})).rejects.toThrow('security-audit-unavailable');
+  expect(fetch).toHaveBeenCalledTimes(2);
+});

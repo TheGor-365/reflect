@@ -331,6 +331,29 @@ test("consumed SDK App Check response is rejected even with a matching appId", a
   });
   assert.equal(calls, 0);
 });
+test("diagnostics distinguishes explicit replay denial from attestation outage", async () => {
+  for (const [failure, status, code] of [
+    [new PolicyError("unauthenticated"),401,"unauthenticated"],
+    [new PolicyError("unavailable"),503,"attestation-unavailable"],
+    [Error("synthetic-sdk-outage"),503,"attestation-unavailable"]
+  ]) {
+    let accountCalls=0,providerCalls=0;
+    await withServer(deps({
+      verifyAppCheck:async()=>{throw failure;},
+      authorizeAccount:async()=>{accountCalls++;return true;},
+      handleReply:async()=>{providerCalls++;return {};}
+    }),async url=>{
+      const response=await fetch(url+"/v1/ai/diagnostics",{
+        method:"POST",headers:{origin:STAGE_ORIGIN,authorization:"Bearer "+TOKEN,
+          "x-firebase-appcheck":TOKEN,"content-type":"application/json"},body:"{}"
+      });
+      assert.equal(response.status,status);
+      assert.deepEqual(await response.json(),{error:code});
+    });
+    assert.equal(accountCalls,0);
+    assert.equal(providerCalls,0);
+  }
+});
 test("authenticated and attested one-message request reaches only injected handler", async () => {
   let calls = 0;
   await withServer(deps({ handleReply: async ({ data, auth }) => {
@@ -610,4 +633,335 @@ test("M3d query params and third-party Origin cannot reach history handler", asy
     })).status, 403);
   });
   assert.equal(calls, 0);
+});
+
+
+test("R2: legacy R7 reply stays compatible while receipt-enabled R8 uses an independent path", async () => {
+  let legacy = 0, recovered = 0, statusReads = 0, seenRecovery = null;
+  await withServer(deps({
+    attemptRecoveryEnabled: true,
+    handleReply: async data => {
+      legacy++;
+      assert.equal(data.data.sessionId, undefined);
+      return { text: "Legacy R7 synthetic", model: "grok-4.3" };
+    },
+    handleRecoveryReply: async data => {
+      recovered++;
+      seenRecovery = data;
+      return { text: "R8 synthetic", model: "grok-4.3",
+        persistedByServer: true, sourceTurnId: "user-original-1234567890" };
+    },
+    handleAttemptStatus: async data => {
+      statusReads++;
+      return { status: "not_tracked", billedPossible: true,
+        canRetry: true, sessionId: data.sessionId, sourceTurnId: data.sourceTurnId };
+    }
+  }), async url => {
+    const headers = { origin: STAGE_ORIGIN,
+      authorization: "Bearer " + TOKEN, "x-firebase-appcheck": TOKEN,
+      "content-type": "application/json" };
+    const old = await fetch(url + "/v1/ai/reply", {
+      method: "POST", headers, body: JSON.stringify(payload)
+    });
+    assert.equal(old.status, 200);
+    assert.equal((await old.json()).text, "Legacy R7 synthetic");
+    const recoveredReply = await fetch(url + "/v1/ai/reply-recovery", {
+      method: "POST", headers, body: JSON.stringify({
+        ...payload, sessionId: "session-123",
+        sourceTurnId: "user-original-1234567890", retryConfirmed: true
+      })
+    });
+    assert.equal(recoveredReply.status, 200);
+    assert.equal((await recoveredReply.json()).persistedByServer, true);
+    assert.equal(seenRecovery.auth.uid, UID);
+    assert.equal(seenRecovery.app.alreadyConsumed, false);
+    const receipt = await fetch(url + "/v1/ai/attempt-status", {
+      method: "POST", headers, body: JSON.stringify({
+        sessionId: "session-123", sourceTurnId: "user-original-1234567890"
+      })
+    });
+    assert.equal(receipt.status, 200);
+    assert.equal((await receipt.json()).status, "not_tracked");
+  });
+  assert.equal(legacy, 1);
+  assert.equal(recovered, 1);
+  assert.equal(statusReads, 1);
+});
+
+test("R2: disabled recovery path is 404 and never touches legacy billable handler", async () => {
+  let legacy = 0, recovered = 0;
+  await withServer(deps({
+    handleReply: async () => { legacy++; return {}; },
+    handleRecoveryReply: async () => { recovered++; return {}; }
+  }), async url => {
+    const response = await fetch(url + "/v1/ai/reply-recovery", {
+      method: "POST", headers: {
+        origin: STAGE_ORIGIN, authorization: "Bearer " + TOKEN,
+        "x-firebase-appcheck": TOKEN, "content-type": "application/json"
+      }, body: JSON.stringify(payload)
+    });
+    assert.equal(response.status, 404);
+  });
+  assert.equal(legacy, 0);
+  assert.equal(recovered, 0);
+});
+
+test("R2: new route cannot bypass egress, account entitlement, consumed App Check or exact origin", async () => {
+  const cases = [
+    { allowProvider: () => false, expected: 503 },
+    { authorizeAccount: async () => false, expected: 403 },
+    { verifyAppCheck: async () => ({ appId: "1:599679789981:web:d4d8743dbff0fe40af1d74",
+      alreadyConsumed: true }), expected: 401 },
+    { origin: "https://other.invalid", expected: 403 }
+  ];
+  for (const { expected, origin, ...override } of cases) {
+    let paid = 0, legacy = 0;
+    await withServer(deps({
+      attemptRecoveryEnabled: true,
+      handleRecoveryReply: async () => { paid++; throw Error("provider-must-not-run"); },
+      handleReply: async () => { legacy++; throw Error("provider-must-not-run"); },
+      ...override
+    }), async url => {
+      const response = await fetch(url + "/v1/ai/reply-recovery", {
+        method: "POST", headers: { origin: origin || STAGE_ORIGIN,
+          authorization: "Bearer " + TOKEN,
+          "x-firebase-appcheck": TOKEN, "content-type": "application/json"
+        }, body: JSON.stringify(payload)
+      });
+      assert.equal(response.status, expected);
+      assert.equal(paid, 0);
+      assert.equal(legacy, 0);
+    });
+  }
+});
+
+test("R2: new route is exact-match, OPTIONS CORS is allowed for signed staging origin", async () => {
+  let hits = 0;
+  await withServer(deps({
+    attemptRecoveryEnabled: true,
+    handleRecoveryReply: async () => { hits++; return {}; }
+  }), async url => {
+    const options = { method: "POST", headers: {
+      origin: STAGE_ORIGIN, authorization: "Bearer " + TOKEN,
+      "x-firebase-appcheck": TOKEN, "content-type": "application/json"
+    }, body: JSON.stringify(payload) };
+    assert.equal((await fetch(url + "/v1/ai/reply-recovery?tracking=true",
+      options)).status, 404);
+    const preflight = await fetch(url + "/v1/ai/reply-recovery", {
+      method: "OPTIONS", headers: { origin: STAGE_ORIGIN }
+    });
+    assert.equal(preflight.status, 204);
+    assert.equal(preflight.headers.get("access-control-allow-origin"), STAGE_ORIGIN);
+    assert.equal(hits, 0);
+  });
+});
+
+test("R2: missing recovery handler fails closed without falling back to legacy", async () => {
+  let calls=0;
+  await withServer(deps({attemptRecoveryEnabled:true,handleReply:async()=>{calls++;return {};}}),async url=>{
+    const response=await fetch(url+"/v1/ai/reply-recovery",{
+      method:"POST",headers:{origin:STAGE_ORIGIN,authorization:"Bearer "+TOKEN,
+        "x-firebase-appcheck":TOKEN,"content-type":"application/json"},body:JSON.stringify(payload)
+    });
+    assert.equal(response.status,503);
+    assert.deepEqual(await response.json(),{error:"unavailable"});
+  });
+  assert.equal(calls,0);
+});
+
+test("explicit hosted prototype launch requires owner manifest, approved exact source and provider-free environment",()=>{
+  const {verifyPrototypeLaunch}=require("./index.cjs");
+  const {PROTOTYPE_FLAGS}=require("../../scripts/staging-release-guard.cjs");
+  const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
+  const hash=data=>crypto.createHash("sha256").update(data).digest("hex");
+  const root=path.resolve(__dirname,"../..");
+  const source="a".repeat(40),rules="tests/staging/firestore.prototype-isolation.candidate.rules";
+  const manifest={profile:"prototype-isolated-v1",deployable:false,sourceHead:source,
+    publicConfigKind:"owner-public-config",publicConfigSha256:"b".repeat(64),
+    distSha256:"c".repeat(64),distFiles:5,toolchain:{node:"v22.23.5",npm:"10.9.9"},
+    flags:PROTOTYPE_FLAGS,rulesPath:rules,rulesConfigPath:"firebase.prototype-rules.json"};
+  for(const [field,file] of Object.entries({rulesSha256:rules,rulesConfigSha256:"firebase.prototype-rules.json",hostingConfigSha256:"firebase.staging.json",
+    railwayEntrySha256:"server/railway/index.cjs",railwayCandidateSha256:"server/railway/accountRuntimeCandidate.cjs",
+    lockSha256:"package-lock.json",serverPackageSha256:"server/package.json",serverLockSha256:"server/package-lock.json"}))
+    manifest[field]=hash(fs.readFileSync(path.join(root,file)));
+  const env={RAILWAY_GIT_COMMIT_SHA:source,REFLECT_PROTOTYPE_RELEASE_APPROVED_SHA:source,
+    REFLECT_AI_APPROVED_PROJECT:"reflect-ai-staging",REFLECT_AI_APP_CHECK_APP_ID:"1:599679789981:web:d4d8743dbff0fe40af1d74",
+    REFLECT_AI_ALLOWED_ORIGIN:STAGE_ORIGIN};
+  const withManifest=m=>{const raw=JSON.stringify(m);return {...env,REFLECT_PROTOTYPE_RELEASE_MANIFEST:raw,
+    REFLECT_PROTOTYPE_RELEASE_MANIFEST_SHA256:hash(raw)};};
+  const good=withManifest(manifest);
+  assert.equal(verifyPrototypeLaunch(good,"v22.23.5"),source);
+  for(const bad of [{...good,REFLECT_XAI_KEY:""},{...good,REFLECT_AI_ENABLED:"yes"},
+    {...good,REFLECT_PROTOTYPE_RELEASE_APPROVED_SHA:undefined},{...good,RAILWAY_GIT_COMMIT_SHA:"b".repeat(40)},
+    {...good,REFLECT_PROTOTYPE_RELEASE_MANIFEST_SHA256:"0".repeat(64)},
+    withManifest({...manifest,publicConfigKind:"synthetic-ci"}),withManifest({...manifest,rulesSha256:"0".repeat(64)}),
+    withManifest({...manifest,rulesConfigSha256:"0".repeat(64)}),
+    withManifest({...manifest,rulesConfigPath:"server/hosted/firebase.json"}),
+    withManifest({...manifest,serverLockSha256:"0".repeat(64)}),
+    withManifest({...manifest,flags:{...PROTOTYPE_FLAGS,VITE_ENABLE_REFLECT_RAILWAY_AI:"true"}})])
+    assert.throws(()=>verifyPrototypeLaunch(bad,"v22.23.5"),/^Error: prototype-launch-refused$/);
+  assert.throws(()=>verifyPrototypeLaunch(good,"v25.2.1"),/prototype-launch-refused/);
+});
+test("hosted isolated route allowlist denies all preview, recovery and provider routes before dispatch",async()=>{
+  const {createPrototypeHostedListener}=require("./index.cjs");
+  const seen=[];
+  const listener=createPrototypeHostedListener((req,res)=>{seen.push(req.url);res.writeHead(204);res.end();});
+  const probe=async(url,method="POST")=>{
+    const res={writeHead(status){this.status=status;},end(){}};
+    await listener({url,method,headers:{origin:STAGE_ORIGIN}},res);
+    return res.status;
+  };
+  for(const url of ["/v1/privacy/context-preview","/v1/ai/session-memory-preview","/v1/ai/attempt-status",
+    "/v1/ai/reply","/v1/ai/reply-recovery","/v1/ai/session-memory-reply","/v1/privacy/context-consent?x=1","/v1/ai/diagnostics"]){
+    assert.equal(await probe(url),404,url);assert.equal(await probe(url,"OPTIONS"),404,url);
+  }
+  assert.deepEqual(seen,[]);
+  assert.equal(await probe("/healthz","GET"),204);
+  for(const url of ["/v1/privacy/context-consent","/v1/privacy/session-deletion","/v1/ai/goal-acceptance"]){
+    assert.equal(await probe(url),204);assert.equal(await probe(url,"OPTIONS"),204);
+    assert.equal(await probe(url,"GET"),404);
+  }
+  assert.equal(seen.length,7);
+  console.log("C1_S3_PROTOTYPE_HOSTED_LAUNCH_CONTRACT_PASS");
+});
+
+test("synthetic AI candidate exposes recovery and approved memory only, not legacy or provider diagnostics",async()=>{
+  const {createSyntheticAiHostedListener}=require("./index.cjs");
+  const seen=[];
+  const listener=createSyntheticAiHostedListener((req,res)=>{seen.push(req.url);res.writeHead(204);res.end();});
+  async function probe(url,method="POST"){
+    const res={writeHead(status){this.status=status;},end(){}};
+    await listener({url,method,headers:{origin:STAGE_ORIGIN}},res);
+    return res.status;
+  }
+  for(const url of ["/v1/ai/reply","/v1/ai/provider-diagnostics","/v1/privacy/context-preview",
+    "/v1/ai/reply-recovery?x=1","/v1/ai/session-memory-reply/","/v1/ai/unknown"]){
+    assert.equal(await probe(url),404,url);
+    assert.equal(await probe(url,"OPTIONS"),404,url);
+  }
+  assert.deepEqual(seen,[]);
+  assert.equal(await probe("/healthz","GET"),204);
+  for(const url of ["/v1/privacy/session-deletion","/v1/privacy/context-consent","/v1/ai/goal-acceptance",
+    "/v1/ai/diagnostics","/v1/ai/attempt-status","/v1/ai/reply-recovery",
+    "/v1/ai/session-memory-preview","/v1/ai/session-memory-reply"]){
+    assert.equal(await probe(url),204,url);
+    assert.equal(await probe(url,"OPTIONS"),204,url);
+    assert.equal(await probe(url,"GET"),404,url);
+  }
+  assert.equal(seen.length,17);
+  console.log("C1_S3_SYNTHETIC_AI_HTTP_BOUNDARY_PASS");
+});
+
+test("synthetic AI owner artifact identity binds distinct profile, exact source and bytes without launch authority",()=>{
+ const {verifySyntheticAiOwnerArtifact,verifyPrototypeLaunch,verifySyntheticAiLaunch,isSyntheticAiLaunchApproval}=require("./index.cjs");
+ const {SYNTHETIC_AI_FLAGS}=require("../../scripts/staging-release-guard.cjs");
+ const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
+ const hash=data=>crypto.createHash("sha256").update(data).digest("hex");
+ const root=path.resolve(__dirname,"../.."),source="a".repeat(40);
+ const rules="tests/staging/firestore.prototype-isolation.candidate.rules";
+ const manifest={profile:"synthetic-ai-qa-v1",deployable:false,sourceHead:source,
+  publicConfigKind:"owner-public-config",publicConfigSha256:"b".repeat(64),
+  distSha256:"c".repeat(64),distFiles:5,toolchain:{node:"v22.23.5",npm:"10.9.9"},
+  flags:SYNTHETIC_AI_FLAGS,rulesPath:rules,rulesConfigPath:"firebase.prototype-rules.json"};
+ for(const [field,file] of Object.entries({rulesSha256:rules,rulesConfigSha256:"firebase.prototype-rules.json",
+  hostingConfigSha256:"firebase.staging.json",railwayEntrySha256:"server/railway/index.cjs",
+  railwayCandidateSha256:"server/railway/accountRuntimeCandidate.cjs",lockSha256:"package-lock.json",
+  serverPackageSha256:"server/package.json",serverLockSha256:"server/package-lock.json"}))
+  manifest[field]=hash(fs.readFileSync(path.join(root,file)));
+ const env={RAILWAY_GIT_COMMIT_SHA:source,REFLECT_SYNTHETIC_AI_RELEASE_APPROVED_SHA:source,
+  REFLECT_AI_APPROVED_PROJECT:"reflect-ai-staging",REFLECT_AI_APP_CHECK_APP_ID:"1:599679789981:web:d4d8743dbff0fe40af1d74",
+  REFLECT_AI_ALLOWED_ORIGIN:STAGE_ORIGIN};
+ const bind=m=>{const raw=JSON.stringify(m);return {...env,REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST:raw,
+  REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256:hash(raw)};};
+ const good=bind(manifest);
+ assert.equal(verifySyntheticAiOwnerArtifact(good,"v22.23.5"),source);
+ assert.throws(()=>verifyPrototypeLaunch({...good,REFLECT_PROTOTYPE_RELEASE_APPROVED_SHA:source,
+  REFLECT_PROTOTYPE_RELEASE_MANIFEST:good.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST,
+  REFLECT_PROTOTYPE_RELEASE_MANIFEST_SHA256:good.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256},"v22.23.5"),/prototype-launch-refused/);
+ for(const bad of [{...good,REFLECT_SYNTHETIC_AI_RELEASE_APPROVED_SHA:undefined},
+  {...good,RAILWAY_GIT_COMMIT_SHA:"f".repeat(40)},{...good,REFLECT_XAI_KEY:""},
+  {...good,REFLECT_AI_ENABLED:"yes"},{...good,REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256:"0".repeat(64)},
+  bind({...manifest,publicConfigKind:"synthetic-ci"}),bind({...manifest,deployable:true}),
+  bind({...manifest,railwayCandidateSha256:"0".repeat(64)}),bind({...manifest,profile:"prototype-isolated-v1"}),
+  bind({...manifest,flags:{...SYNTHETIC_AI_FLAGS,VITE_ENABLE_REFLECT_AI_RECOVERY:"false"}})])
+  assert.throws(()=>verifySyntheticAiOwnerArtifact(bad,"v22.23.5"),/synthetic-ai-artifact-refused/);
+ console.log("C1_S3_SYNTHETIC_AI_OWNER_ARTIFACT_IDENTITY_PASS");
+ const now=Date.UTC(2026,11,8);
+ const scope={sourceHead:source,manifestSha256:good.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256,
+  uid:"fixture-owner",bodySha256:["d".repeat(64)],expiresAtMs:now+60000};
+ const launch=s=>{const raw=JSON.stringify(s);return {...good,REFLECT_SYNTHETIC_AI_XAI_KEY:"fixture-never-used",
+  REFLECT_SYNTHETIC_AI_LAUNCH_SCOPE:raw,REFLECT_SYNTHETIC_AI_APPROVED_SCOPE_SHA256:hash(raw)};};
+ const approved=launch(scope),verified=verifySyntheticAiLaunch(approved,"v22.23.5",now);
+ assert.equal(verified.source,source);
+ assert.equal(isSyntheticAiLaunchApproval(verified),true);
+ assert.equal(isSyntheticAiLaunchApproval({...verified}),false);
+ assert.ok(Object.isFrozen(verified.scope.bodySha256));
+ for(const bad of [good,{...approved,REFLECT_SYNTHETIC_AI_APPROVED_SCOPE_SHA256:"0".repeat(64)},
+  {...approved,REFLECT_XAI_KEY:""}, {...approved,FIRESTORE_EMULATOR_HOST:""},
+  launch({...scope,sourceHead:"f".repeat(40)}),launch({...scope,manifestSha256:"f".repeat(64)}),
+  launch({...scope,expiresAtMs:now}),launch({...scope,expiresAtMs:now+3600001}),
+  launch({...scope,bodySha256:[]}),launch({...scope,bodySha256:["d".repeat(64),"d".repeat(64)]}),
+  launch({...scope,unexpected:true})])
+  assert.throws(()=>verifySyntheticAiLaunch(bad,"v22.23.5",now),/synthetic-ai-launch-refused/);
+ const persistent={sourceHead:source,manifestSha256:good.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256,
+  uid:"fixture-owner",mode:"owner-on-demand-v1"};
+ const verifiedPersistent=verifySyntheticAiLaunch(launch(persistent),"v22.23.5",now);
+ assert.deepEqual(verifiedPersistent.scope,{uid:"fixture-owner",mode:"owner-on-demand-v1"});
+ assert.ok(Object.isFrozen(verifiedPersistent.scope));
+ assert.equal(isSyntheticAiLaunchApproval(verifiedPersistent),true);
+ assert.equal(isSyntheticAiLaunchApproval({...verifiedPersistent}),false);
+ assert.deepEqual(verifySyntheticAiLaunch(launch(persistent),"v22.23.5",now+86400000).scope,verifiedPersistent.scope);
+ for(const bad of [launch({...persistent,uid:"*"}),launch({...persistent,mode:"unknown"}),
+  launch({...persistent,expiresAtMs:now+60000}),launch({...persistent,bodySha256:[]}),
+  launch({...persistent,sourceHead:"f".repeat(40)}),launch({...persistent,manifestSha256:"f".repeat(64)}),
+  {...launch(persistent),REFLECT_SYNTHETIC_AI_APPROVED_SCOPE_SHA256:"0".repeat(64)},
+  {...launch(persistent),FIREBASE_APPCHECK_DEBUG_TOKEN:""},
+  {...launch(persistent),REFLECT_XAI_KEY:""}])
+  assert.throws(()=>verifySyntheticAiLaunch(bad,"v22.23.5",now),/synthetic-ai-launch-refused/);
+ // Staging owner grant stays identical across ordinary code releases.
+ const unchanged=launch(persistent);
+ const nextSource="e".repeat(40);
+ const nextEnv={...unchanged,RAILWAY_GIT_COMMIT_SHA:nextSource};
+ const next=verifySyntheticAiLaunch(nextEnv,"v22.23.5",now+86400000);
+ assert.equal(next.source,nextSource);
+ assert.deepEqual(next.scope,verifiedPersistent.scope);
+ assert.equal(isSyntheticAiLaunchApproval(next),true);
+ assert.throws(()=>verifySyntheticAiOwnerArtifact(nextEnv,"v22.23.5"),/synthetic-ai-artifact-refused/);
+ assert.throws(()=>verifySyntheticAiLaunch({...approved,RAILWAY_GIT_COMMIT_SHA:nextSource},"v22.23.5",now),/synthetic-ai-launch-refused/);
+ // Simulate the recorded historical code/lock bytes of an earlier release.
+ const historical=bind({...manifest,railwayEntrySha256:"1".repeat(64),railwayCandidateSha256:"2".repeat(64),
+  lockSha256:"3".repeat(64),serverPackageSha256:"4".repeat(64),serverLockSha256:"5".repeat(64)});
+ const anchor=(m)=>{const raw=JSON.stringify({...persistent,manifestSha256:m.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256});
+  return {...m,RAILWAY_GIT_COMMIT_SHA:nextSource,REFLECT_SYNTHETIC_AI_XAI_KEY:"fixture-never-used",
+   REFLECT_SYNTHETIC_AI_LAUNCH_SCOPE:raw,REFLECT_SYNTHETIC_AI_APPROVED_SCOPE_SHA256:hash(raw)};};
+ assert.equal(verifySyntheticAiLaunch(anchor(historical),"v22.23.5",now).source,nextSource);
+ for(const field of ["rulesSha256","rulesConfigSha256","hostingConfigSha256"]){
+  assert.throws(()=>verifySyntheticAiLaunch(anchor(bind({...manifest,[field]:"0".repeat(64)})),"v22.23.5",now),/synthetic-ai-launch-refused/);
+ }
+ for(const bad of [{...nextEnv,REFLECT_AI_APPROVED_PROJECT:"production"},
+  {...nextEnv,REFLECT_AI_ALLOWED_ORIGIN:"https://example.com"},
+  {...nextEnv,REFLECT_AI_APP_CHECK_APP_ID:"wrong"},
+  {...nextEnv,REFLECT_XAI_OUTBOUND_ENABLED:"yes"},
+  {...nextEnv,RAILWAY_GIT_COMMIT_SHA:""},
+  {...nextEnv,REFLECT_SYNTHETIC_AI_RELEASE_APPROVED_SHA:nextSource},
+  {...nextEnv,REFLECT_SYNTHETIC_AI_XAI_KEY:undefined,REFLECT_XAI_KEY:""},
+  anchor(bind({...manifest,publicConfigKind:"synthetic-ci"})),
+  anchor(bind({...manifest,railwayEntrySha256:"not-a-hash"})),
+  anchor(bind({...manifest,flags:{...SYNTHETIC_AI_FLAGS,VITE_ENABLE_REFLECT_AI_RECOVERY:"false"}}))]){
+  assert.throws(()=>verifySyntheticAiLaunch(bad,"v22.23.5",now),/synthetic-ai-launch-refused/);
+ }
+ assert.throws(()=>verifySyntheticAiLaunch(nextEnv,"v25.2.1",now),/synthetic-ai-launch-refused/);
+ console.log("C1_STAGING_PERSISTENT_OWNER_RELEASE_PASS");
+ console.log("C1_S3_OWNER_ON_DEMAND_LAUNCH_SCOPE_PASS");
+ console.log("C1_S3_SYNTHETIC_AI_LAUNCH_SCOPE_PASS");
+});
+
+test("A4 gateway exposes only whitelisted local capacity category, no limits or balance",async()=>{
+ const {CAPACITY_CODES,failCapacity}=require("../ai/policy.cjs");
+ for(const category of CAPACITY_CODES){
+  await withServer(deps({handleReply:async()=>failCapacity(category)}),async url=>{
+   const response=await send(url);
+   assert.equal(response.status,429);assert.deepEqual(await response.json(),{error:category});
+  });
+ }
 });

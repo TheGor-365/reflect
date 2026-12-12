@@ -112,15 +112,18 @@ export function planNoteRevision(note, {
 }
 
 export async function saveNoteRevision({
-  userId, noteId, entryIndex, title, text, expectedVersion, editId
+  userId, noteId, entryIndex, title, text, expectedVersion, editId, assertCurrent = () => {}
 }) {
   if (!db || !userId || !noteId) {
     throw new Error('Нет подключения к личному дневнику. Изменения не отправлены.');
   }
+  assertCurrent();
   const noteRef = doc(db, 'artifacts/' + appId + '/users/' + userId + '/diaryNotes', noteId);
   let confirmed;
   await runTransaction(db, async transaction => {
+    assertCurrent();
     const snapshot = await transaction.get(noteRef);
+    assertCurrent();
     if (!snapshot.exists()) {
       throw new Error('Заметка отсутствует. Ничего не перезаписано.');
     }

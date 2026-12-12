@@ -127,6 +127,7 @@ async function runBrowserSuite() {
     await first.goto(BASE, { waitUntil: "domcontentloaded" });
     await profile(first, "Synthetic Alpha");
     const firstUid = await uidInSidebar(first);
+    await require('./account-auto-browser.cjs').runAccountAutoBrowser(firstContext,{base:BASE});
 
     // Stage 02E: content-first journal defaults and growth cap.
     if (await first.getByRole("searchbox", { name: "Поиск по дневнику" }).count()) {
@@ -249,6 +250,8 @@ async function runBrowserSuite() {
     // Stage 03B: owner explicitly confirms plaintext local export, then
     // verify downloaded JSON covers all current UID-scoped collections.
     // Never print a private archive, user text, token, download path or code.
+    const dialogVisual=require("./visual-s5.cjs");
+    await dialogVisual.runVisualAccountDialogMatrix(first);
     await first.getByRole("button", { name: "Аккаунт и вход" }).click();
     // Stage 03C: no white second page rail, only the themed internal modal.
     // The close button must remain reachable even at the bottom of the card.
@@ -349,6 +352,7 @@ async function runBrowserSuite() {
     }
 
     console.log("PASS: R10 memory archive stays inspection-only");
+    await dialogVisual.captureOpenDialogWidths(first,first.getByRole("dialog",{name:"Ваш аккаунт",exact:true}),"archive-inspection",recoverySummary.getByText("Структура архива проверена",{exact:true}));
 
     // Legacy restore compatibility is tested using synthetic demo data.
     const legacyCollections = [
@@ -391,6 +395,7 @@ async function runBrowserSuite() {
       name: "Восстановить отсутствующие записи в тестовой среде"
     }).click();
     await first.getByText(/Создано отсутствующих документов: 1/).waitFor({ timeout: 30000 });
+    await dialogVisual.captureOpenDialogWidths(first,first.getByRole("dialog",{name:"Ваш аккаунт",exact:true}),"archive-restored",first.getByText(/Создано отсутствующих документов: 1/));
     await first.getByRole("button", { name: "Закрыть", exact: true }).click();
     await first.locator(".reflect-journal-card p.whitespace-pre-wrap")
       .filter({ hasText: "Synthetic alpha journal entry" }).first()
@@ -437,6 +442,7 @@ async function runBrowserSuite() {
     }).count()) {
       throw new Error("Cross-UID restore action was incorrectly enabled");
     }
+    await dialogVisual.captureOpenDialogWidths(second,second.getByRole("dialog"),"archive-foreign-rejected",second.getByRole("alert").filter({hasText:"другому UID"}));
     await second.getByRole("button", { name: "Закрыть", exact: true }).click();
     console.log("PASS: foreign UID archive fails closed without a restore action");
     console.log("PASS: separate guest UID export contains no first-owner records");
@@ -463,6 +469,9 @@ async function runBrowserSuite() {
       .waitFor({ timeout: 30000 });
     await thirdContext.close();
     console.log("PASS: linked account signs in from another browser and restores journal");
+
+    // S5 additional four-way visual matrix; reuse the already prepared synthetic journal.
+    await require('./visual-s5.cjs').runVisualS5(first);
 
     // Real mobile UI behavior, entirely against synthetic Firebase emulators.
     await first.setViewportSize({ width: 390, height: 844 });
@@ -553,6 +562,7 @@ async function runBrowserSuite() {
     if (await first.getByRole("button", { name: "Отправить сообщение" }).isEnabled()) {
       throw new Error("AI send is unexpectedly enabled without secure backend");
     }
+    await require("./visual-s5.cjs").runVisualStateMatrix(first,"composer");
     await first.getByRole("button", { name: "Сохранить текст в дневник" }).click();
     await first.getByRole("status").getByText("Сохранено").waitFor({ timeout: 30000 });
     await dock.getByRole("button", { name: "Дневник" }).click();
@@ -625,6 +635,7 @@ async function runBrowserSuite() {
       .getAttribute("aria-pressed") !== "true") {
       throw new Error("Goal pause status was not restored");
     }
+    await require("./visual-s5.cjs").runVisualStateMatrix(first,"goal");
     await second.locator(".reflect-side-nav")
       .getByRole("button", { name: "Цели" }).click();
     await second.getByRole("heading", { name: "Ваши цели" }).waitFor();
@@ -832,12 +843,81 @@ async function runBrowserSuite() {
     if (await history.locator(".reflect-journal-version").count() !== 2) {
       throw new Error("Note revision history must preserve original and current versions");
     }
+    // S5 saved session fixture: exactly one synthetic record, only in the
+    // authenticated local demo; never send a provider request or alter Rules.
+    verifyEmulatorProcess();
+    if (!/^[A-Za-z0-9_-]+$/.test(firstUid) || await uidInSidebar(recovered) !== firstUid) {
+      throw new Error("Synthetic saved session owner mismatch");
+    }
+    const savedTitle = "Synthetic saved session visual QA";
+    const savedUrl = "http://127.0.0.1:18081/v1/projects/demo-reflect-auth-qa/databases/(default)/documents/" +
+      "artifacts/reflect-8fdc8/users/" + firstUid + "/sessions/synthetic-s5-visual";
+    const savedToken = await recovered.evaluate(async () => {
+      const { auth } = await import("/src/firebase/config.js");
+      return auth.currentUser?.getIdToken();
+    });
+    if (!savedToken) throw new Error("Missing synthetic saved session token");
+    const string = value => ({stringValue:value});
+    const stamp = value => ({timestampValue:value});
+    const turn = (id,role,content,timestamp) => ({mapValue:{fields:{id:string(id),role:string(role),content:string(content),timestamp:stamp(timestamp)}}});
+    const savedHeaders = {Authorization:"Bearer "+savedToken,"content-type":"application/json"};
+    const saved = await fetch(savedUrl+"?currentDocument.exists=false", {
+      method:"PATCH", headers:savedHeaders, signal:AbortSignal.timeout(15000),
+      body:JSON.stringify({fields:{title:string(savedTitle),createdAt:stamp("2026-11-10T12:00:00Z"),
+        chatHistory:{arrayValue:{values:[turn("synthetic-u","user","Synthetic saved question","2026-11-10T12:00:00Z"),
+          turn("synthetic-a","assistant","Synthetic saved response","2026-11-10T12:01:00Z")]}}}})
+    });
+    if (!saved.ok) throw new Error("Synthetic saved session create failed: HTTP "+saved.status);
+    try {
+      const visual=require("./visual-s5.cjs");
+      await visual.runVisualSavedSessionMatrix(recovered,savedTitle);
+      // Reuse the V1 fixture contract from Recommendations.test.jsx.
+      // This is persisted synthetic output, NOT a provider response.
+      const array=values=>({arrayValue:{values}});
+      const map=fields=>({mapValue:{fields}});
+      // Long response exercises the actual chronology full-text dialog.
+      // Preserve the existing prefix used by the recommendation source check.
+      const longResponse="Synthetic saved response. "+"Synthetic text for full chronology display and keyboard focus. ".repeat(4).trim();
+      const reply=turn("synthetic-a","assistant",longResponse,"2026-11-10T12:01:00Z");
+      reply.mapValue.fields.interaction=map({
+        version:string("reflect.interaction.v1"),intent:string("plan"),stage:string("synthesize"),
+        clarifyingQuestion:string(""),insights:array([]),unknowns:array([]),safetyFlags:array([]),
+        recommendationCandidates:array([map({
+          title:string("Synthetic recommendation visual QA"),
+          rationale:string("Synthetic source-linked recommendation for visual acceptance only."),
+          sourceRefs:array([string("current-message")])
+        })]),goalCandidates:array([]),sourceRefs:array([string("current-message")])
+      });
+      const populated=await fetch(savedUrl+"?updateMask.fieldPaths=chatHistory&currentDocument.exists=true",{
+        method:"PATCH",headers:savedHeaders,signal:AbortSignal.timeout(15000),
+        body:JSON.stringify({fields:{chatHistory:array([
+          turn("synthetic-u","user","Synthetic saved question","2026-11-10T12:00:00Z"),reply
+        ])}})
+      });
+      if(!populated.ok)throw new Error("Synthetic recommendation fixture update failed: HTTP "+populated.status);
+      await visual.runVisualPopulatedRecommendationMatrix(recovered,savedTitle);
+      await visual.runVisualGenericDialogMatrix(recovered,savedTitle,longResponse);
+      await require("./intellectual-cycle.cjs").runIntellectualCycle(recovered,{
+        uid:firstUid,headers:savedHeaders,uidInSidebar
+      });
+    } finally {
+      const removed = await fetch(savedUrl,{method:"DELETE",headers:savedHeaders,signal:AbortSignal.timeout(15000)});
+      if (!removed.ok) throw new Error("Synthetic saved session cleanup failed: HTTP "+removed.status);
+    }
     await recoveredContext.close();
     await recoveryContext.close();
     console.log("PASS: Firestore persisted authored title and immutable original history after same-UID reload");
 
     await secondContext.close();
     await firstContext.close();
+    await require('./account-deletion-browser.cjs').runDeletionBrowserSuite(browser,{protectBrowser,profile,uidInSidebar});
+    await require('./consent-recovery-browser.cjs').runConsentRecovery(browser,{protectBrowser,base:BASE});
+    await require('./reply-identity-browser.cjs').runReplyIdentityBrowser(browser,{protectBrowser,base:BASE});
+    await require('./mixed-identity-browser.cjs').runMixedIdentityBrowser(browser,{protectBrowser,base:BASE});
+    await require('./derived-identity-browser.cjs').runDerivedIdentityBrowser(browser,{protectBrowser,base:BASE});
+    await require('./mode-choice-browser.cjs').runModeChoiceBrowser(browser,{protectBrowser,base:BASE});
+    await require('./history-mode-choice-browser.cjs').runHistoryModeChoiceBrowser(browser,{protectBrowser,base:BASE});
+    await require('./visual-s5.cjs').runPrototypeExportBrowser(browser,{protectBrowser,profile,uidInSidebar,base:BASE});
     console.log("PASS: synthetic anonymous UID persists across reload");
     console.log("PASS: synthetic profile and journal survive reload");
     console.log("PASS: second browser has independent UID and no first-user records");

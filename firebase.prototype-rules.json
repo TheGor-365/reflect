@@ -1,0 +1,5 @@
+{
+  "firestore": {
+    "rules": "tests/staging/firestore.prototype-isolation.candidate.rules"
+  }
+}

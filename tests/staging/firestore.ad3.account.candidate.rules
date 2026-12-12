@@ -1,0 +1,60 @@
+// AD.3 account/session and R139 memory boundary composition. Emulator only; never deploy directly.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function own(uid) {
+      return request.auth != null && request.auth.uid == uid
+        && !exists(/databases/$(database)/documents/_reflectAiPrivate/reflect-8fdc8/accountRevocations/$(uid));
+    }
+    function notRevoked(uid, sid) {
+      let guard = /databases/$(database)/documents/_reflectAiPrivate/reflect-8fdc8/attemptOwners/$(uid)/sessions/$(sid);
+      return !exists(guard) || get(guard).data.get('provenanceRevoked', true) == false;
+    }
+    function memoryNotFenced(uid) {
+      return !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(uid)/memoryControl/erasure)
+        && !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(uid)/memoryControl/sourceCleanup);
+    }
+    match /_reflectAiPrivate/{document=**} {
+      allow read, write: if false;
+    }
+    match /artifacts/reflect-8fdc8/users/{uid} {
+      allow read, write: if own(uid);
+      // Exclude protected kinds from the recursive allow: an overlapping
+      // allow would bypass the more specific account/session/memory rules.
+      match /{kind}/{document=**} {
+        allow read, write: if !(kind in ['sessions','memoryControl','memoryTopics','memoryEvents','memoryProjections']) && own(uid);
+      }
+      // R139 read-only derived scope, now also subject to AD3 account revocation.
+      match /memoryControl/erasure {
+        allow get: if own(uid);
+      }
+      match /memoryControl/sourceCleanup {
+        allow get: if own(uid);
+      }
+      match /memoryTopics/{topicId} {
+        allow get, list: if own(uid) && memoryNotFenced(uid);
+      }
+      match /memoryEvents/{eventId} {
+        allow get, list: if own(uid) && memoryNotFenced(uid);
+      }
+      match /memoryProjections/{projectionId} {
+        allow get, list: if own(uid) && memoryNotFenced(uid);
+      }
+      match /sessions/{sid} {
+        allow read: if own(uid);
+        allow create, update: if own(uid) && notRevoked(uid, sid);
+        allow delete: if false;
+      }
+      // Parent deletion is not recursive. Fence historical descendants
+      // using the same durable source tombstone, even if the parent is absent.
+      // Preserve active-source reads; writes still require separate inventory.
+      match /sessions/{sid}/{child}/{document=**} {
+        allow read: if own(uid) && notRevoked(uid, sid);
+        allow write: if false;
+      }
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

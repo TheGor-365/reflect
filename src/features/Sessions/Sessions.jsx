@@ -1,30 +1,35 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { Timestamp } from 'firebase/firestore';
 import { db, appId } from '../../firebase/config';
 import { AI_SESSION_ENABLED, getAnalysisFromAI } from '../../api/reflectAssistantService';
 import { railwayAiRecoveryEnabled } from '../../api/reflectRailwayService';
 import ReplyRecoveryPanel from './ReplyRecoveryPanel';
+import { AI_CAPACITY_EXPLANATIONS } from '../../api/aiCapacityErrors';
 import SessionDeleteDialog from './SessionDeleteDialog';
 import { deleteOwnerSession } from './sessionDeletion';
 import { createDurableSession, appendDurableTurn } from './sessionPersistence';
 import SessionModePicker from './SessionModePicker';
+import { manualModeSuggestion } from './manualModeSuggestion';
 import SessionToolsMenu, { SessionToolPanel } from './SessionToolsMenu';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
-import { ACCOUNT_MODE, normalizedSessionMode, turnModeFields }
+import { ACCOUNT_MODE, AUTO_MODE, normalizedSessionMode, turnModeFields }
   from './sessionModeModel';
 import ChatMessage from './ChatMessage';
+import useSessionReplyIdentities from './useSessionReplyIdentities';
+import { SessionLastReplyIdentity } from '../../components/common/AIReplyIdentity';
 import SessionEvidenceLedger from './SessionEvidenceLedger';
 import SessionReadinessPanel from './SessionReadinessPanel';
 import SessionWorkProgress from './SessionWorkProgress';
 import SessionMemoryReview from './SessionMemoryReview';
 import { sessionMemoryReplyUiEnabled, sendSessionMemoryReply }
   from '../../api/sessionMemoryReplyService';
-import { readOwnerContextLevel } from '../../api/ownerContextLevel';
+import { readOwnerSessionContext } from '../../api/ownerContextLevel';
 import SessionLibrary from './SessionLibrary';
 import { isArchivedRecord } from '../Archive/archiveSelectors';
 import { sessionDisplayTitle } from '../Diary/diaryPresentation';
 import SessionComposer from './SessionComposer';
 import SessionReturnCheckIn from './SessionReturnCheckIn';
+import { buildGoalReviewRequest } from './goalReview';
 import { applyRecommendationDecision } from './recommendationDecisions';
 import { saveHypothesisReview } from './hypothesisReviews';
 import { hypothesisReviewKey } from './hypothesisReviewModel';
@@ -32,13 +37,18 @@ import { newGoalId } from '../Goals/goalOperations';
 import ProtectedDraftControls from '../../components/common/ProtectedDraftControls';
 import InfoCard from '../../components/common/InfoCard';
 import { useEntrySave } from '../../hooks/useEntrySave';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import { BookOpen, BarChart2, MessageSquareText, ShieldCheck } from 'lucide-react';
 
 const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId, setCurrentSessionId, onStartNewSession, onOpenJourney, onOpenGoals, onOpenRecommendations, focusTurnId, returnGoalIntent = null,
   libraryRequested = false, onCloseLibrary, onOpenLibrary, onSetArchived }) => {
   const [userInput, setUserInput] = useState('');
   const [composerFocusRequest, setComposerFocusRequest] = useState(0);
-  const [ownerContextLevel, setOwnerContextLevel] = useState(null);
+  const [contextPreference, setContextPreference] = useState(null);
+  const ownerContext = contextPreference?.userId === userId &&
+    contextPreference?.sessionId === currentSessionId ? contextPreference.value : null;
+  const ownerContextLevel = ownerContext?.contextLevel ?? null;
   const [newSessionMode, setNewSessionMode] = useState(ACCOUNT_MODE);
   const [sessionModeEcho, setSessionModeEcho] = useState(null);
   const [modeDraftScope, setModeDraftScope] = useState(null);
@@ -46,6 +56,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
   const [showLibrary, setShowLibrary] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const deletionPending = useRef(null);
   const [deleteError, setDeleteError] = useState('');
   const [navigationWarning, setNavigationWarning] = useState('');
   const [isLoading, setIsLoading] = useState(false);
@@ -70,6 +81,29 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
   const [openingSession, setOpeningSession] = useState(null);
   const ownerRef = useRef(userId);
   ownerRef.current = userId;
+  const ownerScope = useOwnerDeletionScope();
+  const writerBinding = useMemo(() => ({userId, ownerScope}), [userId, ownerScope]);
+  const activeWriterBinding = useRef(writerBinding);
+  activeWriterBinding.current = writerBinding;
+  // Default runtime retains the established persistence flow; explicit
+  // workspace admission additionally rejects obsolete/unmounted bindings.
+  const currentWriter = () => ownerRef.current === userId &&
+    (ownerScope === undefined || activeWriterBinding.current === writerBinding) &&
+    ownerMutationOpen(ownerScope, userId);
+  const assertWriter = () => {
+    if (!currentWriter()) throw Error('account-admission-blocked');
+  };
+  const runSessionEffect = (operation, check = assertWriter) =>
+    runOwnerMutation(ownerScope, userId, () => {
+      assertWriter();
+      check();
+      return operation();
+    });
+  const sameSession = sessionId => activeScopeRef.current.userId === userId &&
+    activeScopeRef.current.currentSessionId === sessionId;
+  const requireSession = sessionId => {
+    if (!sameSession(sessionId)) throw Error('account-admission-blocked');
+  };
   const activeScopeRef = useRef({ userId, currentSessionId });
   activeScopeRef.current = { userId, currentSessionId };
 
@@ -85,16 +119,23 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     setSessionSaveError('');
     setDeleteTarget(null);
     setDeleteError('');
+    deletionPending.current = null;
     setIsDeleting(false);
-  }, [userId]);
+    sendLock.current = false;
+    setIsLoading(false);setSavingSession(false);
+    activeWriterBinding.current = writerBinding;
+    return () => {
+      if (activeWriterBinding.current === writerBinding) activeWriterBinding.current = null;
+    };
+  }, [writerBinding]);
 
   useEffect(() => {
     let active = true;
-    setOwnerContextLevel(null);
+    setContextPreference(null);
     if (userId && sessionMemoryReplyUiEnabled) {
-      readOwnerContextLevel(userId)
-        .then(level => { if (active) setOwnerContextLevel(level); })
-        .catch(() => { if (active) setOwnerContextLevel(null); });
+      readOwnerSessionContext(userId)
+        .then(value => { if (active) setContextPreference({userId, sessionId:currentSessionId, value}); })
+        .catch(() => { if (active) setContextPreference(null); });
     }
     return () => { active = false; };
   }, [userId, currentSessionId]);
@@ -164,13 +205,16 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     matched?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
   }, [focusTurnId, activeSession?.id, activeSession?.chatHistory]);
 
-  const handleSendMessage = async (e) => {
-    e.preventDefault();
+  const autoAvailable=Boolean(railwayAiRecoveryEnabled);
+  const modeSuggestion=autoAvailable&&!modeChangePending&&!isLoading&&!isArchivedRecord(activeSession)
+    ? manualModeSuggestion(userInput,effectiveSessionMode,ownerContext?.interactionMode):null;
+  const handleSendMessage = async (e, review = null, suggestedMode = null) => {
+    e?.preventDefault?.();
     if (isArchivedRecord(activeSession)) {
       setSendError('Сеанс находится в архиве. Восстановите его перед отправкой.');
       return;
     }
-    const message = userInput.trim();
+    const message = review ? review.message : userInput.trim();
     if (modeChangePending) {
       setSendError('Сначала сохраните выбранный режим сеанса. Grok не вызывался.');
       return;
@@ -179,9 +223,15 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       setSendError('Недопустимый режим сеанса. Проверьте настройки и повторите.');
       return;
     }
-    const turnMode = effectiveSessionMode;
+    // Recheck against the current draft; alternative applies to this turn.
+    if(suggestedMode!==null&&(review||!modeSuggestion||suggestedMode!==modeSuggestion.method))return;
+    let turnMode = suggestedMode??effectiveSessionMode;
+    if(turnMode===AUTO_MODE&&!autoAvailable){
+      setSendError('Авто недоступен в этом подключении. Выберите ручной режим. Сообщение не отправлено.');
+      return;
+    }
     if (!AI_SESSION_ENABLED || !message || isLoading || sendLock.current ||
-        !db || !userId || (!isNewSessionView && !activeSession)) return;
+        !db || !userId || (!isNewSessionView && !activeSession) || !currentWriter()) return;
     if (localMessages.length && sessionSaveError) {
       setSendError('Сначала восстановите сохранение предыдущего ответа Reflect.');
       return;
@@ -198,9 +248,36 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     // New request ID only on a deliberate send. NEVER retry a paid call
     // after a timeout, including if saving its response fails.
     const requestId = crypto.randomUUID();
+    const priorTurns = !isNewSessionView && Array.isArray(activeSession?.chatHistory) && activeSession.chatHistory.length > 0;
+    let ordinaryContext = null;
+    // Fresh server preferences before committing the intent; a stale screen
+    // must not silently switch a contextual send to the one-message route.
+    if (sessionMemoryReplyUiEnabled && (priorTurns || (autoAvailable&&turnMode===ACCOUNT_MODE))) {
+      try {
+        const policySessionId=isNewSessionView?'new':activeSession.id;
+        const policy = await runSessionEffect(() => readOwnerSessionContext(owner), () => requireSession(policySessionId));
+        assertWriter(); requireSession(policySessionId);
+        if (priorTurns && policy.sessionContextEnabled && activeSession.sessionContextEnabled !== false)
+          ordinaryContext = policy.contextLevel;
+        if(turnMode===ACCOUNT_MODE&&policy.interactionMode===AUTO_MODE)turnMode=AUTO_MODE;
+        setContextPreference({userId:owner,sessionId:policySessionId,value:policy});
+      } catch {
+        if (currentWriter()) setSendError('Не удалось подтвердить настройки контекста. Текст сохранён в поле ввода; запрос к Grok не отправлен.');
+        if (activeWriterBinding.current === writerBinding) {sendLock.current=false; if(currentWriter()) setIsLoading(false);}
+        return;
+      }
+    }
+    if (review && !ordinaryContext) {
+      setSendError('AI-анализ цели требует разрешённого контекста текущего сеанса. Запрос не отправлен.');
+      sendLock.current = false;
+      if (currentWriter()) setIsLoading(false);
+      return;
+    }
     const userTurn = {
       role: 'user', content: message,
+      ...(review ? {goalReview: review.goalReview} : {}),
       id: 'user-' + requestId, timestamp: Timestamp.now(),
+      ...(ordinaryContext ? {contextMode:'current-session'} : {}),
       ...turnModeFields(turnMode)
     };
     let durableSessionId = isNewSessionView ? null : activeSession.id;
@@ -209,45 +286,68 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       // leaves the text in the composer; there is no paid provider call.
       try {
         if (!durableSessionId) {
-          const created = await createDurableSession(owner, userTurn);
+          const created = await runSessionEffect(() => suggestedMode===null&&turnMode===effectiveSessionMode
+            ? createDurableSession(owner,userTurn)
+            : createDurableSession(owner,userTurn,effectiveSessionMode),
+            () => requireSession('new'));
           durableSessionId = created.id;
-          if (ownerRef.current === owner) {
+          if (currentWriter()) {
             setOpeningSession({
               userId: owner, id: durableSessionId,
               session: {
                 id: durableSessionId, title: created.title,
-                ...turnModeFields(turnMode),
+                ...turnModeFields(effectiveSessionMode),
                 chatHistory: [userTurn], recommendations: [], exercises: []
               }
             });
             setCurrentSessionId(durableSessionId);
           }
         } else {
-          await appendDurableTurn(owner, durableSessionId, userTurn);
+          await runSessionEffect(() => appendDurableTurn(owner, durableSessionId, userTurn),
+            () => requireSession(durableSessionId));
         }
       } catch {
-        if (ownerRef.current === owner) {
+        if (currentWriter()) {
           setSendError('Не удалось подтвердить сохранение сообщения в Firebase. Grok не вызывался, текст остался в поле ввода.');
         }
         return;
       }
-      if (ownerRef.current === owner) {
-        setUserInput('');
-        await sessionDraftRef.current?.clearAfterCommit();
+      if (currentWriter()) {
+        if (review) setActiveToolPanel(null);
+        else {
+          setUserInput('');
+          await sessionDraftRef.current?.clearAfterCommit();
+        }
       }
 
-      const aiResponse = railwayAiRecoveryEnabled
-        ? await getAnalysisFromAI(message, requestId, {
+      // No nested lock around draft discard. Re-admit each external
+      // effect after that await; a sealed workspace must not start Grok.
+      if (!currentWriter()) return;
+      const assertDispatch = () => {
+        assertWriter();
+        // A new session's ID is set by this very send, possibly batched
+        // by React. An existing session must still be the selected one.
+        if (!isNewSessionView) requireSession(durableSessionId);
+      };
+      const dispatchOptions = {expectedOwner:owner, assertCurrent:assertDispatch};
+      const aiResponse = await runSessionEffect(() => ordinaryContext
+        ? sendSessionMemoryReply({sessionId:durableSessionId, requestId, message,
+          contextLevel:ordinaryContext, currentSessionContext:true}, dispatchOptions)
+        : getAnalysisFromAI(message, requestId, railwayAiRecoveryEnabled ? {
           sessionId: durableSessionId, sourceTurnId: userTurn.id
-        })
-        : await getAnalysisFromAI(message, requestId);
+        } : null, dispatchOptions), assertDispatch);
+      if (!currentWriter()) return;
       const assistantTurn = {
         role: 'assistant', content: aiResponse.response,
+        ...(aiResponse.goalInstructorVersion==='reflect.goal-instructor.v1'?{goalInstructorVersion:aiResponse.goalInstructorVersion}:{}),
+        ...(ordinaryContext && aiResponse.contextCoverage ? {
+          contextCoverage: aiResponse.contextCoverage, sourceTurnId: userTurn.id
+        } : {}),
         ...(aiResponse.interaction ? { interaction: aiResponse.interaction } : {}),
         id: 'assistant-' + requestId, timestamp: Timestamp.now()
       };
       // Immediate display while Firestore confirms the automatic write.
-      if (ownerRef.current === owner) {
+      if (currentWriter()) {
         setLocalMessageScope({ userId: owner, sessionId: durableSessionId });
         setLocalMessages([assistantTurn]);
       }
@@ -255,21 +355,34 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
         // In recovery mode the server already atomically persisted the answer
         // with the receipt. Never append a second client-side copy.
         if (!railwayAiRecoveryEnabled) {
-          await appendDurableTurn(owner, durableSessionId, assistantTurn);
+          await runSessionEffect(() => appendDurableTurn(owner, durableSessionId, assistantTurn));
         }
       } catch {
         // No AI retry. Keep the exact received answer in memory for a
         // save-only retry; never destroy it with a transcript overwrite.
-        if (ownerRef.current === owner) {
+        if (currentWriter()) {
           setSessionSaveError('Ответ Grok получен, но сохранение в Firebase не подтверждено. Повторите только сохранение ответа, не запрос к Grok.');
         }
       }
     } catch (error) {
       // The user turn is already committed. Provider failures are ambiguous
       // and may be billed. Never silently resubmit the same message.
-      if (ownerRef.current !== owner) return;
+      if (!currentWriter()) return;
       const code = error?.message;
+      if (Object.hasOwn(AI_CAPACITY_EXPLANATIONS, code)) {
+        setSendError(AI_CAPACITY_EXPLANATIONS[code] + ' Сообщение сохранено; новый запрос автоматически не отправляется.');
+        return;
+      }
+      if (code === 'context-capacity-exceeded') {
+        setSendError('Контекст не помещается в лимит Reflect. Сообщение сохранено, запрос к Grok не отправлен. Проверьте статус ответа; глубину контекста можно уменьшить в настройках AI.');
+        return;
+      }
+      if (ordinaryContext && code === 'permission-denied') {
+        setSendError('Контекстный ответ не подтверждён. Сообщение сохранено. Проверьте статус ответа перед новой отправкой.');
+        return;
+      }
       const authErrors = {
+        'resource-exhausted': 'Сработало ограничение Reflect. Сообщение сохранено; проверьте статус ответа перед повторной отправкой.',
         'xai-invalid-request': 'xAI отклонил формат запроса (HTTP 400/422). Ошибка серверной интеграции, не вашего текста.',
         'xai-unauthorized': 'xAI отклонил API-ключ (HTTP 401). Проверьте права ключа Reflect-dev.',
         'xai-forbidden': 'xAI запретил генерацию (HTTP 403). Проверьте разрешение Chat и команды для Reflect-dev.',
@@ -291,8 +404,20 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
         ? authErrors[code]
         : 'Grok не вернул подтверждённый ответ. Ваше сообщение сохранено в сеансе. Не повторяйте запрос автоматически: он мог быть оплачен.');
     } finally {
-      sendLock.current = false;
-      setIsLoading(false);
+      if (activeWriterBinding.current === writerBinding) {
+        sendLock.current = false;
+        if (currentWriter()) setIsLoading(false);
+      }
+    }
+  };
+
+  const analyzeLinkedGoal = (goalId, comment) => {
+    if (isLoading || sendLock.current || !currentWriter() || !activeSession?.id) return;
+    try {
+      const review = buildGoalReviewRequest(activeSession, goals, goalId, comment);
+      void handleSendMessage(null, review);
+    } catch (failure) {
+      setSendError(failure?.message || 'Не удалось подготовить данные цели.');
     }
   };
 
@@ -311,13 +436,15 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     }
     const message = userInput.trim();
     const owner = userId, sessionId = activeSession?.id;
-    const turnMode = effectiveSessionMode;
+    const suggestedMode = approval?.suggestedMode ?? null;
+    let turnMode = suggestedMode ?? effectiveSessionMode;
     const requestId = approval?.requestId;
     if (!sessionMemoryReplyUiEnabled || !railwayAiRecoveryEnabled ||
-        !AI_SESSION_ENABLED || !db || !owner || !sessionId ||
+        !AI_SESSION_ENABLED || !db || !owner || !sessionId || !currentWriter() ||
         isNewSessionView || !savedSession || isLoading || sendLock.current ||
         sessionSaveError || scopedLocalMessages.length ||
-        modeChangePending || turnMode === null ||
+        modeChangePending || effectiveSessionMode === null ||
+        (suggestedMode !== null && (!modeSuggestion || suggestedMode !== modeSuggestion.method)) ||
         approval?.confirmed !== true ||
         !ownerContextLevel || approval?.contextLevel !== ownerContextLevel ||
         approval?.sourceId !== sessionId ||
@@ -339,31 +466,43 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     setIsLoading(true); setSendError(''); setSessionSaveError('');
     let committed = false;
     try {
+      // Refresh account selection without changing the already approved
+      // history/message digest. Never silently downgrade a displayed Auto.
+      if(effectiveSessionMode===ACCOUNT_MODE){
+        const policy=await runSessionEffect(()=>readOwnerSessionContext(owner),()=>requireSession(sessionId));
+        assertWriter();requireSession(sessionId);
+        if(policy.contextLevel!==ownerContextLevel)throw Error('context-level-unavailable');
+        if(suggestedMode!==null){
+          const fresh=manualModeSuggestion(message,ACCOUNT_MODE,policy.interactionMode);
+          if(fresh?.method!==suggestedMode||fresh.configuredMode!==modeSuggestion.configuredMode)throw Error('mode-suggestion-stale');
+        }else if(policy.interactionMode===AUTO_MODE)turnMode=AUTO_MODE;
+      }
       // Adds EXACTLY one owner-authored turn before any provider contact.
       const userTurn = {
         id: 'user-' + requestId, role: 'user', content: message,
         contextMode: 'consented-session', timestamp: Timestamp.now(),
         ...turnModeFields(turnMode)
       };
-      await appendDurableTurn(owner, sessionId, userTurn);
+      await runSessionEffect(() => appendDurableTurn(owner, sessionId, userTurn), () => requireSession(sessionId));
       committed = true;
-      if (activeScopeRef.current.userId !== owner ||
-          activeScopeRef.current.currentSessionId !== sessionId) return false;
-      if (ownerRef.current === owner) {
+      if (!currentWriter() || !sameSession(sessionId)) return false;
+      if (currentWriter()) {
         setUserInput('');
         try { await sessionDraftRef.current?.clearAfterCommit(); }
         catch { /* The owner turn is already committed; never auto-repeat. */ }
       }
       // The owner can switch accounts or sessions while Firestore saves.
       // Never send the old owner's question under a newly signed account.
-      if (activeScopeRef.current.userId !== owner ||
-          activeScopeRef.current.currentSessionId !== sessionId) return false;
-      const reply = await sendSessionMemoryReply({
+      if (!currentWriter() || !sameSession(sessionId)) return false;
+      const reply = await runSessionEffect(() => sendSessionMemoryReply({
         sessionId, requestId, message, grantId: approval.grantId,
         approvedDigest: approval.approvedDigest, confirmed: true,
         contextLevel: ownerContextLevel
-      });
-      if (ownerRef.current === owner) {
+      }, {expectedOwner:owner, assertCurrent:() => {
+        assertWriter(); requireSession(sessionId);
+      }}), () => requireSession(sessionId));
+      if (!currentWriter()) return false;
+      if (currentWriter()) {
         setLocalMessageScope({ userId: owner, sessionId });
         setLocalMessages([{
           id: 'assistant-' + requestId, role: 'assistant',
@@ -375,7 +514,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       // Server has atomically saved reply + receipt. Do NOT client append.
       return true;
     } catch {
-      if (ownerRef.current === owner) {
+      if (currentWriter()) {
         setSendError(committed
           ? 'Сообщение сохранено. Результат вызова Grok не подтверждён и ' +
             'мог быть оплачен. Проверьте квитанцию бесплатно ниже; ' +
@@ -385,21 +524,26 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       }
       return false;
     } finally {
-      sendLock.current = false;
-      setIsLoading(false);
+      if (activeWriterBinding.current === writerBinding) {
+        sendLock.current = false;
+        if (currentWriter()) setIsLoading(false);
+      }
     }
   };
 
   // Explicit, owner-confirmed NEW paid attempt for an existing saved user
-  // turn. No duplicate user turn, no silent retry, no history sent to Grok.
+  // turn. No duplicate user turn, no silent retry or context downgrade.
   const handleRetrySavedTurn = async turn => {
     if (isArchivedRecord(activeSession)) throw new Error('recovery-unavailable');
+    const contextual = turn?.contextMode === 'current-session';
     if (!railwayAiRecoveryEnabled || turn?.contextMode === 'consented-session' ||
+        (contextual && (!sessionMemoryReplyUiEnabled || activeSession?.sessionContextEnabled === false)) ||
         sendLock.current || isLoading ||
-        !db || !userId || !activeSession ||
+        !db || !userId || !activeSession || !currentWriter() ||
         !Array.isArray(activeSession.chatHistory) ||
+        activeSession.chatHistory.at(-1)?.id !== turn?.id ||
         !activeSession.chatHistory.some(t =>
-          t.id === turn?.id && t.role === 'user' && t.content === turn.content)) {
+          t.id === turn?.id && t.role === 'user' && t.content === turn.content && t.contextMode === turn.contextMode)) {
       throw new Error('recovery-unavailable');
     }
     const owner = userId, sessionId = activeSession.id;
@@ -408,13 +552,27 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     setIsLoading(true);
     setSendError('');
     try {
-      const value = await getAnalysisFromAI(turn.content, requestId, {
-        sessionId, sourceTurnId: turn.id, retryConfirmed: true
-      });
-      if (ownerRef.current === owner) {
+      const assertDispatch=()=>{assertWriter();requireSession(sessionId);};
+      let contextLevel;
+      if(contextual){
+        const policy=await runSessionEffect(()=>readOwnerSessionContext(owner),assertDispatch);
+        assertDispatch();
+        if(!policy.sessionContextEnabled||!policy.contextLevel)throw new Error('recovery-unavailable');
+        contextLevel=policy.contextLevel;
+      }
+      const options={expectedOwner:owner,assertCurrent:assertDispatch};
+      const value=await runSessionEffect(()=>contextual
+        ? sendSessionMemoryReply({sessionId,requestId,message:turn.content,sourceTurnId:turn.id,
+          retryConfirmed:true,currentSessionContext:true,contextLevel},options)
+        : getAnalysisFromAI(turn.content,requestId,{sessionId,sourceTurnId:turn.id,retryConfirmed:true},options),
+        assertDispatch);
+      assertWriter();
+      if (currentWriter()) {
         const assistantTurn = {
           id: 'assistant-' + requestId, role: 'assistant',
           sourceTurnId: turn.id, content: value.response,
+          ...(value.goalInstructorVersion==='reflect.goal-instructor.v1'?{goalInstructorVersion:value.goalInstructorVersion}:{}),
+          ...(contextual&&value.contextCoverage?{contextCoverage:value.contextCoverage}:{}),
           ...(value.interaction ? { interaction: value.interaction } : {}),
           timestamp: Timestamp.now()
         };
@@ -424,13 +582,15 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       // The server has already committed; onSnapshot replaces optimistic UI.
       return true;
     } catch {
-      if (ownerRef.current === owner) {
+      if (currentWriter()) {
         setSendError('Новая попытка не подтвердилась. Не повторяйте отправку без бесплатной проверки статуса.');
       }
       throw new Error('recovery-outcome-unknown');
     } finally {
-      sendLock.current = false;
-      setIsLoading(false);
+      if (activeWriterBinding.current === writerBinding) {
+        sendLock.current = false;
+        if (currentWriter()) setIsLoading(false);
+      }
     }
   };
 
@@ -449,18 +609,20 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
   // Recovery only. Successful AI turns are saved without any button click.
   const handleSaveSession = async () => {
     if (!db || !userId || !scopedLocalMessages.length || !sessionSaveError ||
-        isLoading || savingSession || !activeSession) return;
+        isLoading || savingSession || !activeSession || !currentWriter()) return;
+    const sessionId = activeSession.id;
     setSavingSession(true);
     try {
       for (const turn of scopedLocalMessages) {
-        await appendDurableTurn(userId, activeSession.id, turn);
+        await runSessionEffect(() => appendDurableTurn(userId, sessionId, turn), () => requireSession(sessionId));
       }
-      setSessionSaveError('');
+      if (currentWriter() && sameSession(sessionId)) setSessionSaveError('');
       // Retain the local copy until owner-scoped onSnapshot confirms it.
     } catch {
-      setSessionSaveError('Сохранение ответа пока не подтверждено. Ответ остаётся на экране; проверьте соединение.');
+      if (currentWriter() && sameSession(sessionId))
+        setSessionSaveError('Сохранение ответа пока не подтверждено. Ответ остаётся на экране; проверьте соединение.');
     } finally {
-      setSavingSession(false);
+      if (currentWriter()) setSavingSession(false);
     }
   };
 
@@ -536,6 +698,10 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     ...scopedLocalMessages.filter(turn => !storedIds.has(turn.id))
   ];
   const savedMessageCount = savedHistory.length;
+  const replyIdentities=useSessionReplyIdentities({userId,sessionId:savedSession?.id,history:savedHistory,ownerScope,
+    enabled:Boolean(railwayAiRecoveryEnabled&&savedSession&&!showLibrary&&!libraryRequested)});
+  const lastReplyIdentity=replyIdentities.forReply(replyIdentities.latest?.id);
+
   // Scroll ONLY the message pane when changing threads or appending a turn.
   // Firestore metadata updates (e.g. a hypothesis review) must not move the
   // document, the composer or a reader who is inspecting an earlier reply.
@@ -576,16 +742,20 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     )) throw new Error('Сначала сохраните ответ Reflect в сеансе.');
     const savedOwner = userId;
     const sessionId = activeSession.id;
-    const result = await saveHypothesisReview({
+    const assertReview = () => { assertWriter(); requireSession(sessionId); };
+    assertReview();
+    const args = {
       userId: savedOwner, sessionId, assistantMessageId, hypothesisIndex: index,
       grade, comment
-    });
-    if (ownerRef.current === savedOwner) {
-      const key = hypothesisReviewKey(assistantMessageId, index);
-      setHypothesisReviewEcho(prev => ({
-        ...prev, [`${savedOwner}:${sessionId}:${key}`]: result
-      }));
-    }
+    };
+    const result = await runSessionEffect(() => saveHypothesisReview(
+      ownerScope === undefined ? args : {...args, assertCurrent: assertReview}
+    ), assertReview);
+    assertReview();
+    const key = hypothesisReviewKey(assistantMessageId, index);
+    setHypothesisReviewEcho(prev => ({
+      ...prev, [`${savedOwner}:${sessionId}:${key}`]: result
+    }));
     return result;
   };
   const handleRecommendationDecision = async (assistantMessageId, candidateIndex, action, draft) => {
@@ -594,18 +764,25 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     )) {
       throw new Error('Сначала сохраните ответ Reflect в сеансе.');
     }
-    const echoKey = `${userId}:${activeSession.id}:r-${assistantMessageId}-${candidateIndex}`;
+    const sessionId = activeSession.id;
+    const assertDecision = () => { assertWriter(); requireSession(sessionId); };
+    assertDecision();
+    const echoKey = `${userId}:${sessionId}:r-${assistantMessageId}-${candidateIndex}`;
     let goalId;
     if (action === 'goal') {
       pendingRecommendationGoalIds.current[echoKey] ||= newGoalId(userId);
       goalId = pendingRecommendationGoalIds.current[echoKey];
     }
-    const result = await applyRecommendationDecision({
-      userId, sessionId: activeSession.id, assistantMessageId, candidateIndex,
+    const args = {
+      userId, sessionId, assistantMessageId, candidateIndex,
       action, goalId, goalTitle: draft?.title, goalPurpose: draft?.purpose || '',
       goalStep: draft?.step || '', goalDueDay: draft?.dueDay || '',
       goalCriteria: draft?.criteria || ''
-    });
+    };
+    const result = await runSessionEffect(() => applyRecommendationDecision(
+      ownerScope === undefined ? args : {...args, assertCurrent: assertDecision}
+    ), assertDecision);
+    assertDecision();
     setDecisionEcho(current => ({ ...current, [echoKey]: result }));
     delete pendingRecommendationGoalIds.current[echoKey];
     return result;
@@ -625,10 +802,11 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     return true;
   };
   // Delete never starts during a pending AI call, unsaved paid reply or draft.
-  // A failing Firestore write leaves both the dialog and the saved thread intact.
+  // A failed response does not prove that a remote deletion did not commit.
   const requestSessionDeletion = id => {
     const target = sessions.find(item => item.id === id);
-    if (!target || isArchivedRecord(target) || isDeleting) return;
+    if (!currentWriter() || !target || isArchivedRecord(target) || isDeleting ||
+        deletionPending.current === writerBinding) return;
     if (!canLeaveConversation()) {
       setSendError('Сначала отправьте или очистите черновик и завершите сохранение ответа. Сеанс не удалён.');
       return;
@@ -637,7 +815,8 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     setDeleteError('');
   };
   const confirmSessionDeletion = async () => {
-    if (!deleteTarget || isDeleting || deleteTarget.ownerId !== userId ||
+    if (!currentWriter() || !deleteTarget || isDeleting ||
+        deletionPending.current === writerBinding || deleteTarget.ownerId !== userId ||
         sendLock.current || isLoading || !canLeaveConversation()) return;
     const targetId = deleteTarget.id;
     // Subscription state can change after the confirmation dialog opened.
@@ -647,12 +826,15 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       return;
     }
     const owner = userId;
+    deletionPending.current = writerBinding;
     setIsDeleting(true);
     setDeleteError('');
     try {
-      await deleteOwnerSession(owner, targetId);
-      if (ownerRef.current !== owner) return;
-      if (currentSessionId === targetId) {
+      await runSessionEffect(() => ownerScope === undefined
+        ? deleteOwnerSession(owner, targetId)
+        : deleteOwnerSession(owner, targetId, assertWriter));
+      if (!currentWriter()) return;
+      if (sameSession(targetId)) {
         setCurrentSessionId('new');
         setOpeningSession(null);
         setLocalMessages([]);
@@ -661,12 +843,26 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       }
       setDeleteTarget(null);
       setNavigationWarning('');
-    } catch {
-      if (ownerRef.current === owner) {
-        setDeleteError('Не удалось удалить сеанс. Данные остались сохранёнными. Проверьте соединение и повторите.');
+    } catch (error) {
+      if (currentWriter()) {
+        const rejected = {
+          'invalid-argument': 'Запрос удаления отклонён. Проверьте выбранный сеанс.',
+          'unauthenticated': 'Запрос отклонён. Проверьте вход в аккаунт.',
+          'permission-denied': 'Нет разрешения на удаление сеанса.',
+          'session-not-found': 'Сеанс не найден. Проверьте список сеансов.',
+          'archived-session': 'Сеанс в архиве. Сначала восстановите его.',
+          'resource-exhausted': 'Лимит запросов удаления исчерпан. Повторите позже.'
+        };
+        const message = error?.outcome === 'not-sent'
+          ? 'Запрос удаления не отправлен. Проверьте соединение и вход в аккаунт.'
+          : error?.outcome === 'rejected' && Object.hasOwn(rejected, error.code)
+            ? rejected[error.code]
+            : 'Не удалось подтвердить результат удаления. Проверьте список сеансов. Если сеанс ещё доступен, повторите удаление вручную.';
+        setDeleteError(message);
       }
     } finally {
-      if (ownerRef.current === owner) setIsDeleting(false);
+      if (deletionPending.current === writerBinding) deletionPending.current = null;
+      if (currentWriter()) setIsDeleting(false);
     }
   };
   const deletionDialog = deleteTarget?.ownerId === userId ? (
@@ -718,6 +914,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     return (
       <>
       <SessionLibrary sessions={sessions} activeSessionId={currentSessionId}
+        userId={userId} replyIdentityEnabled={railwayAiRecoveryEnabled}
         warning={navigationWarning}
         onSelectSession={selectFromLibrary} onNewSession={startFromLibrary}
         onDeleteSession={requestSessionDeletion}
@@ -735,7 +932,10 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     <section className={`reflect-session-screen ${hasContext ? 'reflect-session-screen--context' : ''}`} aria-label="Рабочее пространство сеанса">
       <div className="reflect-session-chat">
         <div className="reflect-session-conversation-bar">
-          <h2>{isNewSessionView ? 'Новый сеанс' : sessionDisplayTitle(activeSession)}</h2>
+          <div className="reflect-session-heading">
+            <h2>{isNewSessionView ? 'Новый сеанс' : sessionDisplayTitle(activeSession)}</h2>
+            {AI_SESSION_ENABLED&&<SessionLastReplyIdentity latest={replyIdentities.latest} verification={lastReplyIdentity}/>} 
+          </div>
           {isArchivedRecord(activeSession) && <span role="status"
             className="reflect-session-archive-label">В архиве · отправка AI отключена</span>}
           <div className="reflect-session-conversation-actions">
@@ -744,6 +944,8 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                 userId={userId}
                 sessionId={isNewSessionView ? null : activeSession?.id}
                 value={effectiveSessionMode}
+                accountMode={ownerContext?.interactionMode}
+                autoAvailable={autoAvailable}
                 disabled={isLoading || savingSession || sendLock.current}
                 onNewSessionMode={setNewSessionMode}
                 onDirtyChange={dirty => {
@@ -789,6 +991,8 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                 requestedGoalId={returnGoalIntent?.sessionId === activeSession.id &&
                   returnGoalIntent?.userId === userId ? returnGoalIntent.goalId : null}
                 requestId={returnGoalIntent?.requestId || null}
+                onAnalyzeGoal={AI_SESSION_ENABLED && sessionMemoryReplyUiEnabled && railwayAiRecoveryEnabled ? analyzeLinkedGoal : undefined}
+                analysisDisabled={isLoading || modeChangePending || effectiveSessionMode === null || !ownerContext?.sessionContextEnabled || activeSession.sessionContextEnabled === false}
                 expanded/>
             )}
             {activeToolPanel === 'evidence' && (
@@ -825,6 +1029,8 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                   userId={userId} sessionId={activeSession.id}
                   draftMessage={userInput} disabled={isLoading || modeChangePending}
                   contextLevel={ownerContextLevel}
+                  ordinaryContextEnabled={ownerContext?.sessionContextEnabled === true && activeSession.sessionContextEnabled !== false}
+                  modeSuggestion={modeSuggestion}
                   onConfirmHistory={handleHistorySend} expanded/>
               )}
           </SessionToolPanel>
@@ -842,10 +1048,18 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
             {messagesToDisplay.map((msg, index) => (
               <React.Fragment key={msg.id || index}>
               <ChatMessage message={msg}
+                identityVerification={replyIdentities.forReply(msg.id)}
+                onVerifyIdentity={()=>replyIdentities.request(msg.id)}
+                goalReviewSource={msg.role === 'assistant' ? messagesToDisplay.find(turn => turn.id === msg.sourceTurnId && turn.role === 'user')?.goalReview : null}
+                contextExpected={msg.role === 'assistant' && savedHistory.some(turn =>
+                  turn.id === msg.sourceTurnId && turn.role === 'user' && turn.contextMode === 'current-session')}
                 focused={Boolean(activeSession && msg.id && msg.id === focusTurnId)}
                 onPlayAudio={handlePlayAudio} isSpeaking={isSpeaking}
                 onCompose={text => {
-                  if (text) setUserInput(text);
+                  if (isLoading || sendLock.current || noteSave.status === 'saving' ||
+                      isArchivedRecord(activeSession)) return;
+                  if (text) setUserInput(previous => previous.trim()
+                    ? previous + '\n\n' + text : text);
                   setSendError('');
                   setComposerFocusRequest(n => n + 1);
                 }}
@@ -868,10 +1082,12 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                 unansweredTurn(msg, index, messagesToDisplay) && (
                   <ReplyRecoveryPanel
                     key={userId + ':' + activeSession.id + ':' + msg.id}
-                    sessionId={activeSession.id} turn={msg}
+                    userId={userId} sessionId={activeSession.id} turn={msg}
                     onRetry={handleRetrySavedTurn} disabled={isLoading}
                     allowRetry={!isArchivedRecord(activeSession) &&
-                      msg.contextMode !== 'consented-session'}/>
+                      savedHistory.at(-1)?.id===msg.id && msg.contextMode!=='consented-session' &&
+                      (msg.contextMode!=='current-session'||(sessionMemoryReplyUiEnabled&&
+                        ownerContext?.sessionContextEnabled===true&&activeSession.sessionContextEnabled!==false))}/>
                 )}
               </React.Fragment>
             ))}
@@ -899,7 +1115,10 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                   <p><strong>Передача в Grok</strong></p>
                   <ul>
                     <li>Отправляется текст поля ввода после вашего нажатия.</li>
-                    <li>История, профиль и дневник не добавляются автоматически.</li>
+                    <li>{sessionMemoryReplyUiEnabled && ownerContext?.sessionContextEnabled && activeSession?.sessionContextEnabled !== false
+                      ? 'При продолжении добавляются выдержки текущего сеанса. Контекст можно отключить в настройках AI.'
+                      : 'Обычная отправка использует только новое сообщение, если контекст выключен. Настройки проверяются перед отправкой.'}</li>
+                    <li>Другие сеансы, профиль и дневник не добавляются автоматически.</li>
                     <li>Вручную вставленные выдержки истории становятся частью сообщения.</li>
                     <li>xAI может хранить API-запрос и ответ до 30 дней.</li>
                   </ul>
@@ -926,7 +1145,10 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
             focusRequest={composerFocusRequest}
             onChange={(value) => { noteSave.clearFeedback(); setSendError(''); setUserInput(value); }}
             onSubmit={handleSendMessage}
-            sendDisabled={isArchivedRecord(activeSession) || modeChangePending || effectiveSessionMode === null}
+             modeSuggestion={modeSuggestion}
+             onSuggestedSend={mode=>handleSendMessage(null,null,mode)}
+            sendDisabled={isArchivedRecord(activeSession) || modeChangePending || effectiveSessionMode === null ||
+               (effectiveSessionMode===AUTO_MODE&&!autoAvailable)}
             onToggleRecording={handleToggleUserRecording}
             onSaveToDiary={handleSaveToDiary}
             diarySaveStatus={noteSave.status}

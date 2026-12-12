@@ -35,7 +35,7 @@ export default function ReflectSelect({
     setOpen(true);
   };
   const choose = index => {
-    if (disabled || !options[index]) return;
+    if (disabled || !open || !options[index]) return;
     setOpen(false);
     if (options[index][0] !== value) onChange(options[index][0]);
     trigger.current?.focus();
@@ -78,9 +78,10 @@ export default function ReflectSelect({
           <ChevronDown size={17} aria-hidden="true"
             className={open ? 'reflect-preference-chevron--open' : ''}/>
         </button>
-        {open && !disabled && (
+        {!disabled && (
           <div id={id + '-list'} role="listbox" aria-label={ariaLabel}
-            className="reflect-preference-menu">
+            aria-hidden={!open} inert={open ? undefined : ''}
+            className={`reflect-preference-menu reflect-preference-menu--motion ${open ? 'is-open' : ''}`}>
             {options.map(([option, caption], index) => (
               <div key={option} id={id + '-option-' + index}
                 role="option" aria-selected={option === value}

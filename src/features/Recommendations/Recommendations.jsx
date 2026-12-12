@@ -1,12 +1,19 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ArchiveAction from '../Archive/ArchiveAction';
 import { isArchivedRecommendation } from '../Archive/archiveSelectors';
-import { ArrowUpRight, Lightbulb, MessageCircleQuestion } from 'lucide-react';
+import { ArrowUpRight, Lightbulb, MessageCircleQuestion, BookmarkPlus, Clock, X, Pencil, Sparkles, Check, Target, ListChecks, Flag, CircleAlert, Compass } from 'lucide-react';
+import ReflectDatePicker from '../../components/common/ReflectDatePicker';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
+import AnimatedRegion from '../../components/common/AnimatedRegion';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
-import { buildRecommendationInbox } from './recommendationInbox';
+import SourceReplyIdentity from '../../components/common/SourceReplyIdentity';
+import { buildRecommendationInbox, groupRecommendationInbox } from './recommendationInbox';
 import { applyRecommendationDecision } from '../Sessions/recommendationDecisions';
 import { recommendationGoalGate } from '../Sessions/recommendationGoalGate';
+import { readGeneratedGoalDraft } from '../Sessions/generatedGoalDraft';
+import GeneratedGoalPreview from '../Sessions/GeneratedGoalPreview';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 
 const statusText = {
   pending: 'Ожидает вашего решения',
@@ -21,35 +28,59 @@ function SourceButton({ item, onOpenSession, children }) {
     {children || 'К исходному диалогу'} <ArrowUpRight size={15} aria-hidden="true" />
   </button>;
 }
-function SourceContext({ item }) {
+function SourceContext({ item, identityContext }) {
   return (
     <SmoothDisclosure className="reflect-inbox-context"
       label="Источник и контекст" iconKind="session">
       <p><ReflectContentIcon kind="session" size={15}/>
-        Сеанс: <strong>{item.sessionTitle}</strong></p>
+        <strong>{item.sessionTitle}</strong></p>
       {item.sourceExcerpt ? (
-        <blockquote>Ваше сообщение: «{item.sourceExcerpt}
+        <blockquote>«{item.sourceExcerpt}
           {item.sourceExcerpt.length >= 260 ? '…' : ''}»</blockquote>
       ) : <p>Исходное сообщение доступно в сохранённом сеансе.</p>}
     </SmoothDisclosure>
   );
+}
+function RecommendationIdentity({item,identityContext}){
+  return <SourceReplyIdentity {...identityContext} sessionId={item.sessionId}
+    answerId={item.assistantMessageId} expectedSourceTurnId={item.sourceMessageId}/>;
 }
 /**
  * One owner-scoped decision path for inbox actions, including confirmed goals.
  * The authoritative goal gate and transaction remain shared with Sessions.
  * No optimistic persistence and no implicit retry after ambiguous writes.
  */
-function RecommendationDecisionControls({ item, session, userId, onNewGoalId, onOpenGoals }) {
-  const lock = useRef(false);
+export function RecommendationDecisionControls({ item, session, userId, onNewGoalId, onOpenGoals, goalWorkspace = false }) {
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, ownerScope, sessionId: item.sessionId,
+    assistantMessageId: item.assistantMessageId, index: item.index}),
+    [userId, ownerScope, item.sessionId, item.assistantMessageId, item.index]);
+  const active = useRef(binding);
+  active.current = binding;
+  const lock = useRef(null);
   const pendingGoalId = useRef(null);
   const [busy, setBusy] = useState(false);
   const [savedAction, setSavedAction] = useState(null);
   const [confirmedGoalId, setConfirmedGoalId] = useState(null);
   const [editingGoal, setEditingGoal] = useState(false);
+  const manualGoalTrigger = useRef(null);
   const [goalDraft, setGoalDraft] = useState(() => ({
     title: item.title, purpose: '', step: '', dueDay: '', criteria: ''
   }));
   const [error, setError] = useState('');
+  useEffect(() => {
+    active.current = binding;
+    lock.current = null;
+    pendingGoalId.current = null;
+    setBusy(false); setSavedAction(null); setConfirmedGoalId(null);
+    setEditingGoal(false); setError('');
+    setGoalDraft({title: item.title, purpose: '', step: '', dueDay: '', criteria: ''});
+    return () => { if (active.current === binding) active.current = null; };
+  }, [binding]);
+  const current = () => active.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
   const message = session?.chatHistory?.find(turn =>
     turn?.id === item.assistantMessageId && turn.role === 'assistant');
   const gate = recommendationGoalGate({
@@ -58,14 +89,15 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
     reviews: session?.hypothesisReviews
   });
   const canCreateGoal = Boolean(userId && typeof onNewGoalId === 'function' && gate.allowed);
+  const generatedGoal = readGeneratedGoalDraft(message?.interaction,item.index);
   const confirmation = {
     saved: 'Идея сохранена', postponed: 'Идея отложена',
     dismissed: 'Идея отклонена', goal: 'Цель подтверждена и связана с сеансом'
   };
   const decide = async (action, draft = null) => {
-    if (!userId || lock.current || savedAction ||
+    if (!current() || lock.current === binding || savedAction ||
         (action === 'goal' && !canCreateGoal)) return;
-    lock.current = true;
+    lock.current = binding;
     setBusy(true);
     setError('');
     try {
@@ -76,7 +108,7 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
         pendingGoalId.current ||= onNewGoalId();
         goalId = pendingGoalId.current;
       }
-      const result = await applyRecommendationDecision({
+      const args = {
         userId, sessionId: item.sessionId,
         assistantMessageId: item.assistantMessageId,
         candidateIndex: item.index, action,
@@ -85,7 +117,12 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
           goalPurpose: draft.purpose.trim(), goalStep: draft.step.trim(),
           goalDueDay: draft.dueDay, goalCriteria: draft.criteria.trim()
         } : {})
+      };
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertCurrent();
+        return applyRecommendationDecision(ownerScope === undefined ? args : {...args, assertCurrent});
       });
+      if (!current()) return;
       if (action === 'goal') {
         if (result?.status !== 'accepted' ||
             typeof result.goalId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(result.goalId)) {
@@ -96,12 +133,13 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
       }
       setSavedAction(action);
     } catch {
+      if (!current()) return;
       setError(action === 'goal'
         ? 'Создание цели не подтверждено. Черновик сохранён здесь. Проверьте связь и повторите вручную.'
         : 'Решение не сохранено. Проверьте соединение и повторите.');
     } finally {
-      lock.current = false;
-      setBusy(false);
+      if (lock.current === binding) lock.current = null;
+      if (current()) setBusy(false);
     }
   };
   const isPending = item.status === 'pending';
@@ -118,70 +156,94 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
           </p>
           {savedAction === 'goal' && confirmedGoalId && onOpenGoals && (
             <button type="button" onClick={() => onOpenGoals(confirmedGoalId)}>
-              Открыть цели
+              <Target size={16} aria-hidden="true"/>Открыть цели
             </button>
           )}
         </>
       ) : (
         <>
+          {generatedGoal && gate.allowed && goalWorkspace && <GeneratedGoalPreview draft={generatedGoal}/>}
+          <div className="reflect-goal-action-row">
           {(isPending || isPostponed) && (
             <button type="button" disabled={busy || !userId}
-              onClick={() => void decide('saved')}>Сохранить идею</button>
+              onClick={() => void decide('saved')}><BookmarkPlus size={16} aria-hidden="true"/>Сохранить идею</button>
           )}
           {(isPending || isSaved) && (
             <button type="button" disabled={busy || !userId}
-              onClick={() => void decide('postponed')}>Отложить</button>
+              onClick={() => void decide('postponed')}><Clock size={16} aria-hidden="true"/>Отложить</button>
           )}
           {(isPending || isSaved || isPostponed) && (
             <button type="button" disabled={busy || !userId}
-              onClick={() => void decide('dismissed')}>Не подходит</button>
+              onClick={() => void decide('dismissed')}><X size={16} aria-hidden="true"/>Не подходит</button>
           )}
-          <button type="button"
+          {(!generatedGoal || goalWorkspace || !gate.allowed) && <button type="button" ref={manualGoalTrigger}
             disabled={busy || !canCreateGoal || !['pending', 'saved', 'postponed'].includes(item.status)}
-            aria-expanded={editingGoal}
-            onClick={() => { setEditingGoal(value => !value); setError(''); }}>
-            Превратить в цель
-          </button>
+            aria-expanded={editingGoal} className="reflect-goal-edit-trigger"
+            onClick={() => {
+              if (!editingGoal && generatedGoal) setGoalDraft(generatedGoal);
+              setEditingGoal(value => !value); setError('');
+            }}>
+            <Pencil size={16} aria-hidden="true"/>{generatedGoal ? 'Изменить цель вручную' : 'Превратить в цель'}
+          </button>}
+          {generatedGoal && gate.allowed && goalWorkspace && (
+            <button type="button" className="reflect-goal-primary reflect-goal-ai-action" disabled={busy || !canCreateGoal || editingGoal}
+              onClick={() => void decide('goal',generatedGoal)}><Sparkles size={16} aria-hidden="true"/>Создать цель AI</button>
+          )}
+          </div>
+          {generatedGoal && gate.allowed && !goalWorkspace && (
+            <>
+              <p className="reflect-inbox-goal-gate">Reflect AI подготовил цель. Просмотр и принятие — в разделе «Цели».</p>
+              {onOpenGoals && <button type="button" onClick={() => onOpenGoals(null)}><Target size={16} aria-hidden="true"/>Перейти в цели</button>}
+            </>
+          )}
+          {gate.allowed && !generatedGoal && <p className="reflect-inbox-goal-gate">
+            В исходном ответе нет готовой AI-цели. Можно уточнить её в диалоге или создать вручную.
+          </p>}
           {!gate.allowed && (
             <p className="reflect-inbox-goal-gate" role="status">
-              Создание цели пока недоступно: {gate.reason}
+              <CircleAlert size={18} aria-hidden="true"/> Создание цели пока недоступно: {gate.reason}
             </p>
           )}
-          {editingGoal && canCreateGoal && (
+          {!gate.allowed && Array.isArray(item.unknowns) && item.unknowns.length > 0 && (
+            <ul className="reflect-interaction-unknowns" aria-label="Неизвестные обстоятельства Reflect">
+              {item.unknowns.map((value, index) => <li key={index}>{value}</li>)}
+            </ul>
+          )}
+          {canCreateGoal && (!generatedGoal || goalWorkspace) && (
+            <AnimatedRegion open={editingGoal} className="reflect-inbox-goal-region">
             <form className="reflect-interaction-goal-form reflect-inbox-goal-form"
               onSubmit={event => { event.preventDefault(); void decide('goal', goalDraft); }}>
-              <p>Цель появится только после подтверждения. Нужны конкретный первый шаг и проверяемый критерий.</p>
-              <label>Название цели
+              <h5 className="reflect-goal-form-heading"><Pencil size={17} aria-hidden="true"/>{generatedGoal ? 'Изменить цель вручную' : 'Превратить в цель'}</h5>
+              <label><span className="reflect-goal-field-label"><Target size={16} aria-hidden="true"/>Название цели</span>
                 <input required maxLength={240} disabled={busy}
                   value={goalDraft.title}
                   onChange={event => setGoalDraft(previous => ({ ...previous, title: event.target.value }))}/>
               </label>
-              <label>Зачем это нужно? (необязательно)
+              <label><span className="reflect-goal-field-label"><Compass size={16} aria-hidden="true"/>Зачем это нужно? (необязательно)</span>
                 <textarea maxLength={1000} rows={2} disabled={busy}
                   value={goalDraft.purpose}
                   onChange={event => setGoalDraft(previous => ({ ...previous, purpose: event.target.value }))}/>
               </label>
-              <label>Первый проверяемый шаг
+              <label><span className="reflect-goal-field-label"><ListChecks size={16} aria-hidden="true"/>Первый проверяемый шаг</span>
                 <input required maxLength={240} disabled={busy}
                   value={goalDraft.step}
                   onChange={event => setGoalDraft(previous => ({ ...previous, step: event.target.value }))}/>
               </label>
-              <label>Срок (необязательно)
-                <input type="date" disabled={busy} value={goalDraft.dueDay}
-                  onChange={event => setGoalDraft(previous => ({ ...previous, dueDay: event.target.value }))}/>
-              </label>
-              <label>Как я пойму, что цель достигнута?
+              <ReflectDatePicker label="Срок (необязательно)" disabled={busy} value={goalDraft.dueDay}
+                onChange={dueDay => setGoalDraft(previous => ({ ...previous, dueDay }))}/>
+              <label><span className="reflect-goal-field-label"><Flag size={16} aria-hidden="true"/>Как я пойму, что цель достигнута?</span>
                 <textarea required maxLength={500} rows={2} disabled={busy}
                   value={goalDraft.criteria}
                   onChange={event => setGoalDraft(previous => ({ ...previous, criteria: event.target.value }))}/>
               </label>
-              <button type="submit" disabled={busy || !goalDraft.title.trim() ||
+              <div className="reflect-goal-action-row reflect-goal-form-actions"><button type="submit" className="reflect-goal-primary" disabled={busy || !goalDraft.title.trim() ||
                   !goalDraft.step.trim() || !goalDraft.criteria.trim()}>
-                {busy ? 'Создаём…' : 'Подтвердить создание цели'}
+                <Check size={16} aria-hidden="true"/>{busy ? 'Создаём…' : 'Подтвердить создание цели'}
               </button>
               <button type="button" disabled={busy}
-                onClick={() => { setEditingGoal(false); setError(''); }}>Отмена</button>
+                onClick={() => { manualGoalTrigger.current?.focus(); setEditingGoal(false); setError(''); }}><X size={16} aria-hidden="true"/>Отмена</button></div>
             </form>
+            </AnimatedRegion>
           )}
         </>
       )}
@@ -192,15 +254,18 @@ function RecommendationDecisionControls({ item, session, userId, onNewGoalId, on
 }
 
 export default function Recommendations({
-  sessions = [], userId, onOpenSession, onOpenGoals, onNewGoalId, onSetArchived
+  sessions = [], userId, onOpenSession, onOpenGoals, onNewGoalId, onSetArchived, replyIdentityEnabled=false
 }) {
   const inbox = useMemo(() => buildRecommendationInbox(sessions), [sessions]);
+  const identityContext={sessions,userId,enabled:replyIdentityEnabled};
   const [archiveView, setArchiveView] = useState(false);
   const shown = inbox.recommendations.filter(item => isArchivedRecommendation(item) === archiveView);
   const pending = shown.filter(item => item.status === 'pending');
   const decided = shown.filter(item => item.status !== 'pending');
   const archivedCount = inbox.recommendations.filter(isArchivedRecommendation).length;
   const activeClarifications = inbox.clarifications.filter(item => !item.sourceSessionArchived);
+  const freshClarifications = activeClarifications.filter(item => !item.hasLaterUserTurn);
+  const groups = groupRecommendationInbox(shown, archiveView ? [] : activeClarifications);
   return (
     <section className="reflect-recommendation-inbox" aria-label="Рекомендации Reflect">
       <header className="reflect-inbox-header">
@@ -209,7 +274,7 @@ export default function Recommendations({
         </div>
         <div className="reflect-inbox-counters" aria-label="Статистика рекомендаций">
           <span><strong>{pending.length}</strong> ожидают решения</span>
-          <span><strong>{activeClarifications.length}</strong> уточнений</span>
+          <span><strong>{freshClarifications.length}</strong> новых уточнений</span>
         </div>
       </header>
       <div className="reflect-archive-view-switch" role="group" aria-label="Просмотр архива рекомендаций">
@@ -223,8 +288,10 @@ export default function Recommendations({
         iconKind="information" className="reflect-inbox-guidance">
         <p>Здесь отображаются предложения и уточнения из сохранённых сеансов.
           Предложения не становятся фактами или целями без вашего решения.</p>
-        <p>Сначала идут предложения без решения, затем более свежие.
-          Это сортировка, а не оценка важности темы.</p>
+        <p>Новые уточнения учитываются в счётчике. После продолжения диалога вопрос остаётся видимым, но ответ не считается подтверждённым.
+          Карточки собраны по исходному сеансу. Внутри сеанса сначала предложения без решения,
+          затем уточнения и история решений. Сеансы упорядочены по свежести показанных записей,
+          а не по важности темы.</p>
       </SmoothDisclosure>
       {!pending.length && !decided.length &&
         !(activeClarifications.length && !archiveView) ? (
@@ -236,43 +303,39 @@ export default function Recommendations({
         </div>
       ) : (
         <>
-          {!archiveView && activeClarifications.length > 0 && (
-            <section className="reflect-inbox-group" aria-labelledby="reflect-inbox-clarify">
-              <h3 id="reflect-inbox-clarify"><MessageCircleQuestion size={20} aria-hidden="true" />
-                Уточнить</h3>
+          {groups.map(group => (
+            <section key={group.id} className="reflect-inbox-session reflect-diary-group"
+              aria-labelledby={`reflect-inbox-session-${group.id}`}>
+              <header className="reflect-inbox-session-header">
+                <span className="reflect-diary-day-marker" aria-hidden="true"/>
+                <div className="reflect-inbox-session-identity">
+                  <span className="reflect-inbox-session-label"><ReflectContentIcon kind="session" size={16}/> Сеанс</span>
+                  <h3 id={`reflect-inbox-session-${group.id}`}>{group.title}</h3>
+                  <div className="reflect-inbox-session-counts" aria-label="Статистика сеанса">
+                    <span><strong>{group.pending.length}</strong> к рассмотрению</span>
+                    {!archiveView && <span><strong>{group.clarifications.filter(item => !item.hasLaterUserTurn).length}</strong> новых уточнений</span>}
+                    {!archiveView && group.clarifications.some(item => item.hasLaterUserTurn) &&
+                      <span>{group.clarifications.filter(item => item.hasLaterUserTurn).length} прежних уточнений</span>}
+                    <span><strong>{group.decided.length}</strong> в истории</span>
+                  </div>
+                </div>
+                <SourceButton item={group.latest} onOpenSession={onOpenSession}>Открыть сеанс</SourceButton>
+              </header>
+          {group.pending.length > 0 && (
+            <section className="reflect-inbox-group" aria-labelledby={`reflect-inbox-pending-${group.id}`}>
+              <h4 id={`reflect-inbox-pending-${group.id}`}><Lightbulb size={20} aria-hidden="true" />
+                К рассмотрению</h4>
               <ol className="reflect-inbox-list">
-                {activeClarifications.map(item => (
-                  <li key={item.id} className="reflect-inbox-card reflect-inbox-card--clarify">
-                    <span className="reflect-inbox-state">
-                      <MessageCircleQuestion size={16} aria-hidden="true"/>
-                      Нужно уточнение
-                    </span>
-                    <p className="reflect-inbox-question">{item.question}</p>
-                    <SourceContext item={item}/>
-                    <div className="reflect-inbox-footer">
-                      <small>{item.sessionTitle}</small>
-                      <SourceButton item={item} onOpenSession={onOpenSession}>
-                        Ответить в сеансе
-                      </SourceButton>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </section>
-          )}
-          {pending.length > 0 && (
-            <section className="reflect-inbox-group" aria-labelledby="reflect-inbox-pending">
-              <h3 id="reflect-inbox-pending"><Lightbulb size={20} aria-hidden="true" />
-                К рассмотрению</h3>
-              <ol className="reflect-inbox-list">
-                {pending.map(item => (
-                  <li key={item.id} className="reflect-inbox-card">
+                {group.pending.map(item => (
+                  <li key={item.id} className="reflect-inbox-card reflect-diary-event">
+                    <span className="reflect-diary-event-marker" aria-hidden="true"/>
                     <span className="reflect-inbox-state">
                       {statusText[item.status]}
                     </span>
-                    <h4>{item.title}</h4>
+                    <h5>{item.title}</h5>
                     <p>{item.rationale}</p>
                     <SourceContext item={item}/>
+                    <RecommendationIdentity item={item} identityContext={identityContext}/>
                     {onSetArchived && !item.sourceSessionArchived && <ArchiveAction archived={archiveView}
                       subject={`рекомендация «${item.title}»`}
                       onCommit={next => onSetArchived(item, next)}/>}
@@ -281,7 +344,6 @@ export default function Recommendations({
                       session={sessions.find(source => source.id === item.sessionId)}
                       onNewGoalId={onNewGoalId} onOpenGoals={onOpenGoals}/>}
                     <div className="reflect-inbox-footer">
-                      <small>{item.sessionTitle}</small>
                       <SourceButton item={item} onOpenSession={onOpenSession}>
                         Обсудить или принять
                       </SourceButton>
@@ -291,21 +353,48 @@ export default function Recommendations({
               </ol>
             </section>
           )}
-          {decided.length > 0 && (
-            <section className="reflect-inbox-group" aria-labelledby="reflect-inbox-decided">
-              <h3 id="reflect-inbox-decided">
+          {!archiveView && group.clarifications.length > 0 && (
+            <section className="reflect-inbox-group" aria-labelledby={`reflect-inbox-clarify-${group.id}`}>
+              <h4 id={`reflect-inbox-clarify-${group.id}`}><MessageCircleQuestion size={20} aria-hidden="true" />
+                Уточнения</h4>
+              <ol className="reflect-inbox-list">
+                {group.clarifications.map(item => (
+                  <li key={item.id} className="reflect-inbox-card reflect-inbox-card--clarify reflect-diary-event">
+                    <span className="reflect-diary-event-marker" aria-hidden="true"/>
+                    <span className="reflect-inbox-state">
+                      <MessageCircleQuestion size={16} aria-hidden="true"/>
+                      {item.hasLaterUserTurn ? 'Диалог продолжен · ответ не подтверждён' : 'Нужно уточнение'}
+                    </span>
+                    <p className="reflect-inbox-question">{item.question}</p>
+                    <SourceContext item={item}/>
+                    <RecommendationIdentity item={item} identityContext={identityContext}/>
+                    <div className="reflect-inbox-footer">
+                      <SourceButton item={item} onOpenSession={onOpenSession}>
+                        Ответить в сеансе
+                      </SourceButton>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          )}
+          {group.decided.length > 0 && (
+            <section className="reflect-inbox-group" aria-labelledby={`reflect-inbox-decided-${group.id}`}>
+              <h4 id={`reflect-inbox-decided-${group.id}`}>
                 <ReflectContentIcon kind="recommendation" size={20}/>
                 История решений
-              </h3>
+              </h4>
               <ol className="reflect-inbox-list">
-                {decided.map(item => (
-                  <li key={item.id} className="reflect-inbox-card reflect-inbox-card--decided">
+                {group.decided.map(item => (
+                  <li key={item.id} className="reflect-inbox-card reflect-inbox-card--decided reflect-diary-event">
+                    <span className="reflect-diary-event-marker" aria-hidden="true"/>
                     <span className="reflect-inbox-state">
                       <ReflectContentIcon kind="recommendation" size={16}/>
                       {statusText[item.status]}
                     </span>
-                    <h4>{item.title}</h4>
+                    <h5>{item.title}</h5>
                     <SourceContext item={item}/>
+                    <RecommendationIdentity item={item} identityContext={identityContext}/>
                     {onSetArchived && !item.sourceSessionArchived && <ArchiveAction archived={archiveView}
                       subject={`рекомендация «${item.title}»`}
                       onCommit={next => onSetArchived(item, next)}/>}
@@ -316,7 +405,6 @@ export default function Recommendations({
                         onNewGoalId={onNewGoalId} onOpenGoals={onOpenGoals}/>
                     )}
                     <div className="reflect-inbox-footer">
-                      <small>{item.sessionTitle}</small>
                       <SourceButton item={item} onOpenSession={onOpenSession}/>
                       {item.status === 'accepted' && onOpenGoals && (
                         <button type="button" className="reflect-inbox-source"
@@ -331,6 +419,8 @@ export default function Recommendations({
               </ol>
             </section>
           )}
+            </section>
+          ))}
         </>
       )}
     </section>

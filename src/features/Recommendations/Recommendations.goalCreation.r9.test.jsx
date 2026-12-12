@@ -1,6 +1,6 @@
 import React from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import Recommendations from './Recommendations';
 import { applyRecommendationDecision } from '../Sessions/recommendationDecisions';
 
@@ -112,5 +112,99 @@ test('R9.2.2 allows converting a previously saved suggestion', async () => {
 test('R9.2.2 blocks goal generation without a valid owner or ID allocator', () => {
   render(<Recommendations sessions={makeSessions()} />);
   expect(screen.getByRole('button', {name: 'Превратить в цель'})).toBeDisabled();
+  expect(applyRecommendationDecision).not.toHaveBeenCalled();
+});
+
+
+test('R139 B5 old and new proposals remain independent through review and explicit goal confirmation', async () => {
+  const sessions = makeSessions({
+    ...baseInteraction, stage: 'clarify',
+    clarifyingQuestion: 'Какой результат достаточен?', unknowns: ['Критерий']
+  }, { 'r-assistant-a-0': { status: 'saved' } });
+  const session = sessions[0];
+  session.chatHistory.push(
+    { id: 'user-fresh', role: 'user', content: 'Достаточно одного письменного отзыва' },
+    { id: 'assistant-fresh', role: 'assistant', interaction: {
+      ...baseInteraction, version: 'reflect.interaction.v2',
+      insights: ['Один отзыв достаточен'],
+      evidenceSummary: { completeCount: 4,
+        confirmedSlots: ['situation', 'desiredResult', 'circumstances', 'constraints'],
+        missingSlots: [], disputedSlots: [] },
+      recommendationCandidates: [{ title: 'Зафиксировать один отзыв',
+        rationale: 'Владелец уточнил критерий.', sourceRefs: ['current-message'] }]
+    } }
+  );
+  vi.mocked(applyRecommendationDecision).mockResolvedValue({ status: 'accepted', goalId: 'goal-local-1' });
+  const { rerender } = render(<Recommendations sessions={sessions} {...props}/>);
+  const card = title => within(screen.getByRole('heading', { name: title }).closest('li'));
+  const oldCard = () => card('Проверить MVP с клиентом');
+  const newCard = () => card('Зафиксировать один отзыв');
+  expect(oldCard().getByRole('button', { name: 'Превратить в цель' })).toBeDisabled();
+  expect(newCard().getByRole('button', { name: 'Превратить в цель' })).toBeDisabled();
+  const reviewed = { ...session, hypothesisReviews: {
+    'h-assistant-fresh-0': { assistantMessageId: 'assistant-fresh', hypothesisIndex: 0, grade: 3 }
+  } };
+  rerender(<Recommendations sessions={[reviewed]} {...props}/>);
+  expect(oldCard().getByRole('button', { name: 'Превратить в цель' })).toBeDisabled();
+  fireEvent.click(newCard().getByRole('button', { name: 'Превратить в цель' }));
+  expect(applyRecommendationDecision).not.toHaveBeenCalled();
+  fillGoal();
+  fireEvent.click(newCard().getByRole('button', { name: 'Подтвердить создание цели' }));
+  await waitFor(() => expect(applyRecommendationDecision).toHaveBeenCalledTimes(1));
+  expect(applyRecommendationDecision).toHaveBeenCalledWith(expect.objectContaining({
+    userId: 'owner-a', sessionId: 'session-a', assistantMessageId: 'assistant-fresh',
+    candidateIndex: 0, action: 'goal', goalId: 'goal-local-1'
+  }));
+  await waitFor(() => expect(screen.getByText(/Цель подтверждена и связана/)).toBeInTheDocument());
+  expect(oldCard().getByRole('button', { name: 'Превратить в цель' })).toBeDisabled();
+});
+
+
+test('A6 inbox exposes exact saved unknowns without permitting goal creation', () => {
+  render(<Recommendations {...props} sessions={makeSessions({
+    ...baseInteraction, unknowns: ['Доступность перевода']
+  })}/>);
+  expect(screen.getByRole('list',{name:'Неизвестные обстоятельства Reflect'})).toHaveTextContent('Доступность перевода');
+  expect(screen.getByRole('button',{name:'Превратить в цель'})).toBeDisabled();
+  expect(applyRecommendationDecision).not.toHaveBeenCalled();
+});
+
+
+test('A6 manual goal form retains DOM and hides controls on cancel', () => {
+  render(<Recommendations sessions={makeSessions()} {...props}/>);
+  const trigger = screen.getByRole('button', {name: 'Превратить в цель'});
+  expect(screen.queryByRole('textbox', {name: 'Название цели'})).not.toBeInTheDocument();
+  fireEvent.click(trigger);
+  const input = screen.getByRole('textbox', {name: 'Название цели'});
+  const region = input.closest('.reflect-motion-region');
+  expect(region).toHaveClass('is-open');
+  fireEvent.click(screen.getByRole('button', {name: 'Отмена'}));
+  expect(region).not.toHaveClass('is-open');
+  expect(region).toHaveAttribute('aria-hidden', 'true');
+  expect(region).toHaveAttribute('inert');
+  expect(trigger).toHaveFocus();
+  fireEvent.click(trigger);
+  expect(screen.getByRole('textbox', {name: 'Название цели'})).toBe(input);
+  expect(applyRecommendationDecision).not.toHaveBeenCalled();
+});
+
+test('A6 generated goal in inbox navigates to Goals without a write or duplicate editor', () => {
+  const draft={title:'Проверить MVP',purpose:'Получить отзыв',step:'Назначить встречу',
+    criteria:'Получен один письменный отзыв',dueDay:'',sourceRefs:['current-message']};
+  render(<Recommendations sessions={makeSessions({...baseInteraction,goalCandidates:[draft]})} {...props}/>);
+  expect(screen.queryByText(draft.criteria,{exact:false})).not.toBeInTheDocument();
+  expect(screen.queryByRole('button',{name:'Создать цель AI'})).not.toBeInTheDocument();
+  expect(screen.queryByRole('textbox',{name:'Название цели'})).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:'Перейти в цели'}));
+  expect(props.onOpenGoals).toHaveBeenCalledExactlyOnceWith(null);
+  expect(applyRecommendationDecision).not.toHaveBeenCalled();
+});
+test('A6 blocked source cannot be turned into an AI goal even with a complete stored draft',()=>{
+  const draft={title:'Проверить MVP',purpose:'',step:'Назначить встречу',
+    criteria:'Получен отзыв',dueDay:'',sourceRefs:['current-message']};
+  render(<Recommendations sessions={makeSessions({...baseInteraction,
+    unknowns:['Неясно условие'],goalCandidates:[draft]})} {...props}/>);
+  expect(screen.queryByRole('button',{name:'Создать цель AI'})).not.toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'Изменить цель вручную'})).toBeDisabled();
   expect(applyRecommendationDecision).not.toHaveBeenCalled();
 });

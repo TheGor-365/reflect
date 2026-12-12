@@ -67,25 +67,42 @@ jobs:
             "node server/ai/hosted.integration.test.cjs"
       - name: Assert hosted boundary and production lockout
         run: |
+          set -euo pipefail
+
+          # The legacy callable is deliberately retired.
+          # Test actual denial behavior, not obsolete active-provider wiring.
+          node --test server/railway/legacyCallableRetirement.test.cjs
+
           node - <<'NODE'
           const fs = require('node:fs');
           const index = fs.readFileSync('server/hosted/functions/index.cjs','utf8');
           const config = fs.readFileSync('src/firebase/config.js','utf8');
           const browser = fs.readFileSync('src/api/geminiService.js','utf8');
           const ai = fs.readFileSync('src/api/reflectAssistantService.js','utf8');
-          if (!index.includes('enforceAppCheck: true') ||
-              !index.includes('consumeAppCheckToken: true') ||
-              !index.includes('secrets: [XAI_KEY]') ||
-              !index.includes('verifyStaging()') ||
-              !config.includes('ReCaptchaEnterpriseProvider') ||
-              !ai.includes('limitedUseAppCheckTokens: true') ||
-              !ai.includes('scope:') ||
-              !/^export const AI_SESSION_ENABLED = false;$/m.test(browser) ||
-              fs.existsSync('firebase.json') || fs.existsSync('functions/index.js') ||
-              index.includes('process.env.XAI_API_KEY')) {
-            throw new Error('Stage04G hosted staging protection regression');
+
+          const checks = [
+            ['callable App Check', index.includes('enforceAppCheck: true')],
+            ['consumed App Check token', index.includes('consumeAppCheckToken: true')],
+            ['no legacy xAI secret binding', !index.includes('XAI_KEY')],
+            ['no legacy staging activation', !index.includes('verifyStaging()')],
+            ['retirement denial', index.includes('failed-precondition')],
+            ['ReCaptcha Enterprise', config.includes('ReCaptchaEnterpriseProvider')],
+            ['limited-use callable tokens', ai.includes('limitedUseAppCheckTokens: true')],
+            ['explicit consent scope', ai.includes('scope:')],
+            ['legacy browser AI disabled', /^export const AI_SESSION_ENABLED = false;$/m.test(browser)],
+            ['no root Firebase config', !fs.existsSync('firebase.json')],
+            ['no root Functions entrypoint', !fs.existsSync('functions/index.js')],
+            ['no raw provider key access', !index.includes('process.env.XAI_API_KEY')]
+          ];
+
+          for (const [name, passed] of checks) {
+            if (!passed) {
+              throw new Error('Stage04G boundary regression: ' + name);
+            }
+            console.log('PASS: ' + name);
           }
-          console.log('PASS: hosted staged secret/Auth/AppCheck, no root production deployment');
+
+          console.log('PASS: retired callable, App Check, consent and production lockout');
           NODE
       - name: Frontend unit suite, TS and Vite build
         run: |

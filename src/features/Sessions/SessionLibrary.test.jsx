@@ -78,3 +78,69 @@ test('UX R8: delete is clearly available per card but does not execute without c
   fireEvent.click(screen.getByRole('button', { name: 'Удалить сеанс: Спокойствие и границы' }));
   expect(requestDelete).toHaveBeenCalledExactlyOnceWith('session-b');
 });
+
+const identityRead=vi.hoisted(()=>vi.fn());
+vi.mock('../../api/reflectRailwayService',()=>({readRailwayReplyIdentity:identityRead}));
+const identityUser={id:'user-source-1234567890',role:'user',content:'Синтетический вопрос'};
+const identityAnswer={id:'assistant-source-1234567890',sourceTurnId:identityUser.id,role:'assistant',
+ content:'Синтетический ответ',interactionMode:'coach',
+ interaction:{version:'reflect.interaction.v1',recommendationCandidates:[{title:'Проверить вариант',rationale:'Исходная идея',sourceRefs:['current-message']}]}};
+const identitySession={id:'identity-session',ownerUid:'synthetic-owner',title:'Синтетическая тема',chatHistory:[identityUser,identityAnswer]};
+const actualIdentity={taskRole:'conversation',method:'support',selection:'inherited',
+ model:'grok-4.3',promptVersion:'reflect.interaction.v1',effectiveSettings:{assistantRole:'mentor',
+ responseTone:'supportive',responseDepth:'deep',empathyLevel:'high',addressForm:'ty',
+ askClarifyingQuestions:true,recommendationsEnabled:false}};
+function resetIdentity(){identityRead.mockReset().mockResolvedValue(actualIdentity);}
+async function verifyIdentity(){
+ fireEvent.click(screen.getByRole('button',{name:'Исходный ответ · Reflect · Коучинг'}));
+ fireEvent.click(screen.getByRole('button',{name:'Проверить сведения об ответе'}));
+ await screen.findByRole('button',{name:'Исходный ответ · Reflect · Поддержка'});
+ expect(identityRead).toHaveBeenCalledExactlyOnceWith(identitySession.id,identityAnswer,expect.objectContaining({expectedOwner:'synthetic-owner'}));
+}
+
+test('A6 library checks the last saved answer explicitly, never labels the whole mixed session',async()=>{
+ resetIdentity();
+ const oldUser={id:'user-source-9876543210',role:'user',content:'Старый вопрос'};
+ const oldAnswer={...identityAnswer,id:'assistant-source-9876543210',sourceTurnId:oldUser.id,content:'Старый ответ',interactionMode:'analytic'};
+ const mixed={...identitySession,chatHistory:[oldUser,oldAnswer,identityUser,identityAnswer]};
+ const {container}=render(<SessionLibrary sessions={[mixed,{id:'no-reply',chatHistory:[identityUser]}]} userId="synthetic-owner" replyIdentityEnabled onSelectSession={vi.fn()} onNewSession={vi.fn()}/>);
+ expect(container.querySelectorAll('.reflect-session-source-identity')).toHaveLength(1);
+ expect(screen.getByText('Последний сохранённый ответ (не режим всего сеанса)')).toBeInTheDocument();
+ expect(identityRead).not.toHaveBeenCalled();
+ await verifyIdentity();
+});
+
+test('A6 mixed library history counts only verified methods; filter does not dispatch and changed source clears proof',async()=>{
+ resetIdentity();
+ const oldUser={id:'user-source-9876543210',role:'user',content:'Старый вопрос'};
+ const oldAnswer={...identityAnswer,id:'assistant-source-9876543210',sourceTurnId:oldUser.id,content:'Старый ответ',interactionMode:'analytic'};
+ const legacy={id:'legacy',role:'assistant',content:'Исторический ответ',interactionMode:'coach'};
+ const mixed={...identitySession,chatHistory:[oldUser,oldAnswer,legacy,identityUser,identityAnswer]};
+ identityRead.mockImplementation(async(_sid,message)=>message.id===oldAnswer.id?{...actualIdentity,method:'analytic'}:actualIdentity);
+ const props={sessions:[mixed],userId:'synthetic-owner',replyIdentityEnabled:true,onSelectSession:vi.fn(),onNewSession:vi.fn()};
+ const view=render(<SessionLibrary {...props}/>);
+ expect(identityRead).not.toHaveBeenCalled();
+ await verifyIdentity();
+ fireEvent.click(screen.getByRole('button',{name:'Режимы ответов: подтверждено 1 из 3'}));
+ expect(screen.getByText('Поддержка: 1')).toBeInTheDocument();
+ expect(screen.getByText('Проверяются только выбранные ответы. Не подтверждено: 2.')).toBeInTheDocument();
+ expect(screen.queryByText('Аналитика: 1')).not.toBeInTheDocument();
+ const history=screen.getByRole('button',{name:'Режимы ответов: подтверждено 1 из 3'});
+ const panel=document.getElementById(history.getAttribute('aria-controls'));
+ fireEvent.click(within(panel).getByRole('button',{name:'Исходный ответ · Reflect · Аналитика'}));
+ fireEvent.click(within(panel).getByRole('button',{name:'Проверить сведения об ответе'}));
+ await screen.findByRole('button',{name:'Режимы ответов: подтверждено 2 из 3'});
+ expect(screen.getByText('Аналитика: 1')).toBeInTheDocument();
+ expect(identityRead).toHaveBeenCalledTimes(2);
+ fireEvent.click(screen.getByRole('combobox',{name:'Фильтр предыдущих ответов'}));
+ fireEvent.click(screen.getByRole('option',{name:'Аналитика',exact:true}));
+ expect(within(panel).queryByRole('button',{name:'Исходный ответ · Reflect · Коучинг'})).not.toBeInTheDocument();
+ expect(identityRead).toHaveBeenCalledTimes(2);
+ view.rerender(<SessionLibrary {...props} sessions={[{...mixed,chatHistory:[{...oldUser,content:'Изменённый вопрос'},oldAnswer,legacy,identityUser,identityAnswer]}]}/>);
+ expect(screen.getByRole('button',{name:'Режимы ответов: подтверждено 1 из 3'})).toBeInTheDocument();
+ expect(screen.queryByText('Аналитика: 1')).not.toBeInTheDocument();
+ expect(identityRead).toHaveBeenCalledTimes(2);
+ view.rerender(<SessionLibrary {...props} userId="other"/>);
+ expect(screen.queryByText('Поддержка: 1')).not.toBeInTheDocument();
+ expect(identityRead).toHaveBeenCalledTimes(2);
+});

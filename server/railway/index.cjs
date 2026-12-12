@@ -5,19 +5,23 @@
  * No private content, tokens, credentials or upstream error bodies are logged.
  */
 const http = require("node:http");
-const { PolicyError } = require("../ai/policy.cjs");
+const { PolicyError, CAPACITY_CODES, capacityCode } = require("../ai/policy.cjs");
 const { createHostedHandler } = require("../ai/hostedHandler.cjs");
 const { createStagingEntitlementVerifier } = require("../ai/stagingEntitlement.cjs");
 const { createXaiProviderProbe } = require("../ai/xaiProviderProbe.cjs");
 const STAGE_PROJECT = "reflect-ai-staging";
 const STAGE_APP_ID = "1:599679789981:web:d4d8743dbff0fe40af1d74";
 const STAGE_ORIGIN = "https://reflect-ai-staging.web.app";
+const PROTOTYPE_RUNTIME_PROFILE = "prototype-isolated-v1";
+const SYNTHETIC_AI_KEY = "REFLECT_SYNTHETIC_AI_XAI_KEY";
+const syntheticLaunchApprovals=new WeakSet();
 const MAX_HTTP_BYTES = 4096;
 const MAX_AUTH_HEADER = 8192;
 const ERROR_STATUS = Object.freeze({
   "invalid-argument": 400, "permission-denied": 403,
   "unauthenticated": 401, "already-exists": 409,
-  "resource-exhausted": 429, "unavailable": 503,
+  "resource-exhausted": 429, "context-capacity-exceeded": 413, "unavailable": 503,
+  ...Object.fromEntries(CAPACITY_CODES.map(code=>[code,429])),
   "reauthentication-required": 401, "auth-permission-missing": 503,
   "auth-verification-unavailable": 503,
   "attestation-unavailable": 503,
@@ -84,18 +88,30 @@ function mapAuthError(error) {
 function createRequestListener({
   ready, allowProvider, authorizeAccount, verifyAuth, verifyAppCheck,
   checkRuntime, checkProvider, handleReply,
-  attemptRecoveryEnabled = false, handleAttemptStatus,
-  contextReplyEnabled = false, handleContextReply = null
+  attemptRecoveryEnabled = false, handleAttemptStatus, handleRecoveryReply = null,
+  contextReplyEnabled = false, handleContextReply = null,
+  requireDeliveryActive = null
 }) {
   if (typeof ready !== "function" || typeof allowProvider !== "function" ||
       typeof authorizeAccount !== "function" || typeof checkRuntime !== "function" ||
       typeof checkProvider !== "function" ||
       typeof verifyAuth !== "function" ||
-      typeof verifyAppCheck !== "function" || typeof handleReply !== "function") {
+      typeof verifyAppCheck !== "function" || typeof handleReply !== "function" ||
+      (requireDeliveryActive !== null && typeof requireDeliveryActive !== "function") ||
+      (handleRecoveryReply !== null && typeof handleRecoveryReply !== "function")) {
     throw Error("Stage04H requires explicit injected server dependencies");
   }
   if (contextReplyEnabled && typeof handleContextReply !== "function") {
     throw Error("M3d reply needs an explicit trusted server handler");
+  }
+  async function deliver(res,output,origin,uid){
+    if(requireDeliveryActive){
+      try{if(await requireDeliveryActive(uid)!==true)throw new PolicyError("permission-denied");}
+      catch(error){throw new PolicyError(error instanceof PolicyError && error.code==="permission-denied"?"permission-denied":"unavailable");}
+    }
+    // No asynchronous gap between the last observed authorization and write.
+    // This is not atomic with a remote revocation commit or socket delivery.
+    return respond(res,200,output,origin);
   }
   return async (req, res) => {
     const origin = req.headers.origin;
@@ -112,16 +128,18 @@ function createRequestListener({
     const providerDiagnostics = req.url === "/v1/ai/provider-diagnostics";
     const attemptStatus = attemptRecoveryEnabled &&
       req.url === "/v1/ai/attempt-status";
+    const recoveryReply = attemptRecoveryEnabled &&
+      req.url === "/v1/ai/reply-recovery";
     const contextReply = contextReplyEnabled &&
       req.url === "/v1/ai/session-memory-reply";
     if (req.method === "OPTIONS" &&
         (req.url === "/v1/ai/reply" || diagnostics || providerDiagnostics ||
-         attemptStatus || contextReply)) {
+         attemptStatus || recoveryReply || contextReply)) {
       return respond(res, 204, {}, origin);
     }
     if (req.method !== "POST" ||
         (req.url !== "/v1/ai/reply" && !diagnostics && !providerDiagnostics &&
-         !attemptStatus && !contextReply)) {
+         !attemptStatus && !recoveryReply && !contextReply)) {
       return respond(res, 404, { error: "not-found" }, origin);
     }
     if (!ready()) {
@@ -151,7 +169,12 @@ function createRequestListener({
       let app;
       try {
         app = await verifyAppCheck(appCheckToken);
-      } catch {
+      } catch (error) {
+        // A verified rejection (including a consumed token) is not an
+        // infrastructure outage. Unknown verification failures stay 503.
+        if (error instanceof PolicyError && error.code === "unauthenticated") {
+          throw new PolicyError("unauthenticated");
+        }
         throw new PolicyError("attestation-unavailable");
       }
       if (!auth?.uid || app?.appId !== STAGE_APP_ID || app?.alreadyConsumed !== false) {
@@ -188,7 +211,7 @@ function createRequestListener({
           throw new PolicyError("unavailable");
         }
         const result = await handleAttemptStatus(data, auth.uid);
-        return respond(res, 200, result, origin);
+        return await deliver(res,result,origin,auth.uid);
       }
       // A second independent, default-OFF egress gate protects real
       // credentials even if a private Firestore runtime flag were mis-set.
@@ -196,13 +219,17 @@ function createRequestListener({
       if (!allowProvider()) {
         return respond(res, 503, { error: "provider-disabled" }, origin);
       }
-      const selectedHandler = contextReply ? handleContextReply : handleReply;
+      // Never fall back from the server-persisted recovery path to a
+      // legacy paid request. Preserve the same final delivery guard.
+      const selectedHandler = contextReply ? handleContextReply :
+        recoveryReply ? handleRecoveryReply : handleReply;
+      if (typeof selectedHandler !== "function") throw new PolicyError("unavailable");
       const output = await selectedHandler({
         auth: { uid: auth.uid },
         app: { appId: app.appId, alreadyConsumed: app.alreadyConsumed },
         data
       });
-      return respond(res, 200, output, origin);
+      return await deliver(res,output,origin,auth.uid);
     } catch (error) {
       // The provider adapter attaches only a numeric upstream HTTP status
       // as non-enumerable internal metadata. The exact user-facing category
@@ -226,15 +253,160 @@ function createRequestListener({
           ? { upstreamStatus: upstream } : {};
         return respond(res, 502, { error: safe, ...requestStatus }, origin);
       }
-      const code = error instanceof PolicyError && ERROR_STATUS[error.code]
-        ? error.code : "internal";
+      const code = capacityCode(error) || (error instanceof PolicyError && Object.hasOwn(ERROR_STATUS,error.code)
+        ? error.code : "internal");
       return respond(res, ERROR_STATUS[code] || 500,
         { error: code === "internal" ? "request-failed" : code }, origin);
     }
   };
 }
 
-function createRuntime() {
+// Isolated wiring candidate: only explicit trusted dependencies can exercise
+// the privacy route in tests. Environment activation remains hard-blocked.
+function createPrivacyDeletionRoute({ db, auth, appCheck, deleteField,
+  projectId, locallyEnabled = false, accountFenceEnabled = false } = {}) {
+  const { createTrustedSessionDeletion } = require("../privacy/provenanceRetentionDeletionAuth.cjs");
+  return createTrustedSessionDeletion({
+    db, auth, appCheck, deleteField, projectId, locallyEnabled, accountFenceEnabled
+  });
+}
+
+// Single construction path for ordinary R7/R8 runtime and isolated SDK QA.
+// Both handlers reserve against the same db/project ledger. An account-fenced
+// runtime must never construct or fall back to the non-recoverable handler.
+function createRailwayReplyHandlers({attemptRecoveryEnabled=false,evidenceV2Enabled=false,accountFenceEnabled=false,...options}){
+  if(typeof accountFenceEnabled!=="boolean")throw Error("Invalid account fence option");
+  if(evidenceV2Enabled&&!attemptRecoveryEnabled)throw Error("Evidence v2 requires recovery");
+  if(accountFenceEnabled){
+    if(attemptRecoveryEnabled!==true)throw Error("Account fence requires recovery");
+    return {
+      handleReply:async()=>{throw new PolicyError("permission-denied");},
+      handleRecoveryReply:createHostedHandler({...options,accountFenceEnabled:true,attemptRecoveryEnabled:true,evidenceV2Enabled})
+    };
+  }
+  return {
+    handleReply:createHostedHandler({...options,accountFenceEnabled:false,attemptRecoveryEnabled:false,evidenceV2Enabled:false}),
+    handleRecoveryReply:attemptRecoveryEnabled?createHostedHandler({...options,accountFenceEnabled:false,attemptRecoveryEnabled:true,evidenceV2Enabled}):null
+  };
+}
+
+function assertPrototypeEnvironment(env=process.env) {
+  for (const key of ["REFLECT_AI_ENABLED", "REFLECT_XAI_OUTBOUND_ENABLED",
+    "REFLECT_CONTEXT_CONSENT_API_ENABLED", "REFLECT_CONTEXT_PREVIEW_API_ENABLED",
+    "REFLECT_AI_SESSION_MEMORY_PREVIEW_ENABLED", "REFLECT_AI_SESSION_MEMORY_REPLY_ENABLED",
+    "REFLECT_AI_ATTEMPT_RECEIPTS_ENABLED", "REFLECT_AI_EVIDENCE_V2_ENABLED",
+    "REFLECT_AI_INTERACTION_V1_ENABLED", "REFLECT_ACCOUNT_FENCE_ENABLED",
+    "REFLECT_GOAL_ACCEPTANCE_ENABLED", "REFLECT_SESSION_DELETION_ENABLED"]) {
+    if (env[key] !== undefined && env[key] !== "no") {
+      throw Error("conflicting-prototype-runtime-environment");
+    }
+  }
+}
+
+// Explicit asynchronous bootstrap for a coordinated release harness. No
+// CLI/env-only activation, live request, provider credential or fallback.
+// The caller must supply the exact project/app/origin and secret readers;
+// never place either secret in VITE_ variables or the release manifest.
+async function createPrototypeRuntimeFromCredentials(options){
+  return createCoordinatedRuntimeFromCredentials(options,null);
+}
+async function createSyntheticAiRuntimeFromCredentials(options){
+  const approval=verifySyntheticAiLaunch();
+  return createCoordinatedRuntimeFromCredentials(options,approval);
+}
+async function createCoordinatedRuntimeFromCredentials({
+  projectId, appId, origin, readCredential, readProvenance, loadSdk
+} = {},approval) {
+  let clients;
+  try {
+    if (projectId !== STAGE_PROJECT || appId !== STAGE_APP_ID || origin !== STAGE_ORIGIN ||
+        typeof readCredential !== "function" || typeof readProvenance !== "function" ||
+        (loadSdk !== undefined && typeof loadSdk !== "function")) throw Error("invalid");
+    assertPrototypeEnvironment();
+    if(approval===null&&Object.hasOwn(process.env,SYNTHETIC_AI_KEY))throw Error("invalid");
+    if(approval!==null&&!isSyntheticAiLaunchApproval(approval))throw Error("invalid");
+    const raw = await readProvenance();
+    if (typeof raw !== "string" || !raw || raw.length > 4096) throw Error("invalid");
+    const parsed = JSON.parse(raw);
+    if (!parsed || Object.keys(parsed).sort().join(",") !== "activeKeyId,keys" ||
+        !Array.isArray(parsed.keys) || parsed.keys.length < 1 || parsed.keys.length > 8)
+      throw Error("invalid");
+    const provenance = {activeKeyId:parsed.activeKeyId,keys:parsed.keys.map(entry=>{
+      if (!entry || Object.keys(entry).sort().join(",") !== "keyBase64url,keyId" ||
+          typeof entry.keyBase64url !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(entry.keyBase64url))
+        throw Error("invalid");
+      const key = Buffer.from(entry.keyBase64url,"base64url");
+      if (key.length !== 32 || key.toString("base64url") !== entry.keyBase64url) throw Error("invalid");
+      return {keyId:entry.keyId,key};
+    })};
+    // Validate signing material before reading or initializing Firebase.
+    require("../ai/recommendationProvenanceKeyring.cjs").createProvenanceKeyring(provenance);
+    const credentialRaw = await readCredential();
+    if (typeof credentialRaw !== "string" || !credentialRaw || credentialRaw.length > 65536)
+      throw Error("invalid");
+    const credential = JSON.parse(credentialRaw);
+    const {initializePrivacyFirebaseClients} = require("./privacyFirebaseSdk.cjs");
+    clients = await initializePrivacyFirebaseClients({locallyEnabled:true,projectId,credential,
+      ...(loadSdk === undefined ? {} : {loadSdk})});
+    const options={
+      locallyEnabled:true,projectId,appId,origin,db:clients.db,auth:clients.auth,
+      appCheck:clients.appCheck,deleteField:clients.deleteField,provenance
+    };
+    const dispatch=approval===null?createRuntime({profile:PROTOTYPE_RUNTIME_PROFILE,prototypeOptions:options}):
+      require("./accountRuntimeCandidate.cjs").createAccountRuntimeHostedCandidate(options,approval);
+    let disposed = false;
+    return Object.freeze({
+      dispatch(req,res) {
+        if (disposed) return respond(res,503,{error:"unavailable"});
+        return dispatch(req,res);
+      },
+      async dispose() {
+        if (disposed) return;
+        disposed = true;
+        try { await clients.dispose(); }
+        catch { throw Error("prototype-runtime-unavailable"); }
+      }
+    });
+  } catch {
+    if (typeof clients?.dispose === "function") {
+      try { await clients.dispose(); } catch { /* no raw SDK errors */ }
+    }
+    throw Error("prototype-runtime-unavailable");
+  }
+}
+
+function createRuntime({ profile = "legacy", prototypeOptions = null } = {}) {
+  if(Object.hasOwn(process.env,SYNTHETIC_AI_KEY)||Object.hasOwn(process.env,"REFLECT_SYNTHETIC_AI_LAUNCH_SCOPE"))throw Error("synthetic-ai-requires-explicit-launch");
+  if (process.env.REFLECT_ACCOUNT_FENCE_ENABLED === "yes") {
+    throw Error("AD3 account fence activation blocked pending coordinated review");
+  }
+  // R139 privacy lifecycle has not passed activation review. Refuse even an
+  // accidentally configured flag; no secret loading or live route yet.
+  if (process.env.REFLECT_GOAL_ACCEPTANCE_ENABLED === "yes") {
+    throw Error("R139 goal acceptance activation blocked pending privacy review");
+  }
+  if (process.env.REFLECT_SESSION_DELETION_ENABLED === "yes") {
+    throw Error("R139 session deletion activation blocked pending privacy review");
+  }
+  // Single runtime composition entry. This branch is callable explicitly
+  // by a trusted in-process integration harness; no environment-only switch
+  // or CLI activation is permitted until Rules/build/operator alignment.
+  if (profile === PROTOTYPE_RUNTIME_PROFILE) {
+    const keys = new Set(["locallyEnabled", "projectId", "appId", "origin", "db",
+      "auth", "appCheck", "deleteField", "provenance", "clock"]);
+    if (!prototypeOptions || prototypeOptions.locallyEnabled !== true ||
+        Object.keys(prototypeOptions).some(key => !keys.has(key))) {
+      throw Error("unsafe-prototype-runtime-options");
+    }
+    // Never compose the legacy provider-capable branch or accept ambiguous
+    // legacy configuration. No secret env is read in this path.
+    assertPrototypeEnvironment();
+    const { createAccountRuntimeCandidate } = require("./accountRuntimeCandidate.cjs");
+    return createAccountRuntimeCandidate(prototypeOptions);
+  }
+  if (profile !== "legacy" || prototypeOptions !== null) {
+    throw Error("unknown-runtime-profile");
+  }
   const enabled = process.env.REFLECT_AI_ENABLED === "yes";
   const outboundEnabled = process.env.REFLECT_XAI_OUTBOUND_ENABLED === "yes";
   // This is distinct from the paid Grok toggle and OFF unless explicitly approved.
@@ -291,6 +463,7 @@ function createRuntime() {
   let checkRuntime = async () => false;
   let checkProvider = async () => "provider-unavailable";
   let handleReply = async () => { throw new Error("AI disabled"); };
+  let handleRecoveryReply = null;
   let handleContextReply = null;
   let handleAttemptStatus = async () => { throw new Error("AI disabled"); };
   let consentRoute = null;
@@ -314,13 +487,15 @@ function createRuntime() {
       credential: cert(credentialJson), projectId: STAGE_PROJECT
     });
     const db = getFirestore(app);
-    const handler = createHostedHandler({
+    const handlerOptions = {
       db, projectId: STAGE_PROJECT, appId: STAGE_APP_ID,
       readSecret: () => providerKey, transport: fetch,
-      // Separate default-OFF staging flag; existing Grok stays operational.
-      interactionEnabled: process.env.REFLECT_AI_INTERACTION_V1_ENABLED === "yes",
-      attemptRecoveryEnabled, evidenceV2Enabled
+      interactionEnabled: process.env.REFLECT_AI_INTERACTION_V1_ENABLED === "yes"
+    };
+    const handlers = createRailwayReplyHandlers({
+      ...handlerOptions, attemptRecoveryEnabled, evidenceV2Enabled
     });
+    handleRecoveryReply = handlers.handleRecoveryReply;
     authorizeAccount = createStagingEntitlementVerifier({
       db, projectId: STAGE_PROJECT, getUser: uid => getAuth(app).getUser(uid)
     });
@@ -344,7 +519,7 @@ function createRuntime() {
       // Preserve the SDK response shape; every route checks this marker.
       return firstUse ? result : { ...result, alreadyConsumed: true };
     };
-    handleReply = handler;
+    handleReply = handlers.handleReply;
     if (attemptRecoveryEnabled) {
       const { createAiTurnRecovery, validateStatusBody } =
         require("../ai/aiTurnRecovery.cjs");
@@ -410,10 +585,28 @@ function createRuntime() {
     ready: () => ready, allowProvider: () => outboundEnabled,
     authorizeAccount, checkRuntime, checkProvider,
     verifyAuth, verifyAppCheck, handleReply,
-    attemptRecoveryEnabled, handleAttemptStatus,
+    attemptRecoveryEnabled, handleAttemptStatus, handleRecoveryReply,
     contextReplyEnabled, handleContextReply
   });
+  return createRuntimeDispatcher({ aiRoute, consentRoute, previewRoute, memoryPreviewRoute });
+}
+
+// No environment or credential access in the dispatcher. Privacy route
+// composition can be verified without enabling AI or loading provider secrets.
+function createRuntimeDispatcher({ aiRoute, consentRoute = null, previewRoute = null,
+  memoryPreviewRoute = null, deletionRoute = null, goalRoute = null }) {
+  if (typeof aiRoute !== "function" ||
+      ![consentRoute, previewRoute, memoryPreviewRoute, deletionRoute, goalRoute].every(
+        route => route === null || typeof route === "function")) {
+    throw Error("invalid runtime routes");
+  }
   return (req, res) => {
+    if (deletionRoute && req.url === "/v1/privacy/session-deletion") {
+      return deletionRoute(req, res);
+    }
+    if (goalRoute && req.url === "/v1/ai/goal-acceptance") {
+      return goalRoute(req, res);
+    }
     // Exact route match; no wildcard routes, query strings, or fallthrough.
     if (consentRoute && req.url === "/v1/privacy/context-consent") {
       return consentRoute(req, res);
@@ -428,16 +621,193 @@ function createRuntime() {
   };
 }
 
+// Explicit hosted entry: a deployment operator must supply the exact
+// owner-built manifest and separately approve its source and bytes. This
+// checks local consistency, not actual published Rules or operator IAM.
+function verifyPrototypeLaunch(env=process.env,nodeVersion=process.version) {
+  try {
+    return verifyOwnerArtifact(env,nodeVersion,false);
+  } catch { throw Error("prototype-launch-refused"); }
+}
+// Artifact identity check only. This does NOT authorize a hosted launch,
+// read a provider key, or activate a provider-capable runtime.
+function verifySyntheticAiOwnerArtifact(env=process.env,nodeVersion=process.version) {
+  try {
+    return verifyOwnerArtifact(env,nodeVersion,true);
+  } catch { throw Error("synthetic-ai-artifact-refused"); }
+}
+// Exact artifact checks remain the default for release verification, the
+// provider-free profile and temporary pilot scopes. Only the explicitly
+// authorized persistent staging owner policy uses the historical anchor.
+function verifyOwnerArtifact(env,nodeVersion,syntheticAI,persistentOwner=false) {
+    assertPrototypeEnvironment(env);
+    if ((!syntheticAI&&Object.hasOwn(env,SYNTHETIC_AI_KEY)) || env.REFLECT_XAI_KEY !== undefined ||
+        env.REFLECT_AI_APPROVED_PROJECT !== STAGE_PROJECT ||
+        env.REFLECT_AI_APP_CHECK_APP_ID !== STAGE_APP_ID ||
+        env.REFLECT_AI_ALLOWED_ORIGIN !== STAGE_ORIGIN ||
+        nodeVersion !== "v22.23.5") throw Error("invalid");
+    const source=env.RAILWAY_GIT_COMMIT_SHA;
+    const prefix=syntheticAI?"REFLECT_SYNTHETIC_AI_RELEASE_":"REFLECT_PROTOTYPE_RELEASE_";
+    const anchor=env[prefix+"APPROVED_SHA"];
+    if (!/^[a-f0-9]{40}$/.test(source||"") ||
+        !/^[a-f0-9]{40}$/.test(anchor||"") ||
+        (persistentOwner&&!syntheticAI) ||
+        (!persistentOwner&&anchor!==source)) throw Error("invalid");
+    const raw=env[prefix+"MANIFEST"];
+    const hash=data=>require("node:crypto").createHash("sha256").update(data).digest("hex");
+    if(typeof raw!=="string"||raw.length>16384||
+       hash(raw)!==env[prefix+"MANIFEST_SHA256"])throw Error("invalid");
+    const manifest=JSON.parse(raw);
+    const {PROTOTYPE_FLAGS,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_FLAGS,checkPrototypeRulesConfig}=require("../../scripts/staging-release-guard.cjs");
+    const profile=syntheticAI?SYNTHETIC_AI_PROFILE:PROTOTYPE_RUNTIME_PROFILE;
+    const flags=syntheticAI?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS;
+    if(manifest.profile!==profile||manifest.deployable!==false||
+       manifest.sourceHead!==anchor||manifest.publicConfigKind!=="owner-public-config"||
+       manifest.toolchain?.node!==nodeVersion||manifest.toolchain?.npm!=="10.9.9"||
+       !/^[a-f0-9]{64}$/.test(manifest.publicConfigSha256||"")||
+       !/^[a-f0-9]{64}$/.test(manifest.distSha256||"")||
+       !Number.isSafeInteger(manifest.distFiles)||manifest.distFiles<1)throw Error("invalid");
+    const root=require("node:path").resolve(__dirname,"../..");
+    const read=file=>require("node:fs").readFileSync(require("node:path").join(root,file));
+    const rules="tests/staging/firestore.prototype-isolation.candidate.rules";
+    if(manifest.rulesPath!==rules||manifest.rulesConfigPath!=="firebase.prototype-rules.json")throw Error("invalid");
+    for(const [field,file] of Object.entries({rulesSha256:rules,rulesConfigSha256:"firebase.prototype-rules.json",
+      hostingConfigSha256:"firebase.staging.json",railwayEntrySha256:"server/railway/index.cjs",
+      railwayCandidateSha256:"server/railway/accountRuntimeCandidate.cjs",
+      lockSha256:"package-lock.json",serverPackageSha256:"server/package.json",
+      serverLockSha256:"server/package-lock.json"})){
+      // The persistent grant binds the original deployment manifest, not
+      // future code/lock bytes. CI qualifies each new commit independently.
+      // Retain the exact Rules and Hosting isolation configuration boundary.
+      if(typeof manifest[field]!=="string"||!/^[a-f0-9]{64}$/.test(manifest[field]))throw Error("invalid");
+      const isolationField=["rulesSha256","rulesConfigSha256","hostingConfigSha256"].includes(field);
+      if((!persistentOwner||isolationField)&&manifest[field]!==hash(read(file)))throw Error("invalid");
+    }
+    checkPrototypeRulesConfig(JSON.parse(read("firebase.prototype-rules.json")));
+    if(!manifest.flags||Object.keys(manifest.flags).length!==Object.keys(flags).length||
+       !Object.entries(flags).every(([key,value])=>manifest.flags[key]===value))throw Error("invalid");
+    return source;
+}
+// Separate owner-approved scope, not an independent provider spending cap.
+// This verifies local configuration identity only. External billing/identity
+// evidence and scoped operator release approval are required before staging.
+function verifySyntheticAiLaunch(env=process.env,nodeVersion=process.version,now=Date.now()){
+  try{
+    const raw=env.REFLECT_SYNTHETIC_AI_LAUNCH_SCOPE;
+    const hash=data=>require("node:crypto").createHash("sha256").update(data).digest("hex");
+    if(typeof raw!=="string"||raw.length>4096||
+       hash(raw)!==env.REFLECT_SYNTHETIC_AI_APPROVED_SCOPE_SHA256||
+       !Object.hasOwn(env,SYNTHETIC_AI_KEY)||
+       !Number.isSafeInteger(now)||now<0)throw Error("invalid");
+    for(const name of ["FIRESTORE_EMULATOR_HOST","FIREBASE_AUTH_EMULATOR_HOST",
+       "FIREBASE_APPCHECK_DEBUG_TOKEN","FIREBASE_STORAGE_EMULATOR_HOST","REFLECT_R139_EMULATOR"])
+      if(Object.hasOwn(env,name))throw Error("invalid");
+    const s=JSON.parse(raw);
+    if(!s||s.sourceHead!==env.REFLECT_SYNTHETIC_AI_RELEASE_APPROVED_SHA||
+       s.manifestSha256!==env.REFLECT_SYNTHETIC_AI_RELEASE_MANIFEST_SHA256||
+       typeof s.uid!=="string"||!/^[A-Za-z0-9_-]{6,128}$/.test(s.uid))throw Error("invalid");
+    const keys=Object.keys(s).sort().join(",");
+    let scope;
+    // The existing, hash-verified owner-on-demand grant is durable across
+    // ordinary staging code releases. Its historical anchor stays intact.
+    // This is not a fallback from a failed or expired temporary approval.
+    const persistent=keys==="manifestSha256,mode,sourceHead,uid"&&s.mode==="owner-on-demand-v1";
+    const source=verifyOwnerArtifact(env,nodeVersion,true,persistent);
+    if(persistent){
+      scope=Object.freeze({uid:s.uid,mode:s.mode});
+    }else{
+      if(keys!=="bodySha256,expiresAtMs,manifestSha256,sourceHead,uid"||
+         !Number.isSafeInteger(s.expiresAtMs)||s.expiresAtMs<=now||s.expiresAtMs-now>3600000||
+         !Array.isArray(s.bodySha256)||s.bodySha256.length<1||s.bodySha256.length>5||
+         s.bodySha256.some(h=>typeof h!=="string"||!/^[a-f0-9]{64}$/.test(h))||
+         new Set(s.bodySha256).size!==s.bodySha256.length)throw Error("invalid");
+      scope=Object.freeze({uid:s.uid,expiresAtMs:s.expiresAtMs,bodySha256:Object.freeze([...s.bodySha256])});
+    }
+    const approval=Object.freeze({source,scope});
+    syntheticLaunchApprovals.add(approval);
+    return approval;
+  }catch{throw Error("synthetic-ai-launch-refused");}
+}
+function isSyntheticAiLaunchApproval(value){
+  return syntheticLaunchApprovals.has(value);
+}
+// No Admin preview/recovery egress via direct HTTP requests in the hosted
+// isolated profile. Preserve the in-process test composition and legacy CLI.
+const PROTOTYPE_HOSTED_ROUTES=Object.freeze(["/v1/privacy/session-deletion","/v1/privacy/context-consent","/v1/ai/goal-acceptance"]);
+function createPrototypeHostedListener(dispatch) {
+  return createHostedRouteBoundary(dispatch,PROTOTYPE_HOSTED_ROUTES);
+}
+// Candidate HTTP boundary only. No CLI entry, credential access or provider
+// activation is authorized by constructing this wrapper.
+function createSyntheticAiHostedListener(dispatch) {
+  return createHostedRouteBoundary(dispatch,[...PROTOTYPE_HOSTED_ROUTES,
+    "/v1/ai/diagnostics","/v1/ai/attempt-status","/v1/ai/reply-recovery",
+    "/v1/ai/session-memory-preview","/v1/ai/session-memory-reply"]);
+}
+function createHostedRouteBoundary(dispatch,allowed) {
+  if(typeof dispatch!=="function")throw Error("prototype-launch-refused");
+  const routes=new Set(allowed);
+  return async (req,res)=>{
+    if(req.url==="/healthz"&&req.method==="GET")return dispatch(req,res);
+    if(routes.has(req.url)&&(req.method==="POST"||req.method==="OPTIONS"))return dispatch(req,res);
+    return respond(res,404,{error:"not-found"});
+  };
+}
+async function startPrototype(port,syntheticAI=false) {
+  const source=syntheticAI?verifySyntheticAiLaunch().source:verifyPrototypeLaunch();
+  const runtime=await (syntheticAI?createSyntheticAiRuntimeFromCredentials:createPrototypeRuntimeFromCredentials)({
+    projectId:STAGE_PROJECT,appId:STAGE_APP_ID,origin:STAGE_ORIGIN,
+    readCredential:()=>process.env.REFLECT_FIREBASE_SERVICE_ACCOUNT_JSON,
+    readProvenance:()=>process.env.REFLECT_PROTOTYPE_PROVENANCE_JSON
+  });
+  const listener=(syntheticAI?createSyntheticAiHostedListener:createPrototypeHostedListener)(runtime.dispatch);
+  const server=http.createServer((req,res)=>{
+    Promise.resolve(listener(req,res)).catch(()=>{
+      if(!res.headersSent)respond(res,503,{error:"unavailable"});
+      else res.destroy();
+    });
+  });
+  server.requestTimeout=30000;
+  server.headersTimeout=10000;
+  try {
+    await new Promise((resolve,reject)=>{
+      server.once("error",reject);
+      server.listen(port,"0.0.0.0",resolve);
+    });
+  } catch {
+    await runtime.dispose();
+    throw Error("prototype-launch-refused");
+  }
+  let closing=false;
+  const stop=()=>{
+    if(closing)return;
+    closing=true;
+    server.close(()=>runtime.dispose().catch(()=>{process.exitCode=1;}));
+    setTimeout(()=>{server.closeAllConnections();},10000).unref();
+  };
+  process.once("SIGTERM",stop);
+  process.once("SIGINT",stop);
+  process.stdout.write((syntheticAI?"REFLECT_SYNTHETIC_AI_RUNTIME_SOURCE=":"REFLECT_PROTOTYPE_RUNTIME_SOURCE=")+source+"\n");
+}
+
 if (require.main === module) {
   const port = Number(process.env.PORT || 8080);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
     throw Error("Invalid PORT");
   }
+  const args=process.argv.slice(2);
+  if(args.length===1&&args[0]==="--prototype-isolated-v1") {
+    startPrototype(port).catch(()=>{process.stderr.write("prototype-launch-refused\n");process.exitCode=1;});
+  } else if(args.length===1&&args[0]==="--synthetic-ai-qa-v1"){
+    startPrototype(port,true).catch(()=>{process.stderr.write("synthetic-ai-launch-refused\n");process.exitCode=1;});
+  } else {
+  if(args.length!==0)throw Error("unknown-runtime-command");
   const server = http.createServer(createRuntime());
   server.requestTimeout = 30000;
   server.headersTimeout = 10000;
   server.listen(port, "0.0.0.0", () => {
     process.stdout.write("Reflect Stage04H staging API listening; no request bodies logged.\n");
   });
+  }
 }
-module.exports = { createRequestListener, createRuntime, STAGE_ORIGIN };
+module.exports = { verifyPrototypeLaunch, verifySyntheticAiOwnerArtifact, verifySyntheticAiLaunch, isSyntheticAiLaunchApproval, createSyntheticAiRuntimeFromCredentials, createPrototypeHostedListener, createSyntheticAiHostedListener, createRequestListener, createRuntime, createPrototypeRuntimeFromCredentials, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN, PROTOTYPE_RUNTIME_PROFILE };

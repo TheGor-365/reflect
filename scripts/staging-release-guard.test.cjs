@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test');
 const assert=require('node:assert/strict');
-const {checkConfig,checkGit}=require('./staging-release-guard.cjs');
+const {checkConfig,checkGit,checkPrototypeToolchain,checkPrototypeRulesConfig,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS}=require('./staging-release-guard.cjs');
 const hosting={hosting:{site:'reflect-ai-staging',public:'dist',
   rewrites:[{source:'**',destination:'/index.html'}]}};
 function fixture(){
@@ -93,4 +93,152 @@ test('no firebase config, malformed config and no public key fail closed',()=>{
   config.apiKey='FIREBASE_PUBLIC_WEB_API_KEY';
   placeholder.VITE_FIREBASE_CONFIG=JSON.stringify(config);
   assert.match(checkConfig(placeholder,hosting).join('\n'),/must be configured locally/);
+});
+
+test('Hosting-only preflight refuses secure deletion before coordinated API/Rules approval',()=>{
+  for(const value of ['true','yes','TRUE','']) {
+    const env=fixture();
+    env.VITE_ENABLE_REFLECT_SESSION_DELETION=value;
+    assert.match(checkConfig(env,hosting).join('\n'),/Secure session deletion must remain OFF/);
+  }
+  const off=fixture();
+  off.VITE_ENABLE_REFLECT_SESSION_DELETION='false';
+  assert.deepEqual(checkConfig(off,hosting),[]);
+  assert.deepEqual(checkConfig(fixture(),hosting),[]);
+});
+
+test('Hosting-only preflight refuses independent M3d history preview even with consent and recovery enabled',()=>{
+  for(const value of ['true','yes','TRUE','','0']){
+    const env=fixture();
+    env.VITE_ENABLE_REFLECT_CONTEXT_CONSENT='true';
+    env.VITE_ENABLE_REFLECT_AI_RECOVERY='true';
+    env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW=value;
+    assert.match(checkConfig(env,hosting).join('\n'),/Session memory Preview must remain OFF/);
+  }
+  const off=fixture();
+  off.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW='false';
+  assert.deepEqual(checkConfig(off,hosting),[]);
+});
+test('Hosting-only preflight refuses independent M3d history reply and preserves absent or false flags',()=>{
+  for(const value of ['true','yes','TRUE','','0']){
+    const env=fixture();
+    env.VITE_ENABLE_REFLECT_CONTEXT_CONSENT='true';
+    env.VITE_ENABLE_REFLECT_AI_RECOVERY='true';
+    env.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY=value;
+    assert.match(checkConfig(env,hosting).join('\n'),/Session memory Reply must remain OFF/);
+    env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW='true';
+    const errors=checkConfig(env,hosting).join('\n');
+    assert.match(errors,/Session memory Preview must remain OFF/);
+    assert.match(errors,/Session memory Reply must remain OFF/);
+  }
+  const off=fixture();
+  off.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW='false';
+  off.VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY='false';
+  assert.deepEqual(checkConfig(off,hosting),[]);
+  assert.deepEqual(checkConfig(fixture(),hosting),[]);
+});
+
+test('Hosting-only preflight cannot activate restricted prototype export independently',()=>{
+  for(const value of ['true','yes','TRUE','','0']){
+    const env=fixture();env.VITE_REFLECT_PROTOTYPE_PRIMARY_COPY=value;
+    assert.match(checkConfig(env,hosting).join('\n'),/Prototype primary copy must remain OFF/);
+  }
+  const env=fixture();env.VITE_REFLECT_PROTOTYPE_PRIMARY_COPY='false';
+  assert.deepEqual(checkConfig(env,hosting),[]);
+});
+
+function prototypeFixture(){
+ const env={...fixture(),...PROTOTYPE_FLAGS,CI:'true'};
+ const firebase=JSON.parse(env.VITE_FIREBASE_CONFIG);
+ firebase.apiKey='ci-public-firebase-key-nondeployable-0000000';
+ env.VITE_FIREBASE_CONFIG=JSON.stringify(firebase);
+ env.VITE_APP_CHECK_SITE_KEY='ci-public-nondeployable-app-check-key-000';
+ return env;
+}
+test('explicit nondeployable prototype profile validates exact flags without changing Hosting-only approval',()=>{
+ const env=prototypeFixture();
+ assert.deepEqual(checkConfig(env,hosting,{profile:PROTOTYPE_PROFILE}),[]);
+ assert.notEqual(checkConfig(env,hosting).length,0);
+ assert.notEqual(checkConfig(fixture(),hosting,{profile:PROTOTYPE_PROFILE}).length,0);
+ assert.notEqual(checkConfig(env,hosting,{profile:'unknown'}).length,0);
+});
+test('prototype profile refuses every conflicting or absent flag, real keys and unknown Vite variables',()=>{
+ for(const [key,value] of Object.entries(PROTOTYPE_FLAGS)){
+  for(const invalid of [undefined,value==='true'?'false':'true','YES']){
+   const env=prototypeFixture();if(invalid===undefined)delete env[key];else env[key]=invalid;
+   assert.match(checkConfig(env,hosting,{profile:PROTOTYPE_PROFILE}).join('\n'),new RegExp(key));
+  }
+ }
+ for(const env of [{...prototypeFixture(),CI:'false'},{...prototypeFixture(),VITE_APP_CHECK_SITE_KEY:'owner-public-site-key-000000'},{...prototypeFixture(),VITE_UNKNOWN_FEATURE:'true'}])
+  assert.notEqual(checkConfig(env,hosting,{profile:PROTOTYPE_PROFILE}).length,0);
+});
+
+test('owner artifact preparation is separate from CI and Hosting-only profiles',()=>{
+ const env={...prototypeFixture(),CI:'false'};
+ const config=JSON.parse(env.VITE_FIREBASE_CONFIG);
+ // Format-only fixture, not a usable API key or an actual build.
+ config.apiKey='AIza'+'A'.repeat(35);
+ env.VITE_FIREBASE_CONFIG=JSON.stringify(config);
+ env.VITE_APP_CHECK_SITE_KEY='6L'+'B'.repeat(38);
+ assert.deepEqual(checkConfig(env,hosting,{profile:PROTOTYPE_PREPARE_PROFILE}),[]);
+ assert.notEqual(checkConfig(env,hosting).length,0);
+ assert.notEqual(checkConfig(env,hosting,{profile:PROTOTYPE_PROFILE}).length,0);
+ assert.notEqual(checkConfig(prototypeFixture(),hosting,{profile:PROTOTYPE_PREPARE_PROFILE}).length,0);
+ for(const bad of [{...env,CI:'true'},{...env,VITE_UNKNOWN:'x'},{...env,VITE_ENABLE_REFLECT_RAILWAY_AI:'true'},
+  {...env,VITE_FIREBASE_CONFIG:JSON.stringify({...config,private_key:'not-public'})},
+  {...env,VITE_FIREBASE_CONFIG:JSON.stringify({...config,storageBucket:'foreign.appspot.com'})}]){
+   assert.notEqual(checkConfig(bad,hosting,{profile:PROTOTYPE_PREPARE_PROFILE}).length,0);
+ }
+});
+
+test('prototype preparation pins accepted Node and npm toolchain before build',()=>{
+ assert.deepEqual(checkPrototypeToolchain('v22.23.5','10.9.9'),{node:'v22.23.5',npm:'10.9.9'});
+ for(const version of ['v25.2.1','v22.12.0','v24.0.0'])assert.throws(()=>checkPrototypeToolchain(version,'10.9.9'),/Node v22.23.5/);
+ assert.throws(()=>checkPrototypeToolchain('v22.23.5','11.6.2'),/npm 10.9.9/);
+});
+
+test('prototype Rules config permits only exact isolated Rules, not additional deployment targets',()=>{
+ const config={firestore:{rules:'tests/staging/firestore.prototype-isolation.candidate.rules'}};
+ assert.equal(checkPrototypeRulesConfig(config),true);
+ for(const bad of [{}, {firestore:{rules:'server/hosted/firestore.rules'}},
+   {firestore:{...config.firestore,indexes:'firestore.indexes.json'}},
+   {...config,hosting:{}},{...config,functions:[]},{...config,storage:{}}])
+  assert.throws(()=>checkPrototypeRulesConfig(bad),/Prototype Rules config/);
+});
+
+test('synthetic AI profile is CI-only, exact recovery/memory flags, and cannot reuse another release approval',()=>{
+ const {SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_FLAGS}=require('./staging-release-guard.cjs');
+ const env={...prototypeFixture(),...SYNTHETIC_AI_FLAGS};
+ assert.deepEqual(checkConfig(env,hosting,{profile:SYNTHETIC_AI_PROFILE}),[]);
+ for(const profile of [undefined,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE])
+  assert.notEqual(checkConfig(env,hosting,{profile}).length,0);
+ for(const [key,value] of Object.entries(SYNTHETIC_AI_FLAGS)){
+  for(const invalid of [undefined,value==='true'?'false':'true','YES']){
+   const bad={...env};if(invalid===undefined)delete bad[key];else bad[key]=invalid;
+   assert.match(checkConfig(bad,hosting,{profile:SYNTHETIC_AI_PROFILE}).join('\n'),new RegExp(key));
+  }
+ }
+ for(const bad of [{...env,CI:'false'},{...env,VITE_UNKNOWN_FEATURE:'true'},
+  {...env,VITE_APP_CHECK_SITE_KEY:'owner-public-site-key-000000'},
+  {...env,VITE_FIREBASE_CONFIG:JSON.stringify({...JSON.parse(env.VITE_FIREBASE_CONFIG),apiKey:'AIza'+'A'.repeat(35)})}])
+  assert.notEqual(checkConfig(bad,hosting,{profile:SYNTHETIC_AI_PROFILE}).length,0);
+ assert.deepEqual(checkConfig(prototypeFixture(),hosting,{profile:PROTOTYPE_PROFILE}),[]);
+});
+
+test('synthetic AI owner preparation requires real-shaped public config and never accepts CI or prototype flags',()=>{
+ const {SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_FLAGS,SYNTHETIC_AI_PREPARE_PROFILE}=require('./staging-release-guard.cjs');
+ const env={...prototypeFixture(),...SYNTHETIC_AI_FLAGS,CI:'false'};
+ const config=JSON.parse(env.VITE_FIREBASE_CONFIG);
+ config.apiKey='AIza'+'A'.repeat(35);
+ env.VITE_FIREBASE_CONFIG=JSON.stringify(config);
+ env.VITE_APP_CHECK_SITE_KEY='6L'+'B'.repeat(38);
+ assert.deepEqual(checkConfig(env,hosting,{profile:SYNTHETIC_AI_PREPARE_PROFILE}),[]);
+ for(const profile of ['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,SYNTHETIC_AI_PROFILE])
+  assert.notEqual(checkConfig(env,hosting,{profile}).length,0);
+ for(const bad of [{...env,CI:'true'},{...env,VITE_ENABLE_REFLECT_AI_RECOVERY:'false'},
+  {...env,VITE_ENABLE_REFLECT_CLOUD_AI:'true'},{...env,VITE_REFLECT_XAI_KEY:'fixture-secret'},
+  {...env,VITE_FIREBASE_CONFIG:JSON.stringify({...config,private_key:'fixture-secret'})},
+  {...prototypeFixture(),...SYNTHETIC_AI_FLAGS,CI:'false'}])
+  assert.notEqual(checkConfig(bad,hosting,{profile:SYNTHETIC_AI_PREPARE_PROFILE}).length,0);
+ assert.deepEqual(checkConfig({...env,...PROTOTYPE_FLAGS},hosting,{profile:PROTOTYPE_PREPARE_PROFILE}),[]);
 });

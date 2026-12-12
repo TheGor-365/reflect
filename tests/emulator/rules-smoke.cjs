@@ -103,6 +103,21 @@ async function main() {
       await request(name, { token: stranger.token }), 403);
   }
 
+  // S5: the missing owner preference document is readable as NOT_FOUND,
+  // rather than PERMISSION_DENIED. No new write or enumeration permissions.
+  const preferences = root + "/aiSettings/preferences";
+  assertStatus("owner can read missing preferences", await request(preferences, {token:owner.token}), 404);
+  assertStatus("foreign UID cannot read preferences", await request(preferences, {token:stranger.token}), 403);
+  assertStatus("unauthenticated cannot read preferences", await request(preferences), 403);
+  assertStatus("owner cannot read alternate preference ID", await request(root+"/aiSettings/other", {token:owner.token}), 403);
+  assertStatus("owner cannot list preferences", await request(root+"/aiSettings", {token:owner.token}), 403);
+  assertStatus("owner cannot write preferences in read-only QA", await request(preferences, {
+    token:owner.token, method:"PATCH", body:{fields:fields()}
+  }), 403);
+  assertStatus("owner cannot delete preferences in read-only QA", await request(preferences, {
+    token:owner.token, method:"DELETE"
+  }), 403);
+
   // R10 P0 export: exact owner-only memory reads, no client writes.
   for (const collection of [
     "memoryTopics", "memoryEvents", "memoryProjections"
@@ -124,6 +139,40 @@ async function main() {
         method: "PATCH",
         body: { fields: fields() }
       }), 403);
+  }
+
+  // Guarded localhost emulator only: "owner" is the synthetic Admin bearer.
+  const marker = root + "/memoryControl/erasure";
+  const foreignRoot = "artifacts/" + APP + "/users/" + stranger.uid;
+  const memoryCollections = ["memoryTopics", "memoryEvents", "memoryProjections"];
+  const seeded = [];
+  try {
+    assertStatus("owner reads absent marker",await request(marker,{token:owner.token}),404);
+    assertStatus("foreign cannot read marker",await request(marker,{token:stranger.token}),403);
+    assertStatus("owner cannot list markers",await request(root+"/memoryControl",{token:owner.token}),403);
+    assertStatus("owner cannot create marker",await request(marker,{token:owner.token,method:"PATCH",body:{fields:fields()}}),403);
+    for (const col of memoryCollections) {
+      for (const fixtureRoot of [root,foreignRoot]) {
+        const path = fixtureRoot + "/" + col + "/erasure-fixture";
+        assertStatus("seed demo memory "+col,await request(path,{token:"owner",method:"PATCH",body:{fields:fields()}}),200);
+        seeded.push(path);
+      }
+      assertStatus("owner reads unfenced "+col,await request(root+"/"+col+"/erasure-fixture",{token:owner.token}),200);
+    }
+    assertStatus("Admin sets demo marker",await request(marker,{token:"owner",method:"PATCH",body:{fields:{state:{stringValue:"erasure-fenced"}}}}),200);
+    seeded.push(marker);
+    assertStatus("owner reads existing marker",await request(marker,{token:owner.token}),200);
+    assertStatus("owner cannot overwrite marker",await request(marker,{token:owner.token,method:"PATCH",body:{fields:fields()}}),403);
+    assertStatus("owner cannot delete marker",await request(marker,{token:owner.token,method:"DELETE"}),403);
+    for (const col of memoryCollections) {
+      assertStatus("fenced owner cannot get "+col,await request(root+"/"+col+"/erasure-fixture",{token:owner.token}),403);
+      assertStatus("fenced owner cannot list "+col,await request(root+"/"+col,{token:owner.token}),403);
+      assertStatus("unrelated owner retains "+col,await request(foreignRoot+"/"+col+"/erasure-fixture",{token:stranger.token}),200);
+    }
+    assertStatus("fenced owner retains source diary",await request(known,{token:owner.token}),200);
+    console.log("C1_S3_MEMORY_ERASURE_RULES_FENCE_PASS");
+  } finally {
+    for (const path of seeded) assertStatus("clean synthetic erasure fixture",await request(path,{token:"owner",method:"DELETE"}),200);
   }
 
   assertStatus("owner may create own profile", await request(

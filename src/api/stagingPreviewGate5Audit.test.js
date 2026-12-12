@@ -207,3 +207,27 @@ describe('AI-01K Gate 5 browser transport (no live tokens)', () => {
   });
 
 });
+
+
+test('C1 admission closure before synthetic revoke prevents dispatch', async () => {
+  let open=true;
+  globalThis.fetch=vi.fn().mockResolvedValue(response(200,list(true)));
+  getLimitedUseToken.mockReset().mockResolvedValueOnce({token:'first'})
+    .mockImplementationOnce(async()=>{open=false;return {token:'second'};});
+  await expect(runGate5PreviewAudit({kind:'revoke-deny',...owner(),assertCurrent:()=>{
+    if(!open)throw Error('account-admission-blocked');
+  }})).rejects.toThrow('account-admission-blocked');
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(JSON.parse(fetch.mock.lastCall[1].body)).toEqual({action:'list'});
+});
+
+test('C1 admission closure during revoke receipt stops all readback and preview',async()=>{
+  let open=true;
+  globalThis.fetch=vi.fn().mockResolvedValueOnce(response(200,list(true)))
+    .mockResolvedValueOnce({status:200,json:async()=>{open=false;return {status:'revoked'};}});
+  await expect(runGate5PreviewAudit({kind:'revoke-deny',...owner(),assertCurrent:()=>{
+    if(!open)throw Error('account-admission-blocked');
+  }})).rejects.toThrow('qa-transport-error');
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(fetch.mock.lastCall[1].body)).toEqual({action:'revoke',grantId:GRANT});
+});

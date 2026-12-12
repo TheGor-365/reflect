@@ -179,3 +179,81 @@ test("structured mode reserves more tokens atomically, without changing legacy c
   assert.equal(structured.projectReservedTokensAfter, 300 + 1024);
   assert.throws(() => reserve({ maxOutputTokens: 2048 }), reason("invalid-argument"));
 });
+
+test("adaptive A3 uses full wire estimate and keeps legacy quota boundary",()=>{
+  const {ordinaryCapacityPolicy,assertOrdinaryFootprint}=require("./policy.cjs");
+  const capacity=ordinaryCapacityPolicy();
+  assert.equal(capacity.maxEstimatedTotalTokens,LIMITS.maxUserTokensPerUtcDay);
+  assert.equal(ordinaryCapacityPolicy("12000").maxEstimatedTotalTokens,12000);
+  for(const invalid of ["","0","1024","1e4","18001","-1","garbage"])
+    assert.throws(()=>ordinaryCapacityPolicy(invalid),reason("unsafe-environment"));
+  const footprint={estimator:"wire-utf8-div2-v1",serializedBytes:14001,
+    estimatedInputTokens:7001,maxOutputTokens:1024,estimatedTotalTokens:8025};
+  assert.deepEqual(assertOrdinaryFootprint(footprint),footprint);
+  const planned=reserve({estimatedInputTokens:7001,maxOutputTokens:1024,
+    assembledRequestFootprint:footprint});
+  assert.equal(planned.reservationTokens,8025);
+  assert.equal(planned.projectReservedTokensAfter,8025);
+  assert.throws(()=>reserve({estimatedInputTokens:7001,maxOutputTokens:1024}),
+    reason("invalid-argument"));
+  assert.throws(()=>reserve({estimatedInputTokens:7000,maxOutputTokens:1024,
+    assembledRequestFootprint:footprint}),reason("invalid-argument"));
+  assert.throws(()=>reserve({estimatedInputTokens:7001,maxOutputTokens:1024,
+    assembledRequestFootprint:footprint},planned),reason("already-exists"));
+  const max=capacity.maxEstimatedTotalTokens-1024;
+  assert.doesNotThrow(()=>assertOrdinaryFootprint({...footprint,serializedBytes:2*max,
+    estimatedInputTokens:max,estimatedTotalTokens:max+1024}));
+  assert.throws(()=>assertOrdinaryFootprint({...footprint,serializedBytes:2*max+1,
+    estimatedInputTokens:max+1,estimatedTotalTokens:max+1025}),reason("context-capacity-exceeded"));
+  for(const bad of [{...footprint,body:"private"}, {...footprint,estimatedTotalTokens:1},
+    {...footprint,maxOutputTokens:512}])assert.throws(()=>assertOrdinaryFootprint(bad),reason("invalid-argument"));
+});
+
+test("A4 plain and structured full-wire accounting uses exact output allowance",()=>{
+ const {assertAssembledFootprint,assertOrdinaryFootprint}=require("./policy.cjs");
+ const footprint={estimator:"wire-utf8-div2-v1",serializedBytes:3201,estimatedInputTokens:1601,
+  maxOutputTokens:512,estimatedTotalTokens:2113};
+ assert.deepEqual(assertAssembledFootprint(footprint,512),footprint);
+ assert.throws(()=>assertOrdinaryFootprint(footprint),reason("invalid-argument"));
+ assert.throws(()=>assertAssembledFootprint(footprint,1024),reason("invalid-argument"));
+ assert.equal(reserve({estimatedInputTokens:1601,assembledRequestFootprint:footprint}).reservationTokens,2113);
+});
+
+test("A4 server aggregate quota configuration is strict and preserves owner/token defaults",()=>{
+ const {aggregateQuotaPolicy}=require("./policy.cjs");
+ assert.deepEqual(aggregateQuotaPolicy({}),{maxPerMinute:2,maxPerUtcDay:10,maxUserTokensPerUtcDay:18000,
+  maxProjectPerMinute:20,maxProjectPerUtcDay:100,maxGlobalTokensPerUtcDay:120000});
+ assert.deepEqual(aggregateQuotaPolicy({REFLECT_AI_OWNER_RPM:"5",REFLECT_AI_OWNER_REQUESTS_PER_DAY:"40",
+  REFLECT_AI_OWNER_TOKENS_PER_DAY:"90000",REFLECT_AI_PROJECT_RPM:"25",REFLECT_AI_PROJECT_REQUESTS_PER_DAY:"200",
+  REFLECT_AI_PROJECT_TOKENS_PER_DAY:"300000"}),{maxPerMinute:5,maxPerUtcDay:40,maxUserTokensPerUtcDay:90000,
+  maxProjectPerMinute:25,maxProjectPerUtcDay:200,maxGlobalTokensPerUtcDay:300000});
+ for(const env of [{REFLECT_AI_OWNER_RPM:"0"},{REFLECT_AI_PROJECT_RPM:"101"},{REFLECT_AI_OWNER_RPM:"21"},
+  {REFLECT_AI_OWNER_REQUESTS_PER_DAY:"101"},{REFLECT_AI_OWNER_TOKENS_PER_DAY:"120001"},
+  {REFLECT_AI_PROJECT_TOKENS_PER_DAY:"1e6"},{REFLECT_AI_PROJECT_REQUESTS_PER_DAY:"1000001"},
+  {REFLECT_AI_OWNER_TOKENS_PER_DAY:"9007199254740992"}])
+  assert.throws(()=>aggregateQuotaPolicy(env),reason("unsafe-environment"));
+});
+test("A4 rolling rate counts preceding UTC day without resetting current daily usage",()=>{
+ const {planRollingRequestRate}=require("./policy.cjs");
+ const nowMs=Date.parse("2026-12-01T00:00:00Z");
+ const opts={nowMs,count:0,recent:[],previousRecent:[nowMs-1000,nowMs-2000],maxPerMinute:2,maxPerDay:10};
+ assert.throws(()=>planRollingRequestRate(opts),reason("resource-exhausted"));
+ assert.deepEqual(planRollingRequestRate({...opts,nowMs:nowMs+59000}),{count:1,recent:[nowMs+59000]});
+ assert.throws(()=>planRollingRequestRate({...opts,previousRecent:[nowMs+1]}),reason("invalid-quota-state"));
+ assert.throws(()=>planRollingRequestRate({...opts,previousRecent:[],recent:[nowMs]}),reason("invalid-quota-state"));
+});
+
+test("A4 public capacity categories are fixed redacted metadata with legacy internal code",()=>{
+ const {capacityCode,failCapacity,aggregateQuotaPolicy}=require("./policy.cjs");
+ const expectCategory=category=>error=>reason("resource-exhausted")(error)&&capacityCode(error)===category&&
+   !Object.keys(error).includes("capacityCategory");
+ const state=reserve();
+ assert.throws(()=>reserve({requestId:"request-second-0001",quotaLimits:aggregateQuotaPolicy({REFLECT_AI_OWNER_RPM:"1"})},state),
+   expectCategory("reflect-rate-limited"));
+ assert.throws(()=>reserve({requestId:"request-second-0001",nowMs:NOW+61000,
+   quotaLimits:aggregateQuotaPolicy({REFLECT_AI_OWNER_REQUESTS_PER_DAY:"1"})},state),expectCategory("reflect-daily-request-limit"));
+ assert.throws(()=>reserve({quotaLimits:aggregateQuotaPolicy({REFLECT_AI_OWNER_TOKENS_PER_DAY:"1"})}),expectCategory("reflect-token-limit"));
+ assert.throws(()=>failCapacity("private-balance"),reason("unsafe-environment"));
+ assert.equal(capacityCode({code:"resource-exhausted",capacityCategory:"reflect-budget-limit"}),null);
+ assert.equal(capacityCode(new PolicyError("resource-exhausted")),null);
+});

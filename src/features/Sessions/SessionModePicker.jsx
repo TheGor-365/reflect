@@ -1,10 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import ReflectContentIcon, {
   MODE_CAPTIONS
 } from '../../components/common/ReflectContentIcon';
-import { ACCOUNT_MODE, MODE_OPTIONS, normalizedSessionMode } from './sessionModeModel';
+import { ACCOUNT_MODE, AUTO_MODE, MODE_OPTIONS, normalizedSessionMode } from './sessionModeModel';
 import { saveSessionMode } from './sessionModePersistence';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 
 /**
  * Immediate-selection, owner-bound mode picker.
@@ -13,8 +15,8 @@ import { saveSessionMode } from './sessionModePersistence';
  * Grok request, provider cost or additional history grant is performed here.
  */
 export default function SessionModePicker({
-  userId, sessionId = null, value = ACCOUNT_MODE,
-  onSaved, onNewSessionMode, onDirtyChange, disabled = false
+  userId, sessionId = null, value = ACCOUNT_MODE, accountMode = null,
+  onSaved, onNewSessionMode, onDirtyChange, disabled = false, autoAvailable = false
 }) {
   const safe = normalizedSessionMode(value);
   const [draft, setDraft] = useState(safe || ACCOUNT_MODE);
@@ -22,15 +24,30 @@ export default function SessionModePicker({
   const [pending, setPending] = useState(false);
   const [feedback, setFeedback] = useState('');
   const rootRef = useRef(null);
-  const ownerRef = useRef({ userId, sessionId });
-  ownerRef.current = { userId, sessionId };
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, sessionId, ownerScope}), [userId, sessionId, ownerScope]);
+  const active = useRef(binding);
+  active.current = binding;
+  const pendingBinding = useRef(null);
+  useEffect(() => {
+    active.current = binding;
+    return () => { if (active.current === binding) active.current = null; };
+  }, [binding]);
+  const current = () => active.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
+  const run = (operation, args) => runOwnerMutation(ownerScope, userId, () => {
+    assertCurrent();
+    return operation(ownerScope === undefined ? args : {...args, assertCurrent});
+  });
 
   useEffect(() => {
     setDraft(safe || ACCOUNT_MODE);
     setOpen(false);
     setPending(false);
     setFeedback('');
-  }, [userId, sessionId, safe]);
+  }, [binding, safe]);
   useEffect(() => {
     if (!open) return undefined;
     const outside = event => {
@@ -48,8 +65,8 @@ export default function SessionModePicker({
   }, [open]);
 
   const choose = async next => {
-    if (disabled || pending || safe === null ||
-        normalizedSessionMode(next) === null) return;
+    if (disabled || pending || pendingBinding.current === binding || !current() || safe === null ||
+        normalizedSessionMode(next) === null || (next === AUTO_MODE && !autoAvailable)) return;
     setOpen(false);
     setDraft(next);
     setFeedback('');
@@ -62,45 +79,50 @@ export default function SessionModePicker({
       return;
     }
     const scope = { userId, sessionId };
+    pendingBinding.current = binding;
     onDirtyChange?.(true);
     setPending(true);
     try {
-      const saved = await saveSessionMode({ ...scope, mode: next });
-      if (ownerRef.current.userId !== scope.userId ||
-          ownerRef.current.sessionId !== scope.sessionId) return;
+      const saved = await run(saveSessionMode, { ...scope, mode: next });
+      if (!current()) return;
       onSaved?.(saved);
       onDirtyChange?.(false);
       setFeedback('Режим сохранён. Следующий ответ использует этот выбор.');
     } catch {
-      if (ownerRef.current.userId === scope.userId &&
-          ownerRef.current.sessionId === scope.sessionId) {
+      if (current()) {
         setDraft(safe);
         onDirtyChange?.(false);
         setFeedback('Режим не подтверждён сервером. Выберите его повторно.');
       }
     } finally {
-      if (ownerRef.current.userId === scope.userId &&
-          ownerRef.current.sessionId === scope.sessionId) setPending(false);
+      if (pendingBinding.current === binding) pendingBinding.current = null;
+      if (current()) setPending(false);
     }
   };
+
+  const inherited = draft === ACCOUNT_MODE &&
+    normalizedSessionMode(accountMode) && accountMode !== ACCOUNT_MODE ? accountMode : null;
+  const displayedMode = inherited || draft;
+  const displayedCaption = inherited ? MODE_CAPTIONS[inherited] + ' · по умолчанию' :
+    MODE_CAPTIONS[draft] || 'Режим AI';
 
   return (
     <div className="reflect-mode-control" ref={rootRef}>
       <button type="button" className="reflect-mode-trigger"
         aria-label="Режим AI этого сеанса" aria-haspopup="listbox"
         aria-expanded={open}
-        title={'Режим AI: ' + (MODE_CAPTIONS[draft] || 'Недоступен')}
+        title={'Режим AI: ' + displayedCaption}
         disabled={disabled || pending || safe === null}
         onClick={() => setOpen(previous => !previous)}>
-        <ReflectContentIcon kind={draft} size={19}/>
-        <span>{MODE_CAPTIONS[draft] || 'Режим AI'}</span>
+        <ReflectContentIcon kind={displayedMode} size={19}/>
+        <span>{displayedCaption}</span>
         <ChevronDown size={15} aria-hidden="true"/>
       </button>
       {open && (
         <div className="reflect-mode-options" role="listbox"
           aria-label="Выбор режима AI">
           <p className="reflect-mode-options-caption">Стиль следующих ответов в этом сеансе</p>
-          {MODE_OPTIONS.map(([mode, title]) => (
+          {MODE_OPTIONS.filter(([mode]) => mode !== AUTO_MODE || autoAvailable).map(([mode, title]) => (
             <button type="button" role="option" key={mode}
               aria-selected={mode === draft}
               className="reflect-mode-option"
@@ -112,8 +134,7 @@ export default function SessionModePicker({
             </button>
           ))}
           <p className="reflect-mode-options-footnote">
-            Настройка аккаунта задаёт режим по умолчанию. История передаётся
-            только по отдельному разрешению.
+            Настройка аккаунта задаёт режим по умолчанию. Выбор режима не меняет разрешения на контекст.
           </p>
         </div>
       )}

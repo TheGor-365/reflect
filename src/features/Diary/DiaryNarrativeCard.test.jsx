@@ -274,3 +274,62 @@ test('D1: completed legacy goal, reflection and damaged optional steps never inv
   })}/>);
   expect(screen.queryByText('Шаги пока не добавлены.')).not.toBeInTheDocument();
 });
+
+test.each([true,false])('Diary saved review reuses icon-led disclosure and text source action (instructor=%s)', instructor => {
+  const onOpenSession=vi.fn();
+  const review={id:'saved-review',title:'Проверить результат',text:'Сохранённая историческая оценка',instructor,
+    ...(instructor?{assessment:{criterionStatus:'unconfirmed',outcome:'Результат неизвестен',
+      availableSources:0,unavailableSources:0,unknowns:['Нет подтверждения'],nextAction:'Проверить фактический результат'}}:{})};
+  render(<DiaryNarrativeCard entry={entry({type:'session',sourceKind:'session',sourceId:'saved-session',
+    data:{goalReview:review}})} onOpenSession={onOpenSession}/>);
+  const trigger=screen.getByRole('button',{name:'Ответ Reflect',exact:true});
+  const panel=document.getElementById(trigger.getAttribute('aria-controls'));
+  const link=screen.getByRole('button',{name:'Открыть ответ Reflect',exact:true});
+  expect(link).toHaveClass('reflect-detail-source-link');
+  expect(link).not.toHaveClass('reflect-journal-inline-action');
+  expect(link.querySelector('span')).toHaveTextContent('Открыть ответ Reflect');
+  expect(link.querySelector('svg')).toHaveAttribute('aria-hidden','true');
+  expect(trigger).toHaveAttribute('aria-expanded','false');
+  expect(panel).toHaveAttribute('aria-hidden','true');
+  expect(panel.querySelector('.reflect-detail-row')).toHaveTextContent(review.text);
+  fireEvent.click(trigger);
+  expect(panel).toHaveAttribute('aria-hidden','false');
+  if(instructor) expect(panel).toHaveTextContent('Проверить фактический результат');
+  else expect(panel).not.toHaveTextContent('Проверить фактический результат');
+  fireEvent.click(trigger);
+  expect(panel).toHaveAttribute('aria-hidden','true');
+  expect(onOpenSession).not.toHaveBeenCalled();
+  fireEvent.click(link);
+  expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('saved-session','saved-review');
+});
+
+const identityRead=vi.hoisted(()=>vi.fn());
+vi.mock('../../api/reflectRailwayService',()=>({readRailwayReplyIdentity:identityRead}));
+const verifiedSourceIdentity={taskRole:'conversation',method:'support',selection:'inherited',
+ model:'grok-4.3',promptVersion:'reflect.interaction.v1',effectiveSettings:{assistantRole:'mentor',
+ responseTone:'supportive',responseDepth:'deep',empathyLevel:'high',addressForm:'ty',
+ askClarifyingQuestions:true,recommendationsEnabled:false}};
+const identityUser={id:'user-source-1234567890',role:'user',content:'Синтетический вопрос'};
+const identityAnswer={id:'assistant-source-1234567890',sourceTurnId:identityUser.id,role:'assistant',
+ content:'Синтетический исходный ответ',interactionMode:'coach',
+ interaction:{version:'reflect.interaction.v1'}};
+
+test('A6 Diary verifies only the exact projected reply; manual return never borrows its authorship',async()=>{
+ identityRead.mockReset().mockResolvedValue(verifiedSourceIdentity);
+ const session={id:'s1',chatHistory:[identityUser,identityAnswer]};
+ const ctx={sessions:[session],userId:'owner',enabled:true};
+ const event=entry({type:'session',sourceKind:'session',sourceId:'s1',data:session});
+ const view=render(<DiaryNarrativeCard entry={event} identityContext={ctx}/>);
+ expect(identityRead).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'Исходный ответ · Reflect · Коучинг'}));
+ fireEvent.click(screen.getByRole('button',{name:'Проверить сведения об ответе'}));
+ await screen.findByRole('button',{name:'Исходный ответ · Reflect · Поддержка'});
+ expect(identityRead).toHaveBeenCalledExactlyOnceWith('s1',identityAnswer,expect.objectContaining({expectedOwner:'owner'}));
+ view.rerender(<DiaryNarrativeCard entry={{...event,data:{...session,chatHistory:[identityUser,{...identityAnswer,content:'Подменённый текст'}]}}} identityContext={ctx}/>);
+ expect(screen.getByText('Исходный ответ: сведения не подтверждены')).toBeInTheDocument();
+ view.rerender(<DiaryNarrativeCard entry={{...event,data:{returnCheckIn:{author:'user',text:'Мои слова'}}}} identityContext={ctx}/>);
+ expect(screen.getByText('Моё возвращение')).toBeInTheDocument();
+ expect(screen.queryByText('Мысль Reflect')).not.toBeInTheDocument();
+ expect(screen.queryByRole('button',{name:/Исходный ответ ·/})).not.toBeInTheDocument();
+ expect(identityRead).toHaveBeenCalledOnce();
+});

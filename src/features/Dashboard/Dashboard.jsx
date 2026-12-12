@@ -7,6 +7,8 @@ import { buildDashboardSnapshot } from './dashboardModel';
 import { buildRecommendationInbox } from '../Recommendations/recommendationInbox';
 import { isArchivedRecord, isArchivedRecommendation } from '../Archive/archiveSelectors';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
+import SourceReplyIdentity,{LinkedGoalReplyIdentity} from '../../components/common/SourceReplyIdentity';
+import ReflectContentIcon from '../../components/common/ReflectContentIcon';
 
 const dateLabel=at=>at===null?'Дата не сохранена':
   new Intl.DateTimeFormat('ru-RU',{day:'numeric',month:'short',year:'numeric'})
@@ -22,8 +24,9 @@ const goalDue=day=>day?new Intl.DateTimeFormat('ru-RU',{
 export default function Dashboard({
   sessions=[],goals=[],diaryNotes=[],onOpenGoal,onOpenSession,
   onOpenJourney,onOpenMindspace,onOpenDiary,onOpenDiaryNote,onNewSession,
-  onOpenRecommendations,nowMs
+  onOpenRecommendations,nowMs,userId,replyIdentityEnabled=false
 }){
+  const identityContext={sessions,userId,enabled:replyIdentityEnabled};
   const [days,setDays]=useState(7);
   const snapshot=useMemo(()=>buildDashboardSnapshot({
     sessions,goals,diaryNotes,days,nowMs
@@ -98,6 +101,8 @@ export default function Dashboard({
                   <strong>Я предложил вам рассмотреть: {waitingRecommendation.title}</strong>
                   <p>Почему мне показался полезным этот вариант: {waitingRecommendation.rationale}
                     Но я мог неверно понять вашу ситуацию.</p>
+                  <SourceReplyIdentity {...identityContext} sessionId={waitingRecommendation.sessionId}
+                    answerId={waitingRecommendation.assistantMessageId} expectedSourceTurnId={waitingRecommendation.sourceMessageId}/>
                   <div className="reflect-dashboard-decision-path" aria-label="Путь от гипотезы к цели">
                     <span className="is-done">1. Разговор</span>
                     <span className="is-done">2. Гипотеза AI</span>
@@ -122,6 +127,8 @@ export default function Dashboard({
                   <small>Нужна информация · не готовая рекомендация</small>
                   <strong>{waitingClarification.question}</strong>
                   <small>Источник: {waitingClarification.sessionTitle}</small>
+                  <SourceReplyIdentity {...identityContext} sessionId={waitingClarification.sessionId}
+                    answerId={waitingClarification.assistantMessageId} expectedSourceTurnId={waitingClarification.sourceMessageId}/>
                   {onOpenSession&&(
                     <button type="button"
                       onClick={()=>onOpenSession(waitingClarification.sessionId)}>
@@ -144,6 +151,7 @@ export default function Dashboard({
                   <article key={goal.id} className="reflect-dashboard-goal">
                     <small>{goal.status==='paused'?'На паузе':'В работе'} · {goalDue(goal.dueDay)}</small>
                     <h4>{goal.title}</h4>
+                    <LinkedGoalReplyIdentity {...identityContext} goals={goals} goalId={goal.id}/>
                     {goal.nextStep&&<p>Следующий отмеченный вами шаг: <strong>{goal.nextStep}</strong></p>}
                     {goal.stepsTotal>0&&<p>Шаги: {goal.stepsDone} из {goal.stepsTotal} отмечены выполненными, без привязки к периоду</p>}
                     {onOpenGoal&&<button type="button" onClick={()=>onOpenGoal(goal.id)}>
@@ -235,6 +243,7 @@ export default function Dashboard({
                       <small>{item.sessionTitle} · {dateLabel(item.at)}
                         {item.timestampSource==='client-device'?' (время устройства)':''}
                       </small>
+                      <p className="reflect-session-last-identity"><ReflectContentIcon kind="return" size={16}/>Ваше наблюдение</p>
                       <p>{item.text}</p>
                       {onOpenSession&&<button type="button"
                         onClick={()=>onOpenSession(item.sessionId)}>Открыть сеанс</button>}
@@ -252,6 +261,7 @@ export default function Dashboard({
                   {snapshot.recentNotes.map(note=>(
                     <li key={note.id}>
                       <small>{note.title} · {dateLabel(note.at)}</small>
+                      <p className="reflect-session-last-identity"><ReflectContentIcon kind="diary" size={16}/>Ваша запись</p>
                       <p>{note.text}</p>
                       {onOpenDiaryNote&&<button type="button"
                         onClick={()=>onOpenDiaryNote(note.sourceRef)}>

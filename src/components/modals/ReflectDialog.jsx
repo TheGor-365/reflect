@@ -1,63 +1,18 @@
-import React, { useEffect, useId, useRef } from 'react';
+import React, { useEffect, useId } from 'react';
 import { X } from 'lucide-react';
 
-const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+import useDialogFocus from './useDialogFocus';
 
 /** Theme-aware, accessible modal shell for owner-facing Reflect dialogs. */
 export default function ReflectDialog({
   title, children, footer = null, onClose, size = 'compact', closeDisabled = false
 }) {
   const titleId = useId();
-  const panelRef = useRef(null);
-  const onCloseRef = useRef(onClose);
-  const disabledRef = useRef(closeDisabled);
-  onCloseRef.current = onClose;
-  disabledRef.current = closeDisabled;
-
+  const panelRef = useDialogFocus({onEscape: closeDisabled ? undefined : onClose});
   useEffect(() => {
-    const panel = panelRef.current;
-    if (!panel) return undefined;
-    const previousFocus = document.activeElement;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    panel.focus();
-
-    const keydown = event => {
-      if (event.key === 'Escape') {
-        if (!disabledRef.current) {
-          event.preventDefault();
-          event.stopPropagation();
-          onCloseRef.current?.();
-        }
-        return;
-      }
-      if (event.key !== 'Tab') return;
-      const items = [...panel.querySelectorAll(FOCUSABLE)].filter(el =>
-        !el.disabled && el.getAttribute('aria-hidden') !== 'true' &&
-        el.getAttribute('tabindex') !== '-1'
-      );
-      if (!items.length) {
-        event.preventDefault();
-        panel.focus();
-        return;
-      }
-      const first = items[0], last = items[items.length - 1];
-      if (event.shiftKey && (document.activeElement === first || document.activeElement === panel)) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener('keydown', keydown);
-    return () => {
-      document.removeEventListener('keydown', keydown);
-      document.body.style.overflow = previousOverflow;
-      if (previousFocus instanceof HTMLElement && previousFocus.isConnected) {
-        previousFocus.focus();
-      }
-    };
+    return () => { document.body.style.overflow = previousOverflow; };
   }, []);
 
   return (

@@ -5,6 +5,10 @@ on:
       - "scripts/staging-release-guard*"
       - "docs/release/**"
       - "firebase.staging.json"
+      - "tests/staging/firestore.prototype-isolation.candidate.rules"
+      - "firebase.prototype-rules.json"
+      - "server/railway/index.cjs"
+      - "server/railway/accountRuntimeCandidate.cjs"
       - "package.json"
       - ".github/workflows/reflect-staging-candidate.yml"
   workflow_dispatch:
@@ -34,7 +38,7 @@ jobs:
           echo "Checked exact release HEAD: $EXPECTED_HEAD"
       - uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "22.23.5"
           cache: npm
       - name: Verify release guard rejects unsafe configurations
         run: node --test scripts/staging-release-guard.test.cjs
@@ -65,9 +69,30 @@ jobs:
           VITE_ENABLE_REFLECT_CONTEXT_CONSENT: "false"
           VITE_ENABLE_REFLECT_CONTEXT_PREVIEW: "false"
           VITE_ENABLE_REFLECT_PREVIEW_GATE5_QA: "false"
+          VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW: "false"
+          VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY: "false"
         run: |
           set -euo pipefail
           REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" npm run qa:staging:preflight
           npm run build -- --mode staging
           REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" npm run qa:staging:postbuild
           test -f dist/index.html
+          # Same checkout, independent nondeployable candidate build. No deploy,
+          # no credentials, no publication of the synthetic dist artifact.
+          export VITE_ENABLE_REFLECT_RAILWAY_AI=false
+          export VITE_ENABLE_REFLECT_CONTEXT_CONSENT=true
+          export VITE_ENABLE_REFLECT_AI_RECOVERY=false
+          export VITE_ENABLE_REFLECT_SESSION_DELETION=true
+          export VITE_REFLECT_PROTOTYPE_PRIMARY_COPY=true
+          REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" node scripts/staging-release-guard.cjs --prototype-candidate
+          npm run build -- --mode staging
+          REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" node scripts/staging-release-guard.cjs --prototype-candidate --post-build
+          # Separate CI-only AI client artifact; no real keys, no upload, no
+          # deployment and no changes to the accepted prototype profile.
+          export VITE_ENABLE_REFLECT_RAILWAY_AI=true
+          export VITE_ENABLE_REFLECT_AI_RECOVERY=true
+          export VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW=true
+          export VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY=true
+          REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" node scripts/staging-release-guard.cjs --synthetic-ai-candidate
+          npm run build -- --mode staging
+          REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" node scripts/staging-release-guard.cjs --synthetic-ai-candidate --post-build

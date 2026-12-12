@@ -1,7 +1,8 @@
 /**
  * User-authored preferences, not authorization to read history or spend tokens.
  * The server must independently validate these fields and verify source grants.
- * A missing/invalid settings document NEVER enables recommendations or memory.
+ * Ordinary same-session context is a separate default preference, not
+ * blanket history authorization. Malformed preferences fail closed.
  */
 export const AI_SETTINGS_VERSION = 1;
 
@@ -10,6 +11,7 @@ export const AI_SETTINGS_DEFAULTS = Object.freeze({
   responseDepth: 'balanced',
   interactionMode: 'reflection', // AI behavior only, never history access
   contextLevel: 'optimal', // scope size only; NOT a history grant
+  sessionContextEnabled: true, // ordinary send in current session only
   responseTone: 'analytical',
   assistantRole: 'companion',
   empathyLevel: 'balanced',
@@ -23,7 +25,7 @@ export const AI_SETTINGS_DEFAULTS = Object.freeze({
 
 export const AI_SETTINGS_OPTIONS = Object.freeze({
   responseDepth: Object.freeze(['concise', 'balanced', 'deep']),
-  interactionMode: Object.freeze(['reflection', 'support', 'coach', 'companion', 'analytic']),
+  interactionMode: Object.freeze(['auto', 'reflection', 'support', 'coach', 'companion', 'analytic']),
   contextLevel: Object.freeze(['optimal', 'detailed', 'deep']),
   responseTone: Object.freeze(['supportive', 'analytical', 'strategic']),
   assistantRole: Object.freeze(['companion', 'mentor', 'challenger', 'reflective']),
@@ -49,6 +51,10 @@ export function parseAiSettings(raw) {
     if (typeof raw[field] !== 'boolean') return null;
     output[field] = raw[field];
   }
+  const currentContext = raw.sessionContextEnabled === undefined
+    ? AI_SETTINGS_DEFAULTS.sessionContextEnabled : raw.sessionContextEnabled;
+  if (typeof currentContext !== 'boolean') return null;
+  output.sessionContextEnabled = currentContext;
   // Optional V1 additions: existing owner preferences stay valid, with
   // conservative defaults, until the owner explicitly chooses a role.
   for (const field of ['assistantRole', 'empathyLevel', 'addressForm', 'contextLevel', 'interactionMode']) {

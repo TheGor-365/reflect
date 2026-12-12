@@ -26,7 +26,7 @@ const allowlistedErrors = Object.freeze([
 export const CONTEXT_CONSENT_VERSION = "2026-11-10-01";
 export const CONTEXT_SCOPE = "session-turns";
 
-export async function requestContextConsent(command) {
+export async function requestContextConsent(command, {expectedOwner, assertCurrent = () => {}} = {}) {
   if (!contextConsentUiEnabled || !appCheckClient || !auth.currentUser) {
     throw new Error("consent-disabled");
   }
@@ -34,17 +34,27 @@ export async function requestContextConsent(command) {
       !["grant", "revoke", "list"].includes(command.action)) {
     throw new Error("invalid-argument");
   }
+  const principal = auth.currentUser;
+  const owner = expectedOwner === undefined ? principal.uid : expectedOwner;
+  const check = () => {
+    assertCurrent();
+    if (!owner || principal.uid !== owner || auth.currentUser?.uid !== owner ||
+        auth.currentUser !== principal) throw new Error("unauthenticated");
+  };
   // Never attach UID or sensitive session content. The server assigns UID
   // from its verified Firebase Auth token and accepts only exact fields.
+  check();
   const [idToken, attestation] = await Promise.all([
-    auth.currentUser.getIdToken(),
+    principal.getIdToken(),
     getLimitedUseToken(appCheckClient)
   ]);
+  check();
   if (!idToken || !attestation?.token) throw new Error("unauthenticated");
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
+    check();
     const response = await fetch(origin + "/v1/privacy/context-consent", {
       method: "POST", mode: "cors", credentials: "omit", cache: "no-store",
       headers: {
@@ -56,6 +66,7 @@ export async function requestContextConsent(command) {
       signal: controller.signal
     });
     const body = await response.json().catch(() => null);
+    check();
     if (response.status !== 200) {
       throw new Error(allowlistedErrors.includes(body?.error)
         ? body.error : "consent-unavailable");

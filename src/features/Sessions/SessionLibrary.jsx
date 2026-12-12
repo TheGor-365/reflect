@@ -6,11 +6,12 @@ import {
   MessageCircle, PenLine, Search, Sparkles, Trash2
 } from 'lucide-react';
 import { buildSessionLibrary, searchSessionLibrary } from './sessionLibrary';
+import {LastSavedSourceIdentity} from '../../components/common/SourceReplyIdentity';
 
 /** Saved owner-scoped threads only. No inferred session state or paid AI calls. */
 export default function SessionLibrary({
   sessions = [], activeSessionId, onSelectSession, onViewJourney, onNewSession,
-  onBackToConversation, onDeleteSession, onSetArchived, warning
+  onBackToConversation, onDeleteSession, onSetArchived, warning,userId,replyIdentityEnabled=false
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
@@ -98,6 +99,8 @@ export default function SessionLibrary({
                       <span>Последняя мысль Reflect</span>{item.reflection}
                     </p>
                   )}
+                  {item.answerCount>0&&<LastSavedSourceIdentity sessions={sessions} userId={userId}
+                    sessionId={item.id} enabled={replyIdentityEnabled}/>}
                   <div className="reflect-session-library-meta">
                     <span><CalendarDays size={14} aria-hidden="true"/>{item.dateLabel}</span>
                     <span><MessageCircle size={14} aria-hidden="true"/>{item.messageCount} сообщ.</span>

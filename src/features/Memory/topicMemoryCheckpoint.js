@@ -11,13 +11,15 @@
  * to existing session/goal/diary documents occur here.
  */
 import {
-  collection, doc, getDoc, getDocs, limit, orderBy, query,
+  collection, doc, limit, orderBy, query,
   runTransaction, serverTimestamp, where
 } from 'firebase/firestore';
 import {
   emptyTopicMemoryProjection, projectTopicMemory,
   TOPIC_MEMORY_PROJECTION_VERSION
 } from './topicMemoryProjection.js';
+
+import { memoryErasureRef, memorySourceCleanupRef, assertMemoryErasureClear, requireMemoryErasureClear, readMemoryDocument, readMemoryQuery, assertMemoryServerSnapshot } from './memoryErasureReadFence.js';
 
 export const TOPIC_MEMORY_CHECKPOINT_VERSION = 1;
 export const MAX_CHECKPOINT_BATCH = 25;
@@ -78,14 +80,17 @@ export async function advanceTopicMemoryCheckpoint({
   const checkpointRef = doc(database, base, 'memoryProjections', topicId);
   const counterRef = doc(database, base, 'memoryTopics', topicId);
   const eventsRef = collection(database, base, 'memoryEvents');
-  const first = await getDoc(checkpointRef);
+  const erasureRef = memoryErasureRef(database, appId, ownerId);
+  const sourceCleanupRef = memorySourceCleanupRef(database, appId, ownerId);
+  await requireMemoryErasureClear(erasureRef, sourceCleanupRef);
+  const first = await readMemoryDocument(checkpointRef);
   const initial = validateSavedCheckpoint(first.exists() ? first.data() : null,
     { ownerId, topicId });
 
   // The where/order/limit query bounds reads to this topic and unprocessed
   // sequence. For hosted Firestore, a composite index must be reviewed before
   // enabling the feature (this implementation is demo Emulator only).
-  const batch = await getDocs(query(eventsRef,
+  const batch = await readMemoryQuery(query(eventsRef,
     where('topicId', '==', topicId),
     where('sequence', '>', initial.asOfSequence),
     orderBy('sequence', 'asc'), limit(batchSize)));
@@ -93,11 +98,16 @@ export async function advanceTopicMemoryCheckpoint({
   ensure(IDs.every(validId) && new Set(IDs).size === IDs.length,
     'memory-checkpoint-invalid-query');
 
-  return runTransaction(database, async tx => {
+  const result = await runTransaction(database, async tx => {
+    // Concurrent Admin erasure must invalidate a stale checkpoint write.
+    assertMemoryErasureClear(await tx.get(erasureRef));
+    assertMemoryErasureClear(await tx.get(sourceCleanupRef));
     // All transaction reads happen before the conditional write.
     const [checkpointSnap, topicSnap] = await Promise.all([
       tx.get(checkpointRef), tx.get(counterRef)
     ]);
+    assertMemoryServerSnapshot(checkpointSnap);
+    assertMemoryServerSnapshot(topicSnap);
     ensure(topicSnap.exists(), 'memory-checkpoint-missing-topic');
     const topic = topicSnap.data();
     ensure(topic.ownerId === ownerId && topic.topicId === topicId &&
@@ -124,7 +134,7 @@ export async function advanceTopicMemoryCheckpoint({
 
     const committed = [];
     for (const id of IDs) {
-      const snapshot = await tx.get(doc(database, base, 'memoryEvents', id));
+      const snapshot = assertMemoryServerSnapshot(await tx.get(doc(database, base, 'memoryEvents', id)));
       ensure(snapshot.exists(), 'memory-checkpoint-missing-event');
       const record = snapshot.data();
       ensure(record.eventId === id && record.ownerId === ownerId &&
@@ -160,4 +170,6 @@ export async function advanceTopicMemoryCheckpoint({
     return { asOfSequence, remaining, hasMore: remaining > 0,
       wrote: true, providerUseAllowed: false };
   });
+  await requireMemoryErasureClear(erasureRef, sourceCleanupRef);
+  return result;
 }

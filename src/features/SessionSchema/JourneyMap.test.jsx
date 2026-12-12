@@ -192,3 +192,32 @@ test('UX R5 Journey shows owner-rated agreement, never model truth probability',
   const ai=screen.getByRole('button',{name:/Сообщение: Начните с небольших шагов/});
   expect(ai).toHaveTextContent('Reflect · ответ');
 });
+
+const identityRead=vi.hoisted(()=>vi.fn());
+vi.mock('../../api/reflectRailwayService',()=>({readRailwayReplyIdentity:identityRead}));
+const identityUser={id:'user-source-1234567890',role:'user',content:'Синтетический вопрос'};
+const identityAnswer={id:'assistant-source-1234567890',sourceTurnId:identityUser.id,role:'assistant',
+ content:'Синтетический ответ',interactionMode:'coach',
+ interaction:{version:'reflect.interaction.v1',recommendationCandidates:[{title:'Проверить вариант',rationale:'Исходная идея',sourceRefs:['current-message']}]}};
+const identitySession={id:'identity-session',ownerUid:'synthetic-owner',title:'Синтетическая тема',chatHistory:[identityUser,identityAnswer]};
+const actualIdentity={taskRole:'conversation',method:'support',selection:'inherited',
+ model:'grok-4.3',promptVersion:'reflect.interaction.v1',effectiveSettings:{assistantRole:'mentor',
+ responseTone:'supportive',responseDepth:'deep',empathyLevel:'high',addressForm:'ty',
+ askClarifyingQuestions:true,recommendationsEnabled:false}};
+function resetIdentity(){identityRead.mockReset().mockResolvedValue(actualIdentity);}
+async function verifyIdentity(){
+ fireEvent.click(screen.getByRole('button',{name:'Исходный ответ · Reflect · Коучинг'}));
+ fireEvent.click(screen.getByRole('button',{name:'Проверить сведения об ответе'}));
+ await screen.findByRole('button',{name:'Исходный ответ · Reflect · Поддержка'});
+ expect(identityRead).toHaveBeenCalledExactlyOnceWith(identitySession.id,identityAnswer,expect.objectContaining({expectedOwner:'synthetic-owner'}));
+}
+
+test('A6 journey source inspector verifies selected exact AI turn and does not verify an owner turn',async()=>{
+ resetIdentity();
+ render(<JourneyMap sessions={[identitySession]} userId="synthetic-owner" replyIdentityEnabled/>);
+ fireEvent.click(screen.getByRole('button',{name:/Сообщение: Синтетический вопрос/}));
+ expect(screen.queryByRole('button',{name:/Исходный ответ ·/})).not.toBeInTheDocument();
+ fireEvent.click(screen.getByRole('button',{name:/Сообщение: Синтетический ответ/}));
+ expect(identityRead).not.toHaveBeenCalled();
+ await verifyIdentity();
+});

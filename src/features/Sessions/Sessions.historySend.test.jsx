@@ -1,6 +1,10 @@
 import React from 'react';
-import { render, fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, render, fireEvent, screen, waitFor } from '@testing-library/react';
 import Sessions from './Sessions';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
+import { createDemoOwnerAdmission } from '../../security/accountDeletionAdmission';
+import { createAccountDeletionRecovery } from '../../security/accountDeletionRecovery.mjs';
 
 const mocks = vi.hoisted(() => ({
   append: vi.fn(), create: vi.fn(), history: vi.fn(),
@@ -20,6 +24,7 @@ vi.mock('../../api/sessionMemoryReplyService', () => ({
 }));
 vi.mock('../../api/ownerContextLevel', () => ({
   readOwnerContextLevel: mocks.context,
+  readOwnerSessionContext: async()=>{const value=await mocks.context();return typeof value==='string'?{contextLevel:value,sessionContextEnabled:true}:value;},
   readOwnerInteractionMode: vi.fn().mockResolvedValue('reflection')
 }));
 vi.mock('./sessionModePersistence', () => ({
@@ -34,7 +39,8 @@ vi.mock('../../hooks/useEntrySave', () => ({
   })
 }));
 vi.mock('./SessionMemoryReview', () => ({
-  default: ({ onConfirmHistory }) => (
+  default: ({ onConfirmHistory,modeSuggestion,draftMessage }) => (
+    <>
     <button type="button" onClick={() => onConfirmHistory({
       sourceId: 'synthetic-session', message: 'Это новый вопрос',
       requestId: 'synthetic-request-123456',
@@ -42,13 +48,17 @@ vi.mock('./SessionMemoryReview', () => ({
       approvedDigest: 'a'.repeat(64), confirmed: true,
       contextLevel: 'optimal'
     })}>Отправить просмотренную историю (тест)</button>
+    {modeSuggestion&&<button type="button" onClick={()=>onConfirmHistory({sourceId:'synthetic-session',message:draftMessage,
+      requestId:'synthetic-request-123456',grantId:'grant-synthetic123456789',approvedDigest:'a'.repeat(64),confirmed:true,
+      contextLevel:'optimal',suggestedMode:modeSuggestion.method})}>Сменить режим и отправить просмотренную историю (тест)</button>}
+    </>
   )
 }));
 vi.mock('./SessionEvidenceLedger', () => ({
   default: () => null
 }));
 vi.mock('./SessionReturnCheckIn', () => ({
-  default: () => null
+  default: ({onAnalyzeGoal, analysisDisabled}) => onAnalyzeGoal ? <button disabled={analysisDisabled} onClick={()=>onAnalyzeGoal('g-review','')}>Проанализировать цель</button> : null
 }));
 vi.mock('../../components/common/ProtectedDraftControls', () => ({
   default: () => null
@@ -217,18 +227,25 @@ test('UX R1: automatic mode save blocks history send until server readback', asy
   expect(mocks.history.mock.calls[0][0]).not.toHaveProperty('interactionMode');
 });
 
-test('P0: in-flight reply renders processing only, no premature missing-answer warning', async () => {
+test.each([true, false])('P0: in-flight reply renders processing only, no premature missing-answer warning (context=%s)', async contextual => {
   let finishProvider;
-  mocks.regular.mockImplementationOnce(() => new Promise(resolve => {
+  // The ordinary composer now uses history by default; explicitly exercise
+  // both the new contextual route and the owner opt-out route.
+  const provider = contextual ? mocks.history : mocks.regular;
+  const other = contextual ? mocks.regular : mocks.history;
+  mocks.context.mockResolvedValue({contextLevel:'optimal',sessionContextEnabled:contextual});
+  provider.mockImplementationOnce(() => new Promise(resolve => {
     finishProvider = resolve;
   }));
   const {rerender} = render(<Sessions {...base}/>);
   fireEvent.change(screen.getByRole('textbox', {name:'Сообщение для сеанса'}),
     {target:{value:'Вопрос для проверки ожидающего ответа'}});
   fireEvent.click(screen.getByRole('button', {name:'Отправить сообщение'}));
-  await waitFor(() => expect(mocks.regular).toHaveBeenCalledOnce());
+  await waitFor(() => expect(provider).toHaveBeenCalledOnce());
+  expect(other).not.toHaveBeenCalled();
   const savedTurn = mocks.append.mock.calls.find(([, , turn]) => turn?.role === 'user')?.[2];
   expect(savedTurn).toBeDefined();
+  expect(savedTurn.contextMode).toBe(contextual ? 'current-session' : undefined);
   // Simulate Firestore subscription readback while the provider is still busy.
   rerender(<Sessions {...base} sessions={[{
     ...base.sessions[0], chatHistory:[...base.sessions[0].chatHistory, savedTurn]
@@ -238,4 +255,120 @@ test('P0: in-flight reply renders processing only, no premature missing-answer w
   finishProvider({response:'Ответ подтверждён', persistedByServer:true});
   await waitFor(() => expect(screen.queryByText('Сеанс обрабатывается…'))
     .not.toBeInTheDocument());
+});
+
+function admittedSession(waiting = Promise.resolve()) {
+  const uid='synthetic-eric',scope=createOwnerDeletionScope(uid),rows=new Map();
+  const storage={getItem:k=>rows.get(k)??null,setItem:(k,v)=>rows.set(k,v)};
+  const recovery=createAccountDeletionRecovery({storage});
+  let held=false;
+  const locks={request:vi.fn(async(name,{mode,signal},cb)=>{
+    expect(mode).toBe('shared');await waiting;
+    if(signal.aborted)throw Error('queued-aborted');
+    held=true;try{return await cb({name,mode});}finally{held=false;}
+  })};
+  const admission=createDemoOwnerAdmission({enabled:true,origin:'http://127.0.0.1:18081',
+    ownerUid:uid,auth:{currentUser:{uid}},storage,locks,scope,
+    transport:{start:vi.fn(),retry:vi.fn(),checkStatus:vi.fn()},waitMs:3000});
+  return {uid,admission,locks,held:()=>held,intent:()=>recovery.begin({ownerUid:uid,currentUid:uid,confirmed:true})};
+}
+
+test('C1 consented turn settles after intent without history egress or regular fallback',async()=>{
+  const tab=admittedSession();let finish;
+  mocks.append.mockImplementationOnce(()=>{expect(tab.held()).toBe(true);return new Promise(r=>{finish=r;});});
+  render(<OwnerDeletionBoundary scope={tab.admission.workspaceScope} ownerUid={tab.uid}>
+    <Sessions {...base}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.change(screen.getByRole('textbox',{name:'Сообщение для сеанса'}),{target:{value:'Это новый вопрос'}});
+  fireEvent.click(await openHistoryTools());
+  await waitFor(()=>expect(mocks.append).toHaveBeenCalledOnce());
+  expect(tab.held()).toBe(true);
+  tab.intent();await act(async()=>finish('synthetic-session'));
+  expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
+  expect(mocks.history).not.toHaveBeenCalled();expect(mocks.regular).not.toHaveBeenCalled();
+});
+
+test('ordinary capacity refusal reports saved turn and no automatic fallback',async()=>{
+ mocks.history.mockRejectedValueOnce(new Error('context-capacity-exceeded'));
+ render(<Sessions {...base}/>);
+ fireEvent.change(screen.getByRole('textbox',{name:'Сообщение для сеанса'}),
+  {target:{value:'Проверка лимита контекста'}});
+ fireEvent.click(screen.getByRole('button',{name:'Отправить сообщение'}));
+ await waitFor(()=>expect(screen.getByRole('alert')).toHaveTextContent('Контекст не помещается в лимит Reflect'));
+ expect(screen.getByRole('alert')).toHaveTextContent('запрос к Grok не отправлен');
+ expect(mocks.append).toHaveBeenCalledTimes(1);
+ expect(mocks.history).toHaveBeenCalledTimes(1);
+ expect(mocks.regular).not.toHaveBeenCalled();
+});
+
+test('AI goal review commits actual selected snapshot before one contextual call and retains composer draft',async()=>{
+  const linked={...base.sessions[0],recommendationDecisions:{r:{status:'accepted',goalId:'g-review',assistantMessageId:'assistant-prior'}}};
+  const goal={id:'g-review',sessionId:linked.id,sourceType:'user-accepted-ai-recommendation',sourceRecommendationKey:'r',sourceAssistantMessageId:'assistant-prior',
+    text:'Получить оплату',successCriteria:'Деньги поступили',status:'active',subItems:[{id:'a',text:'Напомнить',completed:true}]};
+  render(<Sessions {...base} sessions={[linked]} goals={[goal]}
+    returnGoalIntent={{userId:base.userId,sessionId:linked.id,goalId:goal.id,requestId:'review-ui'}}/>);
+  fireEvent.change(screen.getByRole('textbox',{name:'Сообщение для сеанса'}),{target:{value:'Не стирать мой черновик'}});
+  const button=await screen.findByRole('button',{name:'Проанализировать цель'});
+  await waitFor(()=>expect(button).toBeEnabled());
+  fireEvent.click(button);
+  await waitFor(()=>expect(mocks.history).toHaveBeenCalledOnce());
+  expect(mocks.regular).not.toHaveBeenCalled();
+  expect(mocks.append).toHaveBeenCalledOnce();
+  const turn=mocks.append.mock.calls[0][2];
+  expect(turn.goalReview).toEqual({version:'reflect.goal-review.v1',goalId:goal.id,sourceAssistantMessageId:'assistant-prior'});
+  expect(turn.content).toContain('[x] Напомнить');
+  expect(turn.content).toContain('Критерий: Деньги поступили');
+  expect(mocks.history.mock.calls[0][0].message).toBe(turn.content);
+  expect(screen.getByRole('textbox',{name:'Сообщение для сеанса'})).toHaveValue('Не стирать мой черновик');
+});
+
+test('A6 inherited account Auto uses the unchanged explicit history approval and one committed turn',async()=>{
+ mocks.context.mockResolvedValue({contextLevel:'optimal',sessionContextEnabled:true,interactionMode:'auto'});
+ const button=await prepare();
+ fireEvent.click(button);
+ await waitFor(()=>expect(mocks.history).toHaveBeenCalledOnce());
+ expect(mocks.append).toHaveBeenCalledExactlyOnceWith('synthetic-eric','synthetic-session',
+   expect.objectContaining({id:'user-synthetic-request-123456',role:'user',content:'Это новый вопрос',
+     interactionMode:'auto',contextMode:'consented-session'}));
+ expect(mocks.history.mock.calls[0][0]).toEqual({sessionId:'synthetic-session',requestId:'synthetic-request-123456',
+   message:'Это новый вопрос',grantId:'grant-synthetic123456789',approvedDigest:'a'.repeat(64),confirmed:true,contextLevel:'optimal'});
+ expect(mocks.regular).not.toHaveBeenCalled();
+});
+test('A6 changed context level after explicit preview prevents an Auto commit and paid request',async()=>{
+ mocks.context.mockResolvedValue({contextLevel:'optimal',sessionContextEnabled:true,interactionMode:'auto'});
+ const button=await prepare();
+ mocks.context.mockResolvedValue({contextLevel:'deep',sessionContextEnabled:true,interactionMode:'auto'});
+ fireEvent.click(button);
+ await screen.findByText(/не удалось сохранить/i);
+ expect(mocks.append).not.toHaveBeenCalled();expect(mocks.history).not.toHaveBeenCalled();expect(mocks.regular).not.toHaveBeenCalled();
+ expect(screen.getByRole('textbox',{name:'Сообщение для сеанса'})).toHaveValue('Это новый вопрос');
+});
+
+
+test.each([false,true])('A6 history switch commits one-turn override without changing session preference (inherited=%s)',async inherited=>{
+  mocks.context.mockResolvedValue({contextLevel:'optimal',sessionContextEnabled:true,interactionMode:'coach'});
+  render(<Sessions {...base} sessions={[{...base.sessions[0],...(inherited?{}:{interactionMode:'coach'})}]}/>);
+  const message='Хочу выговориться без советов';
+  fireEvent.change(screen.getByRole('textbox',{name:'Сообщение для сеанса'}),{target:{value:message}});
+  await openHistoryTools();
+  fireEvent.click(await screen.findByRole('button',{name:'Сменить режим и отправить просмотренную историю (тест)'}));
+  await waitFor(()=>expect(mocks.history).toHaveBeenCalledOnce());
+  expect(mocks.append).toHaveBeenCalledExactlyOnceWith(base.userId,'synthetic-session',expect.objectContaining({
+    id:'user-synthetic-request-123456',content:message,contextMode:'consented-session',interactionMode:'support'}));
+  expect(mocks.history.mock.calls[0][0]).toEqual({sessionId:'synthetic-session',requestId:'synthetic-request-123456',
+    message,grantId:'grant-synthetic123456789',approvedDigest:'a'.repeat(64),confirmed:true,contextLevel:'optimal'});
+  expect(mocks.saveMode).not.toHaveBeenCalled();expect(mocks.regular).not.toHaveBeenCalled();
+});
+test('A6 changed inherited mode after preview blocks stale history switch before commit and provider',async()=>{
+  mocks.context.mockResolvedValue({contextLevel:'optimal',sessionContextEnabled:true,interactionMode:'coach'});
+  render(<Sessions {...base}/>);
+  const message='Хочу выговориться без советов';
+  fireEvent.change(screen.getByRole('textbox',{name:'Сообщение для сеанса'}),{target:{value:message}});
+  await openHistoryTools();
+  const button=await screen.findByRole('button',{name:'Сменить режим и отправить просмотренную историю (тест)'});
+  mocks.context.mockResolvedValue({contextLevel:'optimal',sessionContextEnabled:true,interactionMode:'auto'});
+  fireEvent.click(button);
+  await screen.findByText(/не удалось сохранить/i);
+  expect(mocks.append).not.toHaveBeenCalled();expect(mocks.history).not.toHaveBeenCalled();expect(mocks.regular).not.toHaveBeenCalled();
+  expect(screen.getByRole('textbox',{name:'Сообщение для сеанса'})).toHaveValue(message);
 });
