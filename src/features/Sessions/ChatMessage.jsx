@@ -9,7 +9,7 @@ import { isSupportedInteraction } from './interactionVersions';
 import { normalizeContextCoverage } from '../../api/contextLevels';
 
 const ChatMessage = React.memo(({ message, onPlayAudio, isSpeaking, currentlySpeakingId, onCompose, onDecision, onOpenGoals, onOpenRecommendations, isSaved, decisions,
-  reviews = {}, onHypothesisReview, onFocusTurn, focused = false, contextExpected = false, goalReviewSource = null }) => {
+  reviews = {}, onHypothesisReview, onFocusTurn, focused = false, contextExpected = false, goalReviewSource = null, identityVerification = null, onVerifyIdentity }) => {
   const isUser = message.role === 'user';
   const reviewCommand = isUser && message.goalReview?.version === 'reflect.goal-review.v1';
   const reviewReply = !isUser && goalReviewSource?.version === 'reflect.goal-review.v1';
@@ -40,7 +40,8 @@ const ChatMessage = React.memo(({ message, onPlayAudio, isSpeaking, currentlySpe
       <div className="reflect-chat-message-body">
         {isUser ? <p className="reflect-chat-message-author">
           <UserRound size={14} aria-hidden="true"/><span className={reviewCommand ? undefined : 'sr-only'}>{reviewCommand ? 'Запрос анализа цели' : 'Моё сообщение'}</span>
-        </p> : <AIReplyIdentity message={message} instructor={instructorReply} review={reviewReply}/>} 
+        </p> : <AIReplyIdentity message={message} instructor={instructorReply} review={reviewReply}
+          verification={identityVerification} onVerify={onVerifyIdentity}/>} 
         <div className="reflect-chat-bubble">
           {coverageLabel && <small className="reflect-ai-provisional-label">{coverageLabel}</small>}
           {!isUser && isSupportedInteraction(message.interaction) &&

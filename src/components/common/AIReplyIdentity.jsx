@@ -1,21 +1,64 @@
 import React from 'react';
 import SmoothDisclosure from './SmoothDisclosure';
 import ReflectDetailRow from './ReflectDetailRow';
-import { MODE_CAPTIONS } from './ReflectContentIcon';
+import AnimatedRegion from './AnimatedRegion';
+import ReflectContentIcon, { MODE_CAPTIONS } from './ReflectContentIcon';
 const KNOWN = new Set(['reflection','support','coach','companion','analytic']);
-// Recorded answer metadata only; never infer a past role from today's settings.
-export default function AIReplyIdentity({message, instructor=false, review=false}) {
-  const mode=KNOWN.has(message?.interactionMode)?message.interactionMode:null;
+const MANNER=Object.freeze({companion:'Внимательный собеседник',mentor:'Наставник',
+  challenger:'Бережный оппонент',reflective:'Рефлексивный собеседник'});
+const TONE={supportive:'Поддержка',analytical:'Анализ',strategic:'Стратегия'};
+const DEPTH={concise:'Кратко',balanced:'Сбалансированно',deep:'Подробно'};
+const EMPATHY={low:'Сдержанная',balanced:'Сбалансированная',high:'Тёплая'};
+
+export function actualReplyCaption(identity){
+  if(!identity)return null;
+  return identity.taskRole==='goal-instructor'?'Инструктор цели':MODE_CAPTIONS[identity.method]||null;
+}
+export function actualReplyManner(identity){
+  return identity?.taskRole==='conversation'?MANNER[identity.effectiveSettings?.assistantRole]||null:null;
+}
+
+// Verified data is supplied separately by the guarded read, never read
+// from a client-writable message.executionIdentity or current preferences.
+export default function AIReplyIdentity({message, instructor=false, review=false, verification=null, onVerify}){
+  const actual=verification?.state==='verified'?verification.identity:null;
+  const actualInstructor=actual?.taskRole==='goal-instructor';
+  const mode=KNOWN.has(actual?.method)?actual.method:!actual&&KNOWN.has(message?.interactionMode)?message.interactionMode:null;
   const caption=mode?MODE_CAPTIONS[mode]:null;
-  const label=instructor?'Инструктор цели':review?'Анализ цели Reflect':
+  const label=actualInstructor?'Инструктор цели':actual?('Reflect · '+actualReplyCaption(actual)):
+    instructor?'Инструктор цели':review?'Анализ цели Reflect':
     caption?('Reflect · '+caption):'Reflect · режим не зафиксирован';
-  const icon=instructor?'coach':review?'analytic':mode||'information';
+  const icon=actualInstructor||(!actual&&instructor)?'coach':!actual&&review?'analytic':mode||'information';
+  const settings=actual?.effectiveSettings;
+  const state=verification?.state;
+  const status=actual?'Серверная запись подтверждена.':
+    state==='pending'?'Проверяются сведения об ответе…':
+    state==='error'?'Не удалось проверить сведения.':
+    state==='unknown'?'Подтверждённые сведения об этом ответе отсутствуют.':
+    'Точные настройки генерации и причина выбора режима не подтверждены.';
   return <SmoothDisclosure label={label} iconKind={icon} className="reflect-reply-identity">
-    <ReflectDetailRow kind={icon}><p>Автор: Reflect AI</p></ReflectDetailRow>
-    {instructor&&<ReflectDetailRow kind="coach"><p>Специализация: инструктор цели</p></ReflectDetailRow>}
-    <ReflectDetailRow kind={mode||'information'}><p>{caption?
-      'Режим в сохранённом ответе: '+caption:
+    <ReflectDetailRow kind={icon}><p>{actual?'Автор: Reflect AI':'Автор в истории: Reflect AI · не подтверждён сервером'}</p></ReflectDetailRow>
+    {(actualInstructor||(!actual&&instructor))&&<ReflectDetailRow kind="coach"><p>{actualInstructor?'Специализация: инструктор цели':'Специализация в истории: инструктор цели'}</p></ReflectDetailRow>}
+    <ReflectDetailRow kind={mode||'information'}><p>{actualInstructor?'Отдельный метод анализа сохранённой цели.':
+      caption?(actual?'Применённый режим: ':'Режим в сохранённом ответе: ')+caption:
       'Режим этого ответа не зафиксирован в истории.'}</p></ReflectDetailRow>
-    <ReflectDetailRow kind="information"><p>Точные настройки генерации и причина выбора режима пока не сохранены.</p></ReflectDetailRow>
+    <ReflectDetailRow kind={actual?'evidence':'information'}><p role="status">{status}</p></ReflectDetailRow>
+    <AnimatedRegion open={Boolean(actual)} className="reflect-actual-reply-settings">
+      {actual&&<div className="reflect-actual-reply-detail">
+        <ReflectDetailRow kind="information"><p>Выбор: {actual.selection==='manual'?'ручной режим':
+          actual.selection==='inherited'?'настройки аккаунта или безопасные значения по умолчанию':'запрос анализа цели'}</p></ReflectDetailRow>
+        {actual.taskRole==='conversation'&&<>
+          <ReflectDetailRow kind={mode}><p>Манера: {actualReplyManner(actual)} · тон: {TONE[settings.responseTone]}</p></ReflectDetailRow>
+          <ReflectDetailRow kind="information"><p>Глубина: {DEPTH[settings.responseDepth]} · эмпатия: {EMPATHY[settings.empathyLevel]}</p></ReflectDetailRow>
+          <ReflectDetailRow kind="recommendation"><p>Уточнения: {settings.askClarifyingQuestions?'разрешены':'выключены'} · рекомендации: {settings.recommendationsEnabled?(settings.recommendationFrequency==='rare'?'редко':'умеренно'):'выключены'}</p></ReflectDetailRow>
+        </>}
+        <ReflectDetailRow kind="companion"><p>Обращение: {settings.addressForm==='ty'?'на ты':'на вы'}</p></ReflectDetailRow>
+        <ReflectDetailRow kind="information"><p>Модель: {actual.model} · версия: {actual.promptVersion}</p></ReflectDetailRow>
+      </div>}
+    </AnimatedRegion>
+    {onVerify&&['unchecked','error'].includes(state)&&
+      <button type="button" className="reflect-detail-source-link" onClick={onVerify}>
+        <ReflectContentIcon kind="evidence" size={16}/><span>Проверить сведения об ответе</span>
+      </button>}
   </SmoothDisclosure>;
 }

@@ -44,3 +44,26 @@ test('reply identity displays saved explicit mode and never guesses inherited hi
  expect(screen.getByRole('button',{name:'Reflect · режим не зафиксирован'})).toBeInTheDocument();
  expect(screen.queryByRole('button',{name:'Reflect · Коучинг'})).not.toBeInTheDocument();
 });
+
+
+test('verified mode and manner are separate from stored preference; no client field can self-attest',()=>{
+ const message={role:'assistant',id:'a4',content:'Сохранённый ответ',interactionMode:'coach',
+  executionIdentity:{method:'analytic'}};
+ const identity={taskRole:'conversation',method:'support',selection:'inherited',model:'grok-4.3',
+  promptVersion:'reflect.interaction.v1',effectiveSettings:{assistantRole:'mentor',responseTone:'supportive',
+    responseDepth:'deep',empathyLevel:'high',addressForm:'ty',askClarifyingQuestions:true,recommendationsEnabled:false}};
+ const onVerify=vi.fn();
+ const {rerender}=render(<ChatMessage message={message} identityVerification={{state:'unchecked'}} onVerifyIdentity={onVerify}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Reflect · Коучинг'}));
+ fireEvent.click(screen.getByRole('button',{name:'Проверить сведения об ответе'}));
+ expect(onVerify).toHaveBeenCalledOnce();
+ expect(screen.queryByText('Серверная запись подтверждена.')).not.toBeInTheDocument();
+ rerender(<ChatMessage message={message} identityVerification={{state:'verified',identity}}/>);
+ expect(screen.getByRole('button',{name:'Reflect · Поддержка'})).toHaveAttribute('aria-expanded','true');
+ expect(screen.getByText('Серверная запись подтверждена.')).toBeInTheDocument();
+ expect(screen.getByText('Манера: Наставник · тон: Поддержка')).toBeInTheDocument();
+ expect(screen.getByText('Глубина: Подробно · эмпатия: Тёплая')).toBeInTheDocument();
+ rerender(<ChatMessage message={message} identityVerification={{state:'unknown'}}/>);
+ expect(screen.queryByText('Манера: Наставник · тон: Поддержка')).not.toBeInTheDocument();
+ expect(screen.getByRole('button',{name:'Reflect · Коучинг'})).toBeInTheDocument();
+});

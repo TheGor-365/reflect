@@ -14,6 +14,8 @@ import ReflectContentIcon from '../../components/common/ReflectContentIcon';
 import { ACCOUNT_MODE, normalizedSessionMode, turnModeFields }
   from './sessionModeModel';
 import ChatMessage from './ChatMessage';
+import useSessionReplyIdentities from './useSessionReplyIdentities';
+import { actualReplyCaption, actualReplyManner } from '../../components/common/AIReplyIdentity';
 import SessionEvidenceLedger from './SessionEvidenceLedger';
 import SessionReadinessPanel from './SessionReadinessPanel';
 import SessionWorkProgress from './SessionWorkProgress';
@@ -669,6 +671,12 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     ...scopedLocalMessages.filter(turn => !storedIds.has(turn.id))
   ];
   const savedMessageCount = savedHistory.length;
+  const replyIdentities=useSessionReplyIdentities({userId,sessionId:savedSession?.id,history:savedHistory,ownerScope,
+    enabled:Boolean(railwayAiRecoveryEnabled&&savedSession&&!showLibrary&&!libraryRequested)});
+  const lastReplyIdentity=replyIdentities.forReply(replyIdentities.latest?.id);
+  const lastActual=lastReplyIdentity.identity;
+  const lastCaption=actualReplyCaption(lastActual);
+  const lastManner=actualReplyManner(lastActual);
   // Scroll ONLY the message pane when changing threads or appending a turn.
   // Firestore metadata updates (e.g. a hypothesis review) must not move the
   // document, the composer or a reader who is inspecting an earlier reply.
@@ -898,7 +906,14 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     <section className={`reflect-session-screen ${hasContext ? 'reflect-session-screen--context' : ''}`} aria-label="Рабочее пространство сеанса">
       <div className="reflect-session-chat">
         <div className="reflect-session-conversation-bar">
-          <h2>{isNewSessionView ? 'Новый сеанс' : sessionDisplayTitle(activeSession)}</h2>
+          <div className="reflect-session-heading">
+            <h2>{isNewSessionView ? 'Новый сеанс' : sessionDisplayTitle(activeSession)}</h2>
+            {AI_SESSION_ENABLED&&<p className="reflect-session-last-identity" role="status">
+              <ReflectContentIcon kind={lastActual?.taskRole==='goal-instructor'?'coach':lastActual?.method||'information'} size={16}/>
+              <span>Последний ответ: {lastCaption?(lastCaption+(lastManner?' · '+lastManner:'')):
+                !replyIdentities.latest?'ещё нет':lastReplyIdentity.state==='pending'?'проверяется':'режим не подтверждён'}</span>
+            </p>}
+          </div>
           {isArchivedRecord(activeSession) && <span role="status"
             className="reflect-session-archive-label">В архиве · отправка AI отключена</span>}
           <div className="reflect-session-conversation-actions">
@@ -1009,6 +1024,8 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
             {messagesToDisplay.map((msg, index) => (
               <React.Fragment key={msg.id || index}>
               <ChatMessage message={msg}
+                identityVerification={replyIdentities.forReply(msg.id)}
+                onVerifyIdentity={()=>replyIdentities.request(msg.id)}
                 goalReviewSource={msg.role === 'assistant' ? messagesToDisplay.find(turn => turn.id === msg.sourceTurnId && turn.role === 'user')?.goalReview : null}
                 contextExpected={msg.role === 'assistant' && savedHistory.some(turn =>
                   turn.id === msg.sourceTurnId && turn.role === 'user' && turn.contextMode === 'current-session')}
