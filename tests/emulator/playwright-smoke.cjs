@@ -127,6 +127,7 @@ async function runBrowserSuite() {
     await first.goto(BASE, { waitUntil: "domcontentloaded" });
     await profile(first, "Synthetic Alpha");
     const firstUid = await uidInSidebar(first);
+    await require('./account-auto-browser.cjs').runAccountAutoBrowser(firstContext,{base:BASE});
 
     // Stage 02E: content-first journal defaults and growth cap.
     if (await first.getByRole("searchbox", { name: "Поиск по дневнику" }).count()) {
