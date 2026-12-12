@@ -195,7 +195,7 @@ function createAccountAcceptanceCleanup(options={}){
     throw Error("invalid-acceptance-target-page");
    const result=await processBatch(tx,ticket,sid,{ref:control,state:f});
    settle();
-   return Object.freeze({...result,visited:f.visited+(result.deleted===0?1:0)});
+   return Object.freeze({...result,visited:f.visited+(result.status==="direct-collection-empty"?1:0)});
   });
  }
  return Object.freeze(managedOnly?{runManaged}:{runBatch,runNext,runManaged});

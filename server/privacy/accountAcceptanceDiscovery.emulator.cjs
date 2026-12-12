@@ -397,6 +397,7 @@ test(
   // Bounded field-only scrub also reaches turns beneath missing parent.
   await nextPoll("turnPageScrubbed");
   assert.equal((await turnCursor.get()).data().sessionId,ids[0]);
+  assert.equal((await pass.get()).exists,false,"partial turn page must not advance the sealed target frontier");
   assert.equal((await turns[0].get()).data().executionIdentity,undefined);
   assert.ok((await extraTurns.at(-1).get()).data().executionIdentity);
   // Observe all targets, then finish one reconciliation pass.
