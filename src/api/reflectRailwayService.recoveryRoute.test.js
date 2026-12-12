@@ -197,3 +197,39 @@ test('A5 free status denies legacy or ambiguous retry claims without verified se
   expect(fetchMock).toHaveBeenCalledOnce();
  }
 });
+
+
+test('A6 free execution projection verifies exact visible answer and strips untrusted data',async()=>{
+ const {webcrypto,createHash}=await import('node:crypto');
+ vi.stubGlobal('crypto',webcrypto);
+ const message={role:'assistant',id:'assistant-'+ownerTurn.requestId,sourceTurnId:ownerTurn.sourceTurnId,content:'Сохранённый ответ'};
+ const identity={version:'reflect.execution-identity.v1',author:'ai',model:'grok-4.3',
+  promptVersion:'reflect.interaction.v1',settingsVersion:1,policyVersion:'reflect.interaction-modes.v1',
+  taskRole:'conversation',selection:'inherited',reasonCode:'account-or-safe-default',method:'reflection',
+  effectiveSettings:{responseDepth:'balanced',responseTone:'analytical',interactionMode:'reflection',assistantRole:'companion',
+   empathyLevel:'balanced',addressForm:'vy',askClarifyingQuestions:true,recommendationsEnabled:false,recommendationFrequency:'rare'}};
+ const base={status:'persisted_reply',billedPossible:true,canRetry:false,sessionId:ownerTurn.sessionId,
+  sourceTurnId:message.sourceTurnId,requestId:ownerTurn.requestId,assistantTurnId:message.id,
+  assistantContentSha256:createHash('sha256').update(message.content,'utf8').digest('hex'),executionIdentity:identity};
+ let result=base;
+ const fetchMock=vi.fn(async()=>({status:200,json:async()=>result}));vi.stubGlobal('fetch',fetchMock);
+ const {readRailwayReplyIdentity,readRailwayTurnStatus}=await import('./reflectRailwayService');
+ expect(await readRailwayReplyIdentity(ownerTurn.sessionId,message)).toEqual(identity);
+ expect(fetchMock).toHaveBeenCalledOnce();
+ expect(fetchMock.mock.calls[0][0]).toContain('/v1/ai/attempt-status');
+ expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({sessionId:ownerTurn.sessionId,sourceTurnId:message.sourceTurnId,includeExecutionIdentity:true});
+ expect((await readRailwayTurnStatus(ownerTurn.sessionId,message.sourceTurnId)).executionIdentity).toBeUndefined();
+ expect(await readRailwayReplyIdentity(ownerTurn.sessionId,{...message,content:'Подмена'})).toBeNull();
+ for(const invalid of [{...base,assistantTurnId:'assistant-other-12345678'},
+  {...base,executionIdentity:{...identity,extra:'private'}},
+  {...base,executionIdentity:{...identity,effectiveSettings:{...identity.effectiveSettings,assistantRole:'unknown'}}},
+  {...base,executionIdentity:undefined}]){
+  result=invalid;
+  expect(await readRailwayReplyIdentity(ownerTurn.sessionId,message)).toBeNull();
+ }
+ result=base;
+ const instructor={...identity,policyVersion:'reflect.goal-instructor.v1',taskRole:'goal-instructor',
+  selection:'goal-review',reasonCode:'authorized-goal-review',method:null,effectiveSettings:{addressForm:'ty'}};
+ result={...base,executionIdentity:instructor};
+ expect(await readRailwayReplyIdentity(ownerTurn.sessionId,message)).toEqual(instructor);
+});

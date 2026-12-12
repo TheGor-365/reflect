@@ -250,12 +250,13 @@ export async function checkRailwayProviderAccess() {
  * signed limited-use App Check token is consumed each time; zero transcript
  * or profile is transmitted. No automatic retry and no sensitive logs.
  */
-export async function readRailwayTurnStatus(sessionId, sourceTurnId, {expectedOwner, assertCurrent = () => {}} = {}) {
+export async function readRailwayTurnStatus(sessionId, sourceTurnId, {expectedOwner, assertCurrent = () => {}, includeExecutionIdentity = false} = {}) {
   if (!railwayAiRecoveryEnabled || !appCheckClient || !auth.currentUser ||
       typeof sessionId !== "string" ||
       !/^[A-Za-z0-9_-]{1,128}$/.test(sessionId) ||
       typeof sourceTurnId !== "string" ||
-      !/^user-[A-Za-z0-9_-]{12,80}$/.test(sourceTurnId)) {
+      !/^user-[A-Za-z0-9_-]{12,80}$/.test(sourceTurnId) ||
+      typeof includeExecutionIdentity !== "boolean") {
     throw new Error("invalid-argument");
   }
   const principal = auth.currentUser;
@@ -283,7 +284,7 @@ export async function readRailwayTurnStatus(sessionId, sourceTurnId, {expectedOw
         "Authorization": "Bearer " + idToken,
         "X-Firebase-AppCheck": appCheck.token
       },
-      body: JSON.stringify({ sessionId, sourceTurnId }),
+      body: JSON.stringify({ sessionId, sourceTurnId, ...(includeExecutionIdentity?{includeExecutionIdentity:true}:{}) }),
       signal: abort.signal
     });
     const data = await response.json().catch(() => null);
@@ -312,9 +313,73 @@ export async function readRailwayTurnStatus(sessionId, sourceTurnId, {expectedOw
       canRetry: data.canRetry && ["not-dispatched","settled"].includes(data.settlement),
       settlement: ["not-dispatched","settled"].includes(data.settlement) ? data.settlement : "unknown",
       errorCode: data.errorCode || null,
-      requestId: data.requestId || null
+      requestId: data.requestId || null,
+      ...(includeExecutionIdentity ? parseExecutionProjection(data) : {})
     };
   } finally {
     clearTimeout(timer);
   }
+}
+
+
+// A verified free status projection is not a client-writable chatHistory
+// field. Unknown versions and unbounded metadata fail closed to unknown.
+const hasKeys=(value,keys)=>Boolean(value)&&Object.getPrototypeOf(value)===Object.prototype&&
+  Object.keys(value).sort().join(",")===keys.split(",").sort().join(",");
+function parseExecutionProjection(data){
+  const x=data.executionIdentity;
+  if(data.status!=="persisted_reply"||typeof data.requestId!=="string"||
+     !/^[A-Za-z0-9_-]{12,80}$/.test(data.requestId)||
+     data.assistantTurnId!=="assistant-"+data.requestId||
+     typeof data.assistantContentSha256!=="string"||!/^[a-f0-9]{64}$/.test(data.assistantContentSha256)||
+     !hasKeys(x,"version,author,model,promptVersion,settingsVersion,policyVersion,taskRole,selection,reasonCode,method,effectiveSettings")||
+     x.version!=="reflect.execution-identity.v1"||x.author!=="ai"||x.model!=="grok-4.3"||
+     !["reflect.interaction.v1","reflect.interaction.v2"].includes(x.promptVersion)||x.settingsVersion!==1)return {};
+  const s=x.effectiveSettings;
+  const oneOf=(v,values)=>values.includes(v);
+  if(x.taskRole==="goal-instructor"){
+    if(x.policyVersion!=="reflect.goal-instructor.v1"||x.selection!=="goal-review"||
+       x.reasonCode!=="authorized-goal-review"||x.method!==null||
+       !hasKeys(s,"addressForm")||!oneOf(s.addressForm,["vy","ty"]))return {};
+  }else if(x.taskRole==="conversation"){
+    if(x.policyVersion!=="reflect.interaction-modes.v1"||!oneOf(x.selection,["manual","inherited"])||
+       x.reasonCode!==(x.selection==="manual"?"committed-turn-mode":"account-or-safe-default")||
+       !oneOf(x.method,["reflection","support","coach","companion","analytic"])||
+       !hasKeys(s,"responseDepth,responseTone,interactionMode,assistantRole,empathyLevel,addressForm,askClarifyingQuestions,recommendationsEnabled,recommendationFrequency")||
+       s.interactionMode!==x.method||!oneOf(s.responseDepth,["concise","balanced","deep"])||
+       !oneOf(s.responseTone,["supportive","analytical","strategic"])||
+       !oneOf(s.assistantRole,["companion","mentor","challenger","reflective"])||
+       !oneOf(s.empathyLevel,["low","balanced","high"])||!oneOf(s.addressForm,["vy","ty"])||
+       typeof s.askClarifyingQuestions!=="boolean"||typeof s.recommendationsEnabled!=="boolean"||
+       !oneOf(s.recommendationFrequency,["rare","balanced"]))return {};
+  }else return {};
+  return {assistantTurnId:data.assistantTurnId,assistantContentSha256:data.assistantContentSha256,
+    executionIdentity:Object.freeze({...x,effectiveSettings:Object.freeze({...s})})};
+}
+
+// The caller must scope this result to the current owner/session/message on
+// render. This binds the visible answer text, not separately edited derived
+// goal/recommendation content. No transcript leaves the browser.
+export async function readRailwayReplyIdentity(sessionId,message,options={}){
+  if(message?.role!=="assistant"||typeof message.id!=="string"||
+     !/^assistant-[A-Za-z0-9_-]{12,80}$/.test(message.id)||
+     typeof message.sourceTurnId!=="string"||!/^user-[A-Za-z0-9_-]{12,80}$/.test(message.sourceTurnId)||
+     typeof message.content!=="string"||!message.content.trim()||message.content.length>2400||
+     !globalThis.crypto?.subtle)return null;
+  const principal=auth.currentUser;
+  const expectedOwner=options.expectedOwner===undefined?principal?.uid:options.expectedOwner;
+  const {id,sourceTurnId,content}=message;
+  const check=()=>{
+    options.assertCurrent?.();
+    if(!principal||auth.currentUser!==principal||principal.uid!==expectedOwner)throw Error("unauthenticated");
+  };
+  check();
+  const digest=await globalThis.crypto.subtle.digest("SHA-256",new TextEncoder().encode(content));
+  const hash=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,"0")).join("");
+  check();
+  const status=await readRailwayTurnStatus(sessionId,sourceTurnId,{expectedOwner,assertCurrent:check,includeExecutionIdentity:true});
+  check();
+  if(message.role!=="assistant"||message.id!==id||message.sourceTurnId!==sourceTurnId||message.content!==content||
+     status.assistantTurnId!==id||status.assistantContentSha256!==hash)return null;
+  return status.executionIdentity||null;
 }
