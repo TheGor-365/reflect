@@ -594,13 +594,16 @@ function createRuntime({ profile = "legacy", prototypeOptions = null } = {}) {
 // No environment or credential access in the dispatcher. Privacy route
 // composition can be verified without enabling AI or loading provider secrets.
 function createRuntimeDispatcher({ aiRoute, consentRoute = null, previewRoute = null,
-  memoryPreviewRoute = null, deletionRoute = null, goalRoute = null }) {
+  memoryPreviewRoute = null, deletionRoute = null, goalRoute = null, accountDeletionRoute = null }) {
   if (typeof aiRoute !== "function" ||
-      ![consentRoute, previewRoute, memoryPreviewRoute, deletionRoute, goalRoute].every(
+      ![consentRoute, previewRoute, memoryPreviewRoute, deletionRoute, goalRoute, accountDeletionRoute].every(
         route => route === null || typeof route === "function")) {
     throw Error("invalid runtime routes");
   }
   return (req, res) => {
+    if (accountDeletionRoute && ["/v1/privacy/account-deletion","/v1/privacy/account-deletion/status"].includes(req.url)) {
+      return accountDeletionRoute(req,res);
+    }
     if (deletionRoute && req.url === "/v1/privacy/session-deletion") {
       return deletionRoute(req, res);
     }

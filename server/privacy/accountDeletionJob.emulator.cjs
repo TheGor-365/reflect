@@ -780,3 +780,80 @@ test("AD6.3a legacy credential cutover and pre-issued reset code feasibility", {
   finally{await db.terminate();await deleteApp(actual);}
  }
 });
+
+test("A6 composed account deletion demo intake/status, real guest identity and drain", {timeout:90000},async()=>{
+ const http=require("node:http");
+ const {createAccountDeletionDemoRuntime,createAccountRuntimeCandidate}=require("../railway/accountRuntimeCandidate.cjs");
+ const {PATH,STATUS_PATH}=require("./accountDeletionHttp.cjs");
+ const {ORIGIN}=require("./provenanceRetentionDeletionHttp.cjs");
+ const {ROOT:BINDINGS}=require("./accountIdentityBinding.cjs");
+ const {FieldValue}=require("firebase-admin/firestore");
+ const actual=initializeApp({projectId:"demo-reflect-r139"},"a6-compose-"+randomUUID()),db=getFirestore(actual);
+ const realAuth=require("firebase-admin/auth").getAuth(actual);
+ const projectId="reflect-ai-staging",app={options:{projectId}};
+ let now=Date.now(),server,dispatch;
+ const flag=db.doc(FLAG),refs=[flag],users=[];
+ const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),batch:()=>db.batch(),
+   runTransaction:(...args)=>db.runTransaction(...args)};
+ const auth={app,verifyIdToken:(token,check)=>realAuth.verifyIdToken(token,check),getUser:uid=>realAuth.getUser(uid)};
+ const verifyToken=async(_,opts)=>{assert.equal(opts.consume,true);return {appId:APP_ID,alreadyConsumed:false,token:{exp:Math.floor(now/1000)+600}};};
+ const provenance={activeKeyId:"fixture",keys:[{keyId:"fixture",key:Buffer.alloc(32,7)}]};
+ const opts={emulatorDb:db,emulatorAuth:realAuth,fixtureAppCheck:verifyToken,identityBindingKey:Buffer.alloc(32,9),provenance,clock:()=>now};
+ async function guest(){
+  const res=await fetch("http://127.0.0.1:19399/identitytoolkit.googleapis.com/v1/accounts:signUp?key=synthetic-only",
+    {method:"POST",redirect:"error",signal:AbortSignal.timeout(10000),headers:{"content-type":"application/json"},body:JSON.stringify({returnSecureToken:true})});
+  assert.equal(res.ok,true);const data=await res.json();users.push(data.localId);
+  const uid=data.localId,marker=db.doc(MARKERS+"/"+uid),job=db.doc(JOBS+"/"+uid),binding=db.doc(BINDINGS+"/"+uid);
+  refs.push(marker,job,binding,db.doc(ADMISSIONS+"/"+uid));
+  return {uid,token:data.idToken,marker,job,binding};
+ }
+ function token(){const value="fixture-"+randomUUID();refs.push(db.doc("_reflectAiPrivate/reflect-8fdc8/appCheckReplayTokens/"+createHash("sha256").update(value).digest("hex")));return value;}
+ async function post(path,body,owner,appToken=token()){
+  const response=await fetch("http://127.0.0.1:"+server.address().port+path,{method:"POST",redirect:"error",signal:AbortSignal.timeout(15000),headers:{origin:ORIGIN,authorization:"Bearer "+owner.token,"x-firebase-appcheck":appToken,"content-type":"application/json"},body:JSON.stringify(body)});
+  return {status:response.status,body:await response.json()};
+ }
+ try{
+  const owner=await guest(),foreign=await guest();now=Date.now();
+  const shared={db:facade,projectId,locallyEnabled:true,clock:()=>now};
+  const admission=createProviderAdmission(shared),drain=createAccountDrainCoordinator(shared);
+  const ticket=await admission.admit(owner.uid);
+  await flag.set({enabled:true});
+  assert.throws(()=>createAccountDeletionDemoRuntime({...opts,emulatorDb:{projectId}}),/unsafe-account-deletion-demo-runtime/);
+  dispatch=createAccountRuntimeCandidate({...shared,appId:APP_ID,origin:ORIGIN,auth,appCheck:{app,verifyToken},deleteField:()=>FieldValue.delete(),provenance});
+  server=http.createServer((req,res)=>Promise.resolve(dispatch(req,res)).catch(()=>res.destroy()));
+  await new Promise((resolve,reject)=>{server.once("error",reject);server.listen(0,"127.0.0.1",resolve);});
+  assert.equal((await post(PATH,{confirmed:true},owner)).status,404,"ordinary candidate keeps account route unregistered");
+  assert.equal((await owner.marker.get()).exists,false);
+  dispatch=createAccountDeletionDemoRuntime(opts);
+  assert.deepEqual(await post(STATUS_PATH,{},owner),{status:200,body:{status:"not-requested"}});
+  assert.equal((await post(PATH,{confirmed:true,uid:foreign.uid},owner)).status,400);
+  const appToken=token();
+  assert.deepEqual(await post(PATH,{confirmed:true},owner,appToken),{status:202,body:{status:"accepted"}});
+  assert.equal((await owner.binding.get()).data().identity.kind,"guest");
+  assert.equal((await owner.job.get()).data().status,"waiting-drain");
+  assert.equal((await post(STATUS_PATH,{},owner,appToken)).status,401);
+  assert.deepEqual(await post(STATUS_PATH,{},owner),{status:200,body:{status:"accepted"}});
+  const prior=await owner.job.get();
+  assert.deepEqual(await post(PATH,{confirmed:true},owner),{status:202,body:{status:"accepted"}});
+  assert.ok((await owner.job.get()).updateTime.isEqual(prior.updateTime));
+  assert.deepEqual(await post(STATUS_PATH,{},foreign),{status:200,body:{status:"not-requested"}});
+  assert.equal((await foreign.marker.get()).exists,false);
+  await assert.rejects(admission.admit(owner.uid),/account-revoked/);
+  assert.deepEqual(await drain.advance(owner.uid),{status:"waiting-drain"});
+  assert.equal(await admission.release(ticket),true);
+  assert.deepEqual(await drain.advance(owner.uid),{status:"drained"});
+  // Intake status is deliberately accepted, not physical erasure.
+  assert.deepEqual(await post(STATUS_PATH,{},owner),{status:200,body:{status:"accepted"}});
+  assert.equal((await realAuth.getUser(owner.uid)).disabled,false);
+  await flag.set({enabled:false});
+  assert.equal((await post(PATH,{confirmed:true},foreign)).status,503);
+  assert.equal((await foreign.job.get()).exists,false);
+  console.log("A6_ACCOUNT_DELETION_DEMO_DISPATCH_DRAIN_PASS");
+ }finally{
+  try{
+   if(server?.listening){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}
+   const batch=db.batch();for(const ref of new Map(refs.map(r=>[r.path,r])).values())batch.delete(ref);await batch.commit();
+   for(const uid of users)await realAuth.deleteUser(uid);
+  }finally{await db.terminate();await deleteApp(actual);}
+ }
+});
