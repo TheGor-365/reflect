@@ -346,10 +346,12 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
     const closed=body.getBoundingClientRect().height;
     el.click();const opening=await sample();el.click();const closing=await sample();
     el.click();await new Promise(resolve=>setTimeout(resolve,70));el.click();const reversed=await sample();
-    return {closed,opening,closing,reversed};
+    return {closed,opening,closing,reversed,
+     paddingTop:getComputedStyle(body.firstElementChild).paddingTop,
+     paddingBottom:getComputedStyle(body.firstElementChild).paddingBottom};
    });
    const full=samples.opening.at(-1);
-   assert.ok(samples.closed<1&&full>15&&samples.opening.some(v=>v>1&&v<full-1),"detail opening interpolates");
+   assert.ok(samples.closed<1&&full>15&&samples.opening.some(v=>v>1&&v<full-1),"detail opening interpolates "+JSON.stringify({label:await trigger.textContent(),closed:samples.closed,paddingTop:samples.paddingTop,paddingBottom:samples.paddingBottom,openingMin:Math.min(...samples.opening),openingMax:Math.max(...samples.opening),full}));
    assert.ok(samples.closing.some(v=>v>1&&v<full-1)&&samples.closing.at(-1)<1,"detail closing interpolates");
    assert.ok(samples.reversed.at(-1)<1,"rapid reversal settles closed");
    await page.emulateMedia({reducedMotion:"reduce"});

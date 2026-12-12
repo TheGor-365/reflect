@@ -6682,8 +6682,10 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
   min-width: 0; overflow-wrap: anywhere; text-align: left;
 }
 .reflect-app .reflect-reply-identity .reflect-disclosure-inner {
-  display: grid; gap: 8px; padding: 5px 4px 9px;
+  display: grid; gap: 8px; min-width: 0; padding-inline: 4px;
 }
+.reflect-app .reflect-reply-identity .reflect-disclosure-inner > :first-child { margin-top: 5px; }
+.reflect-app .reflect-reply-identity .reflect-disclosure-inner > :last-child { margin-bottom: 9px; }
 .reflect-app .reflect-reply-identity .reflect-detail-row p { margin: 0; }
 @media (max-width: 770px) {
   .reflect-app .reflect-session-conversation-bar { flex-wrap: wrap; }
