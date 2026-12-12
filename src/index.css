@@ -6622,6 +6622,17 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
 .reflect-app .reflect-detail-source-link:hover { border-color: var(--reflect-accent); }
 .reflect-app .reflect-detail-source-link:focus-visible { outline: 1px solid var(--reflect-accent); outline-offset: -1px; }
 .reflect-app .reflect-goal-review-entry > .reflect-detail-source-link { margin-inline-start: 28px; }
+.reflect-app .reflect-journal-session-return { min-width: 0; }
+.reflect-app .reflect-journal-session-return > .reflect-detail-source-link { margin-block: 8px 0; }
+.reflect-app .reflect-journal-review-disclosure .reflect-disclosure-inner {
+  display: grid; gap: 12px; min-width: 0; padding-inline: 1px;
+}
+.reflect-app .reflect-journal-review-disclosure .reflect-disclosure-inner > .reflect-detail-row {
+  padding: 10px 11px; border: 1px solid var(--reflect-hairline);
+  border-radius: 10px; background: color-mix(in srgb, var(--reflect-ink) 3%, transparent);
+}
+.reflect-app .reflect-journal-review-disclosure .reflect-disclosure-inner > :last-child { margin-bottom: 6px; }
+.reflect-app .reflect-journal-review-text { white-space: pre-wrap; }
 .reflect-app .reflect-chat-review-disclosure { margin-block: 10px; }
 .reflect-app .reflect-chat-review-disclosure .reflect-disclosure-inner > .reflect-detail-row {
   margin-block: 12px; padding: 10px 11px; border: 1px solid var(--reflect-hairline);

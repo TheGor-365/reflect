@@ -402,7 +402,44 @@ async function runIntellectualCycle(page,{uid,headers,uidInSidebar}){
    // The same saved reply must reach the dated Diary event without another send.
    await nav("Дневник");
    const diaryReview=page.locator(".reflect-journal-session-return").filter({hasText:"Инструктор цели"});
+   const historicalReview=page.locator(".reflect-journal-session-return").filter({hasText:"Ответ Reflect · оценка, не подтверждение результата"});
    await diaryReview.waitFor({state:"visible",timeout:30000});
+   await historicalReview.waitFor({state:"visible",timeout:30000});
+   async function diarySourceGeometry(card){
+    const bounds=await card.evaluate(el=>{
+     const link=el.querySelector(".reflect-detail-source-link");
+     const text=link?.querySelector("span"),icon=link?.querySelector("svg");
+     const trigger=el.querySelector(".reflect-disclosure-trigger");
+     const panel=el.querySelector(".reflect-disclosure-content");
+     if(!link||!text||!icon||!trigger||!panel)return null;
+     const b=link.getBoundingClientRect(),t=text.getBoundingClientRect(),i=icon.getBoundingClientRect();
+     const r=el.getBoundingClientRect(),h=trigger.getBoundingClientRect(),p=panel.getBoundingClientRect();
+     return {width:b.width,height:b.height,inside:t.left>=b.left&&t.right<=b.right+1&&t.top>=b.top&&t.bottom<=b.bottom+1,
+      textFits:text.scrollWidth<=text.clientWidth+1,iconLeft:i.right<=t.left+1,
+      cardFits:b.right<=r.right+1,below:b.top>=Math.max(h.bottom,p.bottom)-1,
+      iconHidden:icon.getAttribute("aria-hidden"),label:text.textContent};
+    });
+    assert.ok(bounds&&bounds.width>36&&bounds.height>=30&&bounds.inside&&bounds.textFits&&bounds.iconLeft&&bounds.cardFits&&bounds.below&&bounds.iconHidden==="true"&&bounds.label==="Открыть ответ Reflect",
+      "Diary source action fits icon/text without overlap: "+JSON.stringify(bounds));
+   }
+   for(const width of [1440,390]){
+    await page.setViewportSize({width,height:width===390?844:900});
+    for(const mode of ["dark","light"]){
+     await theme(mode);
+     for(const card of [diaryReview,historicalReview]){
+      const trigger=card.getByRole("button",{name:"Ответ Reflect",exact:true});
+      const panel=card.locator(".reflect-disclosure-content");
+      await diarySourceGeometry(card);
+      await qualifyDisclosure(trigger,panel);
+      await diarySourceGeometry(card);
+      await trigger.click();
+      await diarySourceGeometry(card);
+      await trigger.click();
+     }
+     console.log("DIARY_REVIEW_CARD_GEOMETRY_MOTION_PASS "+width+"-"+mode);
+    }
+   }
+   await page.setViewportSize({width:1440,height:900});
    await diaryReview.getByRole("button",{name:"Ответ Reflect",exact:true}).click();
    await diaryReview.getByText("Synthetic next action",{exact:true}).waitFor({state:"visible"});
    await diaryReview.getByText("Synthetic criterion not verified",{exact:true}).waitFor({state:"visible"});

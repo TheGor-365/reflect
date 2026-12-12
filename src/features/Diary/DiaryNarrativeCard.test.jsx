@@ -274,3 +274,31 @@ test('D1: completed legacy goal, reflection and damaged optional steps never inv
   })}/>);
   expect(screen.queryByText('Шаги пока не добавлены.')).not.toBeInTheDocument();
 });
+
+test.each([true,false])('Diary saved review reuses icon-led disclosure and text source action (instructor=%s)', instructor => {
+  const onOpenSession=vi.fn();
+  const review={id:'saved-review',title:'Проверить результат',text:'Сохранённая историческая оценка',instructor,
+    ...(instructor?{assessment:{criterionStatus:'unconfirmed',outcome:'Результат неизвестен',
+      availableSources:0,unavailableSources:0,unknowns:['Нет подтверждения'],nextAction:'Проверить фактический результат'}}:{})};
+  render(<DiaryNarrativeCard entry={entry({type:'session',sourceKind:'session',sourceId:'saved-session',
+    data:{goalReview:review}})} onOpenSession={onOpenSession}/>);
+  const trigger=screen.getByRole('button',{name:'Ответ Reflect',exact:true});
+  const panel=document.getElementById(trigger.getAttribute('aria-controls'));
+  const link=screen.getByRole('button',{name:'Открыть ответ Reflect',exact:true});
+  expect(link).toHaveClass('reflect-detail-source-link');
+  expect(link).not.toHaveClass('reflect-journal-inline-action');
+  expect(link.querySelector('span')).toHaveTextContent('Открыть ответ Reflect');
+  expect(link.querySelector('svg')).toHaveAttribute('aria-hidden','true');
+  expect(trigger).toHaveAttribute('aria-expanded','false');
+  expect(panel).toHaveAttribute('aria-hidden','true');
+  expect(panel.querySelector('.reflect-detail-row')).toHaveTextContent(review.text);
+  fireEvent.click(trigger);
+  expect(panel).toHaveAttribute('aria-hidden','false');
+  if(instructor) expect(panel).toHaveTextContent('Проверить фактический результат');
+  else expect(panel).not.toHaveTextContent('Проверить фактический результат');
+  fireEvent.click(trigger);
+  expect(panel).toHaveAttribute('aria-hidden','true');
+  expect(onOpenSession).not.toHaveBeenCalled();
+  fireEvent.click(link);
+  expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('saved-session','saved-review');
+});

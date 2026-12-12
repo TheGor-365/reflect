@@ -3,6 +3,9 @@ import React from 'react';
 import { Check, History, Pencil, Plus, Star, X, Sparkles, NotebookPen, Smile, Target, MessageSquareText, GitBranch } from 'lucide-react';
 import { entryTitle, entryVersion, entryVersions } from './noteVersions';
 import CollapsibleContent from '../../components/common/CollapsibleContent';
+import SmoothDisclosure from '../../components/common/SmoothDisclosure';
+import ReflectDetailRow from '../../components/common/ReflectDetailRow';
+import ReflectContentIcon from '../../components/common/ReflectContentIcon';
 import { formatDate } from '../../utils/formatDate';
 import { sessionDisplayTitle, sessionExcerpt } from './diaryPresentation';
 import { statusOf, progressOf, dueDayOf, dateLabel } from '../Goals/goalDomain';
@@ -183,10 +186,15 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
           <section className="reflect-journal-session-return" aria-label="Анализ цели Reflect">
             <h3 className="reflect-journal-content-title">Анализ цели: {review.title}</h3>
             <p className="reflect-journal-content-meta">{review.instructor ? 'Инструктор цели' : 'Ответ Reflect'} · оценка, не подтверждение результата</p>
-            <CollapsibleContent title="Ответ Reflect"><p>{review.text}</p><GoalAssessmentDetails assessment={review.assessment}/></CollapsibleContent>
-            {onOpenSession && <button type="button" className="reflect-journal-inline-action"
+            <SmoothDisclosure label="Ответ Reflect" iconKind="analytic" className="reflect-journal-review-disclosure">
+              <ReflectDetailRow kind={review.instructor ? 'coach' : 'analytic'}>
+                <p className="reflect-journal-review-text">{review.text}</p>
+              </ReflectDetailRow>
+              <GoalAssessmentDetails assessment={review.assessment}/>
+            </SmoothDisclosure>
+            {onOpenSession && <button type="button" className="reflect-detail-source-link"
               onClick={() => onOpenSession(entry.sourceId, review.id)}>
-              <MessageSquareText size={15} aria-hidden="true"/> Открыть ответ Reflect
+              <ReflectContentIcon kind="session" size={15}/><span>Открыть ответ Reflect</span>
             </button>}
           </section>
         );
@@ -214,10 +222,9 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
                 </p>
               )}
               {onOpenSession && (
-                <button type="button" className="reflect-journal-inline-action"
+                <button type="button" className="reflect-detail-source-link"
                   onClick={() => onOpenSession(entry.sourceId)}>
-                  <MessageSquareText size={15} aria-hidden="true"/>
-                  Открыть исходный сеанс
+                  <ReflectContentIcon kind="session" size={15}/><span>Открыть исходный сеанс</span>
                 </button>
               )}
             </section>
