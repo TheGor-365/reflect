@@ -913,6 +913,7 @@ async function runBrowserSuite() {
     await require('./account-deletion-browser.cjs').runDeletionBrowserSuite(browser,{protectBrowser,profile,uidInSidebar});
     await require('./consent-recovery-browser.cjs').runConsentRecovery(browser,{protectBrowser,base:BASE});
     await require('./reply-identity-browser.cjs').runReplyIdentityBrowser(browser,{protectBrowser,base:BASE});
+    await require('./mixed-identity-browser.cjs').runMixedIdentityBrowser(browser,{protectBrowser,base:BASE});
     await require('./mode-choice-browser.cjs').runModeChoiceBrowser(browser,{protectBrowser,base:BASE});
     await require('./visual-s5.cjs').runPrototypeExportBrowser(browser,{protectBrowser,profile,uidInSidebar,base:BASE});
     console.log("PASS: synthetic anonymous UID persists across reload");
