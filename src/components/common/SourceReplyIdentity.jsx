@@ -7,7 +7,7 @@ import { acceptedReviewGoal } from '../../features/Sessions/goalReview';
 
 // Resolve only owner-loaded canonical sources, never a copied identity
 // or today's preferences. A linked goal must still have its accepted decision.
-export function resolveReplySource(sessions,userId,sessionId,answerId,expectedText,goal){
+export function resolveReplySource(sessions,userId,sessionId,answerId,expectedText,goal,expectedSourceTurnId){
   if(!userId||typeof sessionId!=='string'||!sessionId||typeof answerId!=='string'||!answerId)return null;
   const matches=(Array.isArray(sessions)?sessions:[]).filter(s=>s?.id===sessionId);
   if(matches.length!==1)return null;
@@ -20,14 +20,15 @@ export function resolveReplySource(sessions,userId,sessionId,answerId,expectedTe
   if(answers.length!==1||answers[0].role!=='assistant'||typeof answers[0].content!=='string'||
      !answers[0].content.trim()||(expectedText!==undefined&&answers[0].content!==expectedText))return null;
   const answer=answers[0];
+  if(expectedSourceTurnId!==undefined&&answer.sourceTurnId!==expectedSourceTurnId)return null;
   const sources=history.filter(t=>t?.id===answer.sourceTurnId&&typeof answer.sourceTurnId==='string');
   if(sources.length!==1||sources[0].role!=='user'||history.indexOf(sources[0])>=history.indexOf(answer))return null;
   return {session,answer};
 }
 
-export default function SourceReplyIdentity({sessions,userId,sessionId,answerId,expectedText,goal,enabled=false}){
+export default function SourceReplyIdentity({sessions,userId,sessionId,answerId,expectedText,goal,expectedSourceTurnId,enabled=false}){
   const ownerScope=useOwnerDeletionScope();
-  const source=resolveReplySource(sessions,userId,sessionId,answerId,expectedText,goal);
+  const source=resolveReplySource(sessions,userId,sessionId,answerId,expectedText,goal,expectedSourceTurnId);
   const check=useSessionReplyIdentities({userId,sessionId:source?.session.id,history:source?.session.chatHistory,
     ownerScope,enabled:Boolean(enabled&&source),autoVerify:false});
   if(!source)return <p className="reflect-session-last-identity">

@@ -6,6 +6,7 @@ import ReflectDatePicker from '../../components/common/ReflectDatePicker';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import AnimatedRegion from '../../components/common/AnimatedRegion';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
+import SourceReplyIdentity from '../../components/common/SourceReplyIdentity';
 import { buildRecommendationInbox, groupRecommendationInbox } from './recommendationInbox';
 import { applyRecommendationDecision } from '../Sessions/recommendationDecisions';
 import { recommendationGoalGate } from '../Sessions/recommendationGoalGate';
@@ -27,7 +28,7 @@ function SourceButton({ item, onOpenSession, children }) {
     {children || 'К исходному диалогу'} <ArrowUpRight size={15} aria-hidden="true" />
   </button>;
 }
-function SourceContext({ item }) {
+function SourceContext({ item, identityContext }) {
   return (
     <SmoothDisclosure className="reflect-inbox-context"
       label="Источник и контекст" iconKind="session">
@@ -39,6 +40,10 @@ function SourceContext({ item }) {
       ) : <p>Исходное сообщение доступно в сохранённом сеансе.</p>}
     </SmoothDisclosure>
   );
+}
+function RecommendationIdentity({item,identityContext}){
+  return <SourceReplyIdentity {...identityContext} sessionId={item.sessionId}
+    answerId={item.assistantMessageId} expectedSourceTurnId={item.sourceMessageId}/>;
 }
 /**
  * One owner-scoped decision path for inbox actions, including confirmed goals.
@@ -249,9 +254,10 @@ export function RecommendationDecisionControls({ item, session, userId, onNewGoa
 }
 
 export default function Recommendations({
-  sessions = [], userId, onOpenSession, onOpenGoals, onNewGoalId, onSetArchived
+  sessions = [], userId, onOpenSession, onOpenGoals, onNewGoalId, onSetArchived, replyIdentityEnabled=false
 }) {
   const inbox = useMemo(() => buildRecommendationInbox(sessions), [sessions]);
+  const identityContext={sessions,userId,enabled:replyIdentityEnabled};
   const [archiveView, setArchiveView] = useState(false);
   const shown = inbox.recommendations.filter(item => isArchivedRecommendation(item) === archiveView);
   const pending = shown.filter(item => item.status === 'pending');
@@ -329,6 +335,7 @@ export default function Recommendations({
                     <h5>{item.title}</h5>
                     <p>{item.rationale}</p>
                     <SourceContext item={item}/>
+                    <RecommendationIdentity item={item} identityContext={identityContext}/>
                     {onSetArchived && !item.sourceSessionArchived && <ArchiveAction archived={archiveView}
                       subject={`рекомендация «${item.title}»`}
                       onCommit={next => onSetArchived(item, next)}/>}
@@ -360,6 +367,7 @@ export default function Recommendations({
                     </span>
                     <p className="reflect-inbox-question">{item.question}</p>
                     <SourceContext item={item}/>
+                    <RecommendationIdentity item={item} identityContext={identityContext}/>
                     <div className="reflect-inbox-footer">
                       <SourceButton item={item} onOpenSession={onOpenSession}>
                         Ответить в сеансе
@@ -386,6 +394,7 @@ export default function Recommendations({
                     </span>
                     <h5>{item.title}</h5>
                     <SourceContext item={item}/>
+                    <RecommendationIdentity item={item} identityContext={identityContext}/>
                     {onSetArchived && !item.sourceSessionArchived && <ArchiveAction archived={archiveView}
                       subject={`рекомендация «${item.title}»`}
                       onCommit={next => onSetArchived(item, next)}/>}

@@ -47,6 +47,7 @@ export default function AISettings({ userId, sessions = [], autoAvailable = fals
   const [status, setStatus] = useState('loading');
   const [feedback, setFeedback] = useState('');
   const [loadErrorCode, setLoadErrorCode] = useState(null);
+  const [reloadVersion,setReloadVersion]=useState(0);
   const ownerScope = useOwnerDeletionScope();
   const binding = useMemo(() => ({userId, ownerScope}), [userId, ownerScope]);
   const activeBinding = useRef(binding);
@@ -95,7 +96,7 @@ export default function AISettings({ userId, sessions = [], autoAvailable = fals
       }
     });
     return cleanup;
-  }, [binding]);
+  }, [binding,reloadVersion]);
 
   const change = (name, value) => {
     setFeedback('');
@@ -320,8 +321,14 @@ export default function AISettings({ userId, sessions = [], autoAvailable = fals
             </p>
           )}
           <div className="reflect-ai-settings-form-actions">
-            <button type="button" className="reflect-ai-settings-reset" disabled={busy || !dirty}
-              onClick={() => { setDraft({ ...saved }); setFeedback(''); }}>
+            <button type="button" className="reflect-ai-settings-reset" disabled={busy || (!dirty && status!=='save-error')}
+              onClick={() => {
+                // A failed confirmation may follow a successful write. Read
+                // current server state rather than assert the old saved copy.
+                if(status==='save-error'){
+                  setStatus('loading');setFeedback('');setReloadVersion(n=>n+1);
+                }else{setDraft({...saved});setFeedback('');}
+              }}>
               <RotateCcw size={16} aria-hidden="true"/> Отменить изменения
             </button>
             <button type="submit" className="reflect-ai-settings-save"

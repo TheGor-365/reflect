@@ -1,6 +1,7 @@
 import React, { useId, useMemo } from 'react';
 import { ArrowUpRight, CircleAlert } from 'lucide-react';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
+import SourceReplyIdentity from '../../components/common/SourceReplyIdentity';
 import ReflectDetailRow from '../../components/common/ReflectDetailRow';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import { buildRecommendationInbox } from '../Recommendations/recommendationInbox';
@@ -39,7 +40,7 @@ export function buildGoalSuggestionItems(sessions = []) {
   }).filter(item => item.status === 'pending' || Boolean(item.generatedGoal)).map(item => ({...item, prepared: preparedIds.has(item.id)}));
 }
 
-export default function GoalSuggestions({ sessions = [], items, userId, onNewGoalId, onOpenGoals, onOpenSession }) {
+export default function GoalSuggestions({ sessions = [], items, userId, onNewGoalId, onOpenGoals, onOpenSession, replyIdentityEnabled=false }) {
   const candidateItems = useMemo(() => items ?? buildGoalSuggestionItems(sessions), [items, sessions]);
   const headingId = useId();
   if (!candidateItems.length) return null;
@@ -76,6 +77,8 @@ export default function GoalSuggestions({ sessions = [], items, userId, onNewGoa
               )}
               <ReflectDetailRow kind="recommendation"><p>{item.rationale}</p></ReflectDetailRow>
             </SmoothDisclosure>
+            <SourceReplyIdentity sessions={sessions} userId={userId} enabled={replyIdentityEnabled}
+              sessionId={item.sessionId} answerId={item.assistantMessageId} expectedSourceTurnId={item.sourceMessageId}/>
             <button type="button"
               onClick={() => onOpenSession?.(item.sessionId, item.assistantMessageId)}>
               <ReflectContentIcon kind="session" size={15}/>

@@ -332,3 +332,27 @@ test('A6 account Auto is not offered by an unsupported runtime; existing value i
  expect(await screen.findByRole('combobox',{name:/Режим Reflect AI/})).toHaveTextContent('Авто — недоступен в этом подключении');
  expect(setDoc).not.toHaveBeenCalled();
 });
+
+for(const acknowledged of [false,true]){
+ test('A6 cancel after '+(acknowledged?'ambiguous readback':'denied write')+' reloads server preferences without another write',async()=>{
+  let stored={...AI_SETTINGS_DEFAULTS};
+  getDocFromServer.mockImplementation(async()=>({exists:()=>true,data:()=>stored}));
+  if(acknowledged){
+   setDoc.mockImplementationOnce(async(_ref,value)=>{stored=value;});
+   getDocFromServer.mockResolvedValueOnce({exists:()=>true,data:()=>({...AI_SETTINGS_DEFAULTS})})
+     .mockRejectedValueOnce({code:'unavailable'});
+  }else setDoc.mockRejectedValueOnce({code:'permission-denied'});
+  render(<AISettings userId="synthetic-owner" autoAvailable/>);
+  await choosePreference('Режим Reflect AI','Авто — выбрать метод по намерению');
+  const save=screen.getByRole('button',{name:'Сохранить настройки'});
+  fireEvent.click(save);
+  await screen.findByRole('alert');
+  expect(screen.getByRole('combobox',{name:/Режим Reflect AI/})).toHaveTextContent('Авто');
+  fireEvent.click(screen.getByRole('button',{name:'Отменить изменения'}));
+  const loaded=await screen.findByRole('combobox',{name:/Режим Reflect AI/});
+  expect(loaded).toHaveTextContent(acknowledged?'Авто':'Рефлексия');
+  expect(screen.getByRole('button',{name:'Сохранить настройки'})).toBeDisabled();
+  expect(setDoc).toHaveBeenCalledOnce();
+  expect(getDocFromServer).toHaveBeenCalledTimes(acknowledged?3:2);
+ });
+}

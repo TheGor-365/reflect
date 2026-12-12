@@ -609,7 +609,7 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
               isLoading={isLoadingData}
           />;
       case 'recommendations':
-        return <Recommendations key={userId} sessions={sessions} userId={userId}
+        return <Recommendations key={userId} sessions={sessions} userId={userId} replyIdentityEnabled={sessionMemoryReplyUiEnabled}
           onNewGoalId={() => newGoalId(userId)}
           onSetArchived={archiveOwnerRecommendation}
           onOpenSession={selectSession}
@@ -617,7 +617,7 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
       case 'aiSettings':
         return <AISettings key={userId} userId={userId} sessions={sessions} autoAvailable={sessionMemoryReplyUiEnabled}/>;
       case 'goals':
-        return <Goals key={userId}
+        return <Goals key={userId} replyIdentityEnabled={sessionMemoryReplyUiEnabled}
             goals={goals}
             sessions={sessions}
             userId={userId}

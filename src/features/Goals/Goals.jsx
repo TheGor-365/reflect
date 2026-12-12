@@ -4,6 +4,7 @@ import ReflectDatePicker from '../../components/common/ReflectDatePicker';
 import GoalSuggestions, { buildGoalSuggestionItems } from './GoalSuggestions';
 import { groupGoalWorkspace } from './goalWorkspaceGroups';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
+import SourceReplyIdentity from '../../components/common/SourceReplyIdentity';
 import ReflectDetailRow from '../../components/common/ReflectDetailRow';
 import GoalAssessmentDetails from '../../components/common/GoalAssessmentDetails';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
@@ -61,7 +62,7 @@ const targetFor = (item, index) => item?.id
 
 function GoalCard({
   goal, userId, onAppend, onFeedback, onOpenSession, onSetArchived,
-  onOpenGoalReturn, returnEntries = [], goalReviews = [], focused = false
+  onOpenGoalReturn, returnEntries = [], goalReviews = [], focused = false, identityContext
 }) {
   const writer = useGoalWriter(userId);
   const status = statusOf(goal);
@@ -194,6 +195,8 @@ function GoalCard({
         </div>
       </div>
 
+      {linkedAI&&identityContext&&<SourceReplyIdentity {...identityContext} sessionId={goal.sessionId}
+        answerId={goal.sourceAssistantMessageId} goal={goal}/>}
       {goal.successCriteria && (
         <SmoothDisclosure label="Критерий выполнения" iconKind="evidence"
           className="reflect-goal-criterion">
@@ -402,6 +405,8 @@ function GoalCard({
               <p>{review.text}</p>
             </ReflectDetailRow>
             <GoalAssessmentDetails assessment={review.assessment}/>
+            {identityContext&&<SourceReplyIdentity {...identityContext} sessionId={goal.sessionId}
+              answerId={review.id} expectedText={review.text} expectedSourceTurnId={review.sourceTurnId}/>}
             {review.question && <ReflectDetailRow kind="information"><p><strong>Нужно уточнить:</strong> {review.question}</p></ReflectDetailRow>}
             {onOpenSession && <button type="button" className="reflect-goal-source-link reflect-detail-source-link"
               onClick={() => onOpenSession(goal.sessionId, review.id)}>
@@ -436,7 +441,7 @@ function GoalCard({
 
 export default function Goals({
   goals = [], sessions = [], userId, onAppend, onFeedback,
-  onOpenSession, onOpenGoalReturn, onSetArchived, onOpenGoals, focusGoalId = null
+  onOpenSession, onOpenGoalReturn, onSetArchived, onOpenGoals, focusGoalId = null, replyIdentityEnabled=false
 }) {
   const writer = useGoalWriter(userId);
   const [draft, setDraft] = useState(DEFAULT_DRAFT);
@@ -547,6 +552,7 @@ export default function Goals({
     }
   };
 
+  const identityContext={sessions,userId,enabled:replyIdentityEnabled};
   const renderGoal = goal => {
             const source = sessions.find(session => session.id === goal.sessionId);
             const decision = source?.recommendationDecisions?.[goal.sourceRecommendationKey];
@@ -571,6 +577,8 @@ export default function Goals({
                 <p>Статус на момент архива: {STATUS.find(([key]) => key === statusOf(goal))?.[1] || 'Не указан'}</p>
                 {goal.checklistFeedback?.comment && <p className="reflect-goal-purpose">
                   Ваш итог: {goal.checklistFeedback.comment}</p>}
+                {goal.sourceType==='user-accepted-ai-recommendation'&&<SourceReplyIdentity {...identityContext}
+                  sessionId={goal.sessionId} answerId={goal.sourceAssistantMessageId} goal={goal}/>}
                 {goal.sessionId && onOpenSession && <button type="button"
                   onClick={() => onOpenSession(goal.sessionId, goal.sourceAssistantMessageId || null)}>
                   Открыть исходный сеанс</button>}
@@ -579,7 +587,7 @@ export default function Goals({
               </article>
             );
             return <GoalCard key={`${userId}:${goal.id}`}
-              goal={goal} userId={userId}
+              goal={goal} userId={userId} identityContext={identityContext}
               returnEntries={returnEntries}
               goalReviews={savedGoalReviews(source, [goal])}
               onAppend={onAppend} onFeedback={onFeedback}
@@ -717,7 +725,7 @@ export default function Goals({
                 {group.sessionId && <span className="reflect-diary-event-marker" data-kind="goal" aria-hidden="true"/>}
                 {renderGoal(goal)}
               </div>)}
-              <GoalSuggestions items={group.proposals} userId={userId}
+              <GoalSuggestions items={group.proposals} sessions={sessions} userId={userId} replyIdentityEnabled={replyIdentityEnabled}
                 onNewGoalId={() => newGoalId(userId)}
                 onOpenGoals={id => {setSelectedStatus('active'); onOpenGoals?.(id);}}
                 onOpenSession={onOpenSession}/>
