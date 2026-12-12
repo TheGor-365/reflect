@@ -8,12 +8,12 @@ const {SWEEP_PATH,FLAG,blank,checkState}=require("./accountAcceptanceSweepFence.
 const {validCursor}=require("./provenanceRetentionCursor.cjs");
 const HEALTH=["busy","waitingDiscovery","discoveryAdvanced","enqueued","batchDeleted","targetObserved","passObserved","backoff","cadenceWait","attention","reviewRequired","invalidOrStorageFailure"];
 const SWEEP_LEASE_MS=300000,POLL_DELAY_MS=30000;
-function createAccountAcceptanceScheduler({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepLeaseMs=SWEEP_LEASE_MS,demoDiscovery=false,demoTurnScrub=false}={}){
+function createAccountAcceptanceScheduler({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepLeaseMs=SWEEP_LEASE_MS,demoDiscovery=false,demoTurnScrub=false,demoDrain=false}={}){
  if(typeof locallyEnabled!=="boolean"||typeof demoDiscovery!=="boolean")throw Error("unsafe-acceptance-scheduler");
  if(!locallyEnabled)return null;
  if(!Number.isSafeInteger(sweepLeaseMs)||sweepLeaseMs<1000||sweepLeaseMs>900000)throw Error("unsafe-acceptance-scheduler");
- const opts={db,projectId,locallyEnabled,clock,leaseMs,demoDiscovery,demoTurnScrub};
- const healthKeys=demoTurnScrub?[...HEALTH,'turnPageScrubbed']:HEALTH;
+ const opts={db,projectId,locallyEnabled,clock,leaseMs,demoDiscovery,demoTurnScrub,demoDrain};
+ const healthKeys=[...HEALTH,...(demoTurnScrub?["turnPageScrubbed"]:[]),...(demoDrain?["waitingDrain","drainObserved"]:[])];
  // Validate trusted composition eagerly; no caller-injected executor.
  createAccountAcceptanceWorker(opts);
  const ref=db.doc(SWEEP_PATH);

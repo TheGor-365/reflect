@@ -840,7 +840,7 @@ test("A6 composed account deletion demo intake/status, real guest identity and d
   await seed.commit();
   assert.equal((await parent.get()).exists,false);
   const scheduler=()=>createAccountAcceptanceScheduler({db,projectId:"demo-reflect-r139",locallyEnabled:true,clock:()=>now,
-   leaseMs:30000,demoDiscovery:true,demoTurnScrub:true});
+   leaseMs:30000,demoDiscovery:true,demoTurnScrub:true,demoDrain:true});
   async function nextPoll(key,deleted=0){
    now+=POLL_DELAY_MS;
    const result=await scheduler().runOnce();
@@ -871,12 +871,20 @@ test("A6 composed account deletion demo intake/status, real guest identity and d
   await assert.rejects(admission.admit(owner.uid),/account-revoked/);
   assert.deepEqual(await drain.advance(owner.uid),{status:"waiting-drain"});
   const waiting=await scheduler().runOnce();
-  assert.equal(waiting.status,"processed");assert.equal(waiting.scanned,0);
+  assert.equal(waiting.status,"processed");assert.equal(waiting.scanned,1);
+  assert.equal(waiting.health.waitingDrain,1);assert.equal(waiting.deleted,0);
+  assert.equal((await owner.job.get()).data().status,"waiting-drain");
   assert.equal((await progress.get()).exists,false);
   assert.deepEqual((await turn.get()).data(),privateTurn);
   assert.equal((await event.get()).exists,true);
   assert.equal(await admission.release(ticket),true);
-  assert.deepEqual(await drain.advance(owner.uid),{status:"drained"});
+  // The scheduler advances the existing durable job after settlement,
+  // without an operator calling drain.advance or a cleanup in the same poll.
+  await nextPoll("drainObserved");
+  assert.equal((await owner.job.get()).data().status,"drained");
+  assert.equal((await progress.get()).exists,false);
+  assert.deepEqual((await turn.get()).data(),privateTurn);
+  console.log("A6_ACCOUNT_SCHEDULER_DRAIN_DEMO_PASS");
   await nextPoll("discoveryAdvanced");
   await nextPoll("enqueued");
   await nextPoll("batchDeleted",1);

@@ -1,11 +1,11 @@
 "use strict";
 // Isolated trusted acceptance worker. No timer, HTTP route, credentials or live registration.
 // Only the private deletion-job queue is scanned; owner data is addressed by validated job ID.
-const {createAccountCleanupLease}=require("./accountCleanupLease.cjs");
+const {createAccountCleanupLease,FLAG:CLEANUP}=require("./accountCleanupLease.cjs");
 const {createAccountDiscoveryCheckpoint}=require("./accountDiscoveryCheckpoint.cjs");
 const {createAccountDiscoveryDriver}=require("./accountDiscoveryDriver.cjs");
 const {createAccountAcceptanceCleanup,FLAG,LIMIT:DELETE_LIMIT}=require("./accountAcceptanceCleanup.cjs");
-const {ROOT:JOBS}=require("./accountDrainCoordinator.cjs");
+const {ROOT:JOBS,createAccountDrainCoordinator}=require("./accountDrainCoordinator.cjs");
 const {validCursor}=require("./provenanceRetentionCursor.cjs");
 const {validateClaim,requireSweep}=require("./accountAcceptanceSweepFence.cjs");
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
@@ -35,7 +35,8 @@ function acceptanceDiscoveryDb(db){
   }
  };
 }
-function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepClaim=null,demoDiscovery=false,demoTurnScrub=false}={}){
+function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepClaim=null,demoDiscovery=false,demoTurnScrub=false,demoDrain=false}={}){
+ if(typeof demoDrain!=="boolean"||(demoDrain&&(!demoTurnScrub||!demoDiscovery||projectId!=="demo-reflect-r139"||db?.projectId!==projectId)))throw Error("unsafe-account-demo-drain");
  if(typeof demoTurnScrub!=="boolean"||(demoTurnScrub&&(!demoDiscovery||projectId!=="demo-reflect-r139"||db?.projectId!==projectId)))throw Error("unsafe-account-turn-scrub");
  if(typeof demoDiscovery!=="boolean")
   throw Error("unsafe-acceptance-discovery");
@@ -70,6 +71,21 @@ function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=
  const lease=createAccountCleanupLease(opts);
  if(!lease)return null;
  const sweep=sweepClaim===null?null:validateClaim(sweepClaim);
+ // Reuse the existing drain transaction, fenced by the same scheduler
+ // claim and cleanup flags. This step never starts cleanup or releases tickets.
+ const drain=demoDrain?createAccountDrainCoordinator({db:{
+  projectId,doc:db.doc.bind(db),
+  runTransaction(fn){
+   return db.runTransaction(async tx=>{
+    for(const path of [FLAG,CLEANUP]){
+     const flag=await tx.get(db.doc(path));
+     if(flag.exists!==true||flag.data()?.enabled!==true)throw Error("account-demo-drain-disabled");
+    }
+    await requireSweep(tx,db,sweep,clock);
+    return fn(tx);
+   });
+  }
+ },projectId,locallyEnabled:true,clock}):null;
  const discovery=createAccountDiscoveryCheckpoint({
   ...opts,
   db:acceptanceDiscoveryDb(db)
@@ -83,7 +99,8 @@ function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=
    page=await db.runTransaction(async tx=>{
     const flag=await tx.get(db.doc(FLAG));
     if(flag.exists!==true||flag.data()?.enabled!==true)return null;
-    let query=db.collection(JOBS).where("status","==","drained").orderBy("__name__");
+    const jobs=db.collection(JOBS);
+    let query=(demoDrain?jobs:jobs.where("status","==","drained")).orderBy("__name__");
     if(after!==null)query=query.startAfter(after);
     const result=await tx.get(query.limit(LIMIT));
     await requireSweep(tx,db,sweep,clock);
@@ -92,6 +109,7 @@ function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=
   }catch{throw Error("acceptance-worker-unavailable");}
   const health={busy:0,waitingDiscovery:0,discoveryAdvanced:0,enqueued:0,batchDeleted:0,targetObserved:0,passObserved:0,backoff:0,cadenceWait:0,attention:0,reviewRequired:0,invalidOrStorageFailure:0};
   if(demoTurnScrub)health.turnPageScrubbed=0;
+  if(demoDrain){health.waitingDrain=0;health.drainObserved=0;}
   if(page===null)return Object.freeze({status:"disabled",scanned:0,deleted:0,nextCursor:after,health:Object.freeze(health)});
   if(!Array.isArray(page.docs)||page.docs.length>LIMIT)throw Error("acceptance-worker-invalid-page");
   let previous=after;
@@ -104,9 +122,17 @@ function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=
   for(const snap of page.docs){
    try{
     const uid=snap.id,row=snap.data();
-    if(!ID.test(uid)||!row||Object.keys(row).length!==5||row.schemaVersion!==1||row.uid!==uid||row.status!=="drained"||
-       !Number.isSafeInteger(row.createdAtMs)||row.createdAtMs<0||!Number.isSafeInteger(row.drainedAtMs)||row.drainedAtMs<row.createdAtMs)
-     throw Error("invalid-job");
+    if(!ID.test(uid)||!row||row.schemaVersion!==1||row.uid!==uid||
+       !Number.isSafeInteger(row.createdAtMs)||row.createdAtMs<0)throw Error("invalid-job");
+    if(row.status==="waiting-drain"&&demoDrain){
+     if(Object.keys(row).length!==4||Object.hasOwn(row,"drainedAtMs"))throw Error("invalid-job");
+     const result=await drain.advance(uid);
+     if(!["waiting-drain","drained"].includes(result?.status))throw Error("invalid-drain-result");
+     health[result.status==="waiting-drain"?"waitingDrain":"drainObserved"]++;
+     continue;
+    }
+    if(Object.keys(row).length!==5||row.status!=="drained"||
+       !Number.isSafeInteger(row.drainedAtMs)||row.drainedAtMs<row.createdAtMs)throw Error("invalid-job");
     const ticket=await lease.acquire(uid);
     if(!ticket){health.busy++;continue;}
     const checkpoint=await discovery.load(ticket);
