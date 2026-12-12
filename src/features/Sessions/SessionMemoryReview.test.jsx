@@ -266,3 +266,26 @@ test('C1 session memory preview holds owner admission and cannot authorize stale
   expect(screen.queryByText('Ранее я уже объяснил ограничение.')).not.toBeInTheDocument();
   expect(onConfirmHistory).not.toHaveBeenCalled();
 });
+
+
+test.each([true,false])('A6 history advisory retains exact consent and submits one deliberate choice (switch=%s)',async change=>{
+  const onConfirmHistory=vi.fn().mockResolvedValue(true);
+  render(<SessionMemoryReview {...props} onConfirmHistory={onConfirmHistory}
+    modeSuggestion={{method:'support',configuredMode:'coach',reason:'Вы просите выслушать или поддержать.'}}/>);
+  fireEvent.click(screen.getByRole('button',{name:'Проверить разрешение',hidden:true}));
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Посмотреть до четырёх реплик',hidden:true})).toBeEnabled());
+  fireEvent.click(screen.getByRole('button',{name:'Посмотреть до четырёх реплик',hidden:true}));
+  await screen.findByText('Ранее я уже объяснил ограничение.');
+  fireEvent.click(screen.getByRole('checkbox',{hidden:true}));
+  const alternative=screen.getByRole('button',{name:'Сменить для ответа и отправить с историей',hidden:true});
+  const keep=screen.getByRole('button',{name:'Оставить режим и отправить с историей',hidden:true});
+  expect(alternative).toBeDisabled();expect(keep).toBeDisabled();
+  fireEvent.click(screen.getByRole('checkbox',{name:/Я отдельно разрешаю передать/,hidden:true}));
+  fireEvent.click(change?alternative:keep);
+  await waitFor(()=>expect(onConfirmHistory).toHaveBeenCalledOnce());
+  expect(onConfirmHistory.mock.calls[0][0]).toEqual({sourceId:sessionId,message:props.draftMessage,
+    requestId:one.requestId,approvedDigest:one.approvalDigest,grantId:'grant-fixture-1234567890',confirmed:true,
+    ...(change?{suggestedMode:'support'}:{})});
+  fireEvent.click(change?keep:alternative);
+  expect(onConfirmHistory).toHaveBeenCalledOnce();expect(mocks.preview).toHaveBeenCalledOnce();
+});

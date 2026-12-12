@@ -436,13 +436,15 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     }
     const message = userInput.trim();
     const owner = userId, sessionId = activeSession?.id;
-    let turnMode = effectiveSessionMode;
+    const suggestedMode = approval?.suggestedMode ?? null;
+    let turnMode = suggestedMode ?? effectiveSessionMode;
     const requestId = approval?.requestId;
     if (!sessionMemoryReplyUiEnabled || !railwayAiRecoveryEnabled ||
         !AI_SESSION_ENABLED || !db || !owner || !sessionId || !currentWriter() ||
         isNewSessionView || !savedSession || isLoading || sendLock.current ||
         sessionSaveError || scopedLocalMessages.length ||
-        modeChangePending || turnMode === null ||
+        modeChangePending || effectiveSessionMode === null ||
+        (suggestedMode !== null && (!modeSuggestion || suggestedMode !== modeSuggestion.method)) ||
         approval?.confirmed !== true ||
         !ownerContextLevel || approval?.contextLevel !== ownerContextLevel ||
         approval?.sourceId !== sessionId ||
@@ -466,11 +468,14 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     try {
       // Refresh account selection without changing the already approved
       // history/message digest. Never silently downgrade a displayed Auto.
-      if(turnMode===ACCOUNT_MODE){
+      if(effectiveSessionMode===ACCOUNT_MODE){
         const policy=await runSessionEffect(()=>readOwnerSessionContext(owner),()=>requireSession(sessionId));
         assertWriter();requireSession(sessionId);
         if(policy.contextLevel!==ownerContextLevel)throw Error('context-level-unavailable');
-        if(policy.interactionMode===AUTO_MODE)turnMode=AUTO_MODE;
+        if(suggestedMode!==null){
+          const fresh=manualModeSuggestion(message,ACCOUNT_MODE,policy.interactionMode);
+          if(fresh?.method!==suggestedMode||fresh.configuredMode!==modeSuggestion.configuredMode)throw Error('mode-suggestion-stale');
+        }else if(policy.interactionMode===AUTO_MODE)turnMode=AUTO_MODE;
       }
       // Adds EXACTLY one owner-authored turn before any provider contact.
       const userTurn = {
@@ -1025,6 +1030,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                   draftMessage={userInput} disabled={isLoading || modeChangePending}
                   contextLevel={ownerContextLevel}
                   ordinaryContextEnabled={ownerContext?.sessionContextEnabled === true && activeSession.sessionContextEnabled !== false}
+                  modeSuggestion={modeSuggestion}
                   onConfirmHistory={handleHistorySend} expanded/>
               )}
           </SessionToolPanel>

@@ -9,6 +9,8 @@ import { contextLevelPolicy } from '../../api/contextLevels';
 import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
 import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import { useConsentInvalidation } from '../../security/consentInvalidation';
+import ReflectContentIcon,{MODE_CAPTIONS} from '../../components/common/ReflectContentIcon';
+import AnimatedRegion from '../../components/common/AnimatedRegion';
 
 /**
  * M3d.2a: owner-driven, preview-only inspector. Never sends any transcript
@@ -17,7 +19,7 @@ import { useConsentInvalidation } from '../../security/consentInvalidation';
  */
 export default function SessionMemoryReview({
   sessionId, userId, draftMessage = '', disabled = false,
-  onConfirmHistory = null, contextLevel, expanded = false, ordinaryContextEnabled = false
+  onConfirmHistory = null, contextLevel, expanded = false, ordinaryContextEnabled = false, modeSuggestion = null
 }) {
   const [grant, setGrant] = useState(null);
   const [preview, setPreview] = useState(null);
@@ -34,6 +36,10 @@ export default function SessionMemoryReview({
   const activeBinding = useRef(binding);
   activeBinding.current = binding;
   const pendingLookup = useRef(null);
+  const submittedBinding = useRef(null);
+  const lastSuggestion=useRef(null);
+  if(modeSuggestion)lastSuggestion.current=modeSuggestion;
+  const suggestion=lastSuggestion.current;
   const current = () => activeBinding.current === binding && online && navigator.onLine !== false && ownerMutationOpen(ownerScope, userId);
   const assertCurrent = () => {
     if (!current()) throw Error('account-admission-blocked');
@@ -43,6 +49,7 @@ export default function SessionMemoryReview({
     generation.current++;
     activeBinding.current = binding;
     pendingLookup.current = null;
+    submittedBinding.current = null;
     setGrant(null); setPreview(null); setAcknowledged(false);
     setExternalApproved(false); setSubmitted(false);
     setBusy(false); setNotice('');
@@ -128,19 +135,22 @@ export default function SessionMemoryReview({
     }
   };
 
-  const sendWithHistory = async () => {
+  const sendWithHistory = async (suggestedMode = null) => {
     if (!sessionMemoryReplyUiEnabled || typeof onConfirmHistory !== 'function' ||
         !canInteract || !safeGrant || !preview || !acknowledged ||
-        !externalApproved || !draftReady || submitted ||
+        !externalApproved || !draftReady || submitted || submittedBinding.current===binding ||
+        (suggestedMode!==null&&suggestedMode!==modeSuggestion?.method) ||
         (contextLevel !== undefined && preview.contextLevel !== contextLevel)) return;
     const snapshot = Object.freeze({
       sourceId: sessionId, message: draftMessage.trim(),
       requestId: preview.requestId, approvedDigest: preview.approvalDigest,
       grantId: grant.grantId, confirmed: true,
+      ...(suggestedMode===null?{}:{suggestedMode}),
       ...(contextLevel === undefined ? {} : { contextLevel })
     });
     // One deliberate click consumes this UI authorization irreversibly.
     // A failed or ambiguous response cannot be sent again with this preview.
+    submittedBinding.current=binding;
     setSubmitted(true); setBusy(true);
     setPreview(null); setAcknowledged(false); setExternalApproved(false);
     setNotice('Отправка инициирована один раз. Если ответ не появится, ' +
@@ -225,10 +235,25 @@ export default function SessionMemoryReview({
                     Я отдельно разрешаю передать именно эти выдержки
                     и мой текущий вопрос в xAI для одного ответа.
                   </label>
-                  <button type="button" onClick={sendWithHistory}
+                  <AnimatedRegion open={Boolean(modeSuggestion)} className="reflect-mode-suggestion-region">
+                    {suggestion&&<div className="reflect-mode-suggestion">
+                      <ReflectContentIcon kind={suggestion.method} size={17}/>
+                      <div className="reflect-mode-suggestion-content">
+                        <p>{suggestion.reason} Возможно, лучше подойдёт «{MODE_CAPTIONS[suggestion.method]}».</p>
+                        <div className="reflect-mode-suggestion-actions">
+                          <button type="button" className="reflect-detail-source-link"
+                            disabled={!modeSuggestion||!canInteract||!safeGrant||!externalApproved||!acknowledged||!draftReady}
+                            onClick={()=>sendWithHistory(suggestion.method)}>
+                            <ReflectContentIcon kind={suggestion.method} size={16}/><span>Сменить для ответа и отправить с историей</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>}
+                  </AnimatedRegion>
+                  <button type="button" onClick={()=>sendWithHistory()}
                     disabled={!canInteract || !safeGrant || !externalApproved ||
                       !acknowledged || !draftReady}>
-                    Отправить в Grok с историей (один платный запрос)
+                    {modeSuggestion?'Оставить режим и отправить с историей':'Отправить в Grok с историей (один платный запрос)'}
                   </button>
                 </div>
               )}

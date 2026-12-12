@@ -39,7 +39,8 @@ vi.mock('../../hooks/useEntrySave', () => ({
   })
 }));
 vi.mock('./SessionMemoryReview', () => ({
-  default: ({ onConfirmHistory }) => (
+  default: ({ onConfirmHistory,modeSuggestion,draftMessage }) => (
+    <>
     <button type="button" onClick={() => onConfirmHistory({
       sourceId: 'synthetic-session', message: 'Это новый вопрос',
       requestId: 'synthetic-request-123456',
@@ -47,6 +48,10 @@ vi.mock('./SessionMemoryReview', () => ({
       approvedDigest: 'a'.repeat(64), confirmed: true,
       contextLevel: 'optimal'
     })}>Отправить просмотренную историю (тест)</button>
+    {modeSuggestion&&<button type="button" onClick={()=>onConfirmHistory({sourceId:'synthetic-session',message:draftMessage,
+      requestId:'synthetic-request-123456',grantId:'grant-synthetic123456789',approvedDigest:'a'.repeat(64),confirmed:true,
+      contextLevel:'optimal',suggestedMode:modeSuggestion.method})}>Сменить режим и отправить просмотренную историю (тест)</button>}
+    </>
   )
 }));
 vi.mock('./SessionEvidenceLedger', () => ({
@@ -337,4 +342,33 @@ test('A6 changed context level after explicit preview prevents an Auto commit an
  await screen.findByText(/не удалось сохранить/i);
  expect(mocks.append).not.toHaveBeenCalled();expect(mocks.history).not.toHaveBeenCalled();expect(mocks.regular).not.toHaveBeenCalled();
  expect(screen.getByRole('textbox',{name:'Сообщение для сеанса'})).toHaveValue('Это новый вопрос');
+});
+
+
+test.each([false,true])('A6 history switch commits one-turn override without changing session preference (inherited=%s)',async inherited=>{
+  mocks.context.mockResolvedValue({contextLevel:'optimal',sessionContextEnabled:true,interactionMode:'coach'});
+  render(<Sessions {...base} sessions={[{...base.sessions[0],...(inherited?{}:{interactionMode:'coach'})}]}/>);
+  const message='Хочу выговориться без советов';
+  fireEvent.change(screen.getByRole('textbox',{name:'Сообщение для сеанса'}),{target:{value:message}});
+  await openHistoryTools();
+  fireEvent.click(await screen.findByRole('button',{name:'Сменить режим и отправить просмотренную историю (тест)'}));
+  await waitFor(()=>expect(mocks.history).toHaveBeenCalledOnce());
+  expect(mocks.append).toHaveBeenCalledExactlyOnceWith(base.userId,'synthetic-session',expect.objectContaining({
+    id:'user-synthetic-request-123456',content:message,contextMode:'consented-session',interactionMode:'support'}));
+  expect(mocks.history.mock.calls[0][0]).toEqual({sessionId:'synthetic-session',requestId:'synthetic-request-123456',
+    message,grantId:'grant-synthetic123456789',approvedDigest:'a'.repeat(64),confirmed:true,contextLevel:'optimal'});
+  expect(mocks.saveMode).not.toHaveBeenCalled();expect(mocks.regular).not.toHaveBeenCalled();
+});
+test('A6 changed inherited mode after preview blocks stale history switch before commit and provider',async()=>{
+  mocks.context.mockResolvedValue({contextLevel:'optimal',sessionContextEnabled:true,interactionMode:'coach'});
+  render(<Sessions {...base}/>);
+  const message='Хочу выговориться без советов';
+  fireEvent.change(screen.getByRole('textbox',{name:'Сообщение для сеанса'}),{target:{value:message}});
+  await openHistoryTools();
+  const button=await screen.findByRole('button',{name:'Сменить режим и отправить просмотренную историю (тест)'});
+  mocks.context.mockResolvedValue({contextLevel:'optimal',sessionContextEnabled:true,interactionMode:'auto'});
+  fireEvent.click(button);
+  await screen.findByText(/не удалось сохранить/i);
+  expect(mocks.append).not.toHaveBeenCalled();expect(mocks.history).not.toHaveBeenCalled();expect(mocks.regular).not.toHaveBeenCalled();
+  expect(screen.getByRole('textbox',{name:'Сообщение для сеанса'})).toHaveValue(message);
 });
