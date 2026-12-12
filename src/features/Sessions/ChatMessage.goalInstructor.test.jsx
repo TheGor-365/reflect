@@ -67,3 +67,16 @@ test('verified mode and manner are separate from stored preference; no client fi
  expect(screen.queryByText('Манера: Наставник · тон: Поддержка')).not.toBeInTheDocument();
  expect(screen.getByRole('button',{name:'Reflect · Коучинг'})).toBeInTheDocument();
 });
+
+test('verified Auto shows actual method, bounded reason and candidates, not today’s configured mode',()=>{
+ const identity={taskRole:'conversation',method:'support',selection:'auto',reasonCode:'listen-only',
+  candidates:['support','companion'],model:'grok-4.3',promptVersion:'reflect.interaction.v1',
+  effectiveSettings:{assistantRole:'companion',responseTone:'supportive',responseDepth:'balanced',
+   empathyLevel:'balanced',addressForm:'vy',askClarifyingQuestions:true,recommendationsEnabled:false}};
+ render(<ChatMessage message={{role:'assistant',id:'a5',content:'Ответ',interactionMode:'coach'}}
+  identityVerification={{state:'verified',identity}}/>);
+ fireEvent.click(screen.getByRole('button',{name:'Reflect · Авто · Поддержка'}));
+ expect(screen.getByText('Выбор: автоматический режим')).toBeInTheDocument();
+ expect(screen.getByText('Причина: Вы попросили выслушать без советов.')).toBeInTheDocument();
+ expect(screen.getByText('Подходящие режимы: Поддержка · Собеседник')).toBeInTheDocument();
+});

@@ -326,13 +326,28 @@ export async function readRailwayTurnStatus(sessionId, sourceTurnId, {expectedOw
 // field. Unknown versions and unbounded metadata fail closed to unknown.
 const hasKeys=(value,keys)=>Boolean(value)&&Object.getPrototypeOf(value)===Object.prototype&&
   Object.keys(value).sort().join(",")===keys.split(",").sort().join(",");
+const AUTO_CANDIDATES=Object.freeze({
+  "listen-only":["support","companion"],"emotional-support":["support","reflection"],
+  "explicit-plan":["coach","analytic"],"compare-options":["analytic","reflection"],
+  "casual-dialogue":["companion","reflection"],"self-understanding":["reflection","support"],
+  "ambiguous-purpose":["reflection","support"]
+});
+function validAutoProjection(x){
+  if(x.routingVersion!=="reflect.semantic-router.v1"||!Object.hasOwn(AUTO_CANDIDATES,x.reasonCode))return false;
+  const expected=AUTO_CANDIDATES[x.reasonCode];
+  return x.method===expected[0]&&Array.isArray(x.candidates)&&x.candidates.length===expected.length&&
+    expected.every((mode,i)=>x.candidates[i]===mode);
+}
 function parseExecutionProjection(data){
   const x=data.executionIdentity;
+  const auto=x?.selection==="auto";
+  const keys="version,author,model,promptVersion,settingsVersion,policyVersion,taskRole,selection,reasonCode,method,effectiveSettings"+
+    (auto?",routingVersion,candidates":"");
   if(data.status!=="persisted_reply"||typeof data.requestId!=="string"||
      !/^[A-Za-z0-9_-]{12,80}$/.test(data.requestId)||
      data.assistantTurnId!=="assistant-"+data.requestId||
      typeof data.assistantContentSha256!=="string"||!/^[a-f0-9]{64}$/.test(data.assistantContentSha256)||
-     !hasKeys(x,"version,author,model,promptVersion,settingsVersion,policyVersion,taskRole,selection,reasonCode,method,effectiveSettings")||
+     !hasKeys(x,keys)||
      x.version!=="reflect.execution-identity.v1"||x.author!=="ai"||x.model!=="grok-4.3"||
      !["reflect.interaction.v1","reflect.interaction.v2"].includes(x.promptVersion)||x.settingsVersion!==1)return {};
   const s=x.effectiveSettings;
@@ -342,8 +357,8 @@ function parseExecutionProjection(data){
        x.reasonCode!=="authorized-goal-review"||x.method!==null||
        !hasKeys(s,"addressForm")||!oneOf(s.addressForm,["vy","ty"]))return {};
   }else if(x.taskRole==="conversation"){
-    if(x.policyVersion!=="reflect.interaction-modes.v1"||!oneOf(x.selection,["manual","inherited"])||
-       x.reasonCode!==(x.selection==="manual"?"committed-turn-mode":"account-or-safe-default")||
+    if(x.policyVersion!=="reflect.interaction-modes.v1"||!oneOf(x.selection,["manual","inherited","auto"])||
+       (auto?!validAutoProjection(x):x.reasonCode!==(x.selection==="manual"?"committed-turn-mode":"account-or-safe-default"))||
        !oneOf(x.method,["reflection","support","coach","companion","analytic"])||
        !hasKeys(s,"responseDepth,responseTone,interactionMode,assistantRole,empathyLevel,addressForm,askClarifyingQuestions,recommendationsEnabled,recommendationFrequency")||
        s.interactionMode!==x.method||!oneOf(s.responseDepth,["concise","balanced","deep"])||
@@ -354,7 +369,7 @@ function parseExecutionProjection(data){
        !oneOf(s.recommendationFrequency,["rare","balanced"]))return {};
   }else return {};
   return {assistantTurnId:data.assistantTurnId,assistantContentSha256:data.assistantContentSha256,
-    executionIdentity:Object.freeze({...x,effectiveSettings:Object.freeze({...s})})};
+    executionIdentity:Object.freeze({...x,...(auto?{candidates:Object.freeze([...x.candidates])}:{}),effectiveSettings:Object.freeze({...s})})};
 }
 
 // The caller must scope this result to the current owner/session/message on

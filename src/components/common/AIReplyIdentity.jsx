@@ -9,10 +9,21 @@ const MANNER=Object.freeze({companion:'Внимательный собеседн
 const TONE={supportive:'Поддержка',analytical:'Анализ',strategic:'Стратегия'};
 const DEPTH={concise:'Кратко',balanced:'Сбалансированно',deep:'Подробно'};
 const EMPATHY={low:'Сдержанная',balanced:'Сбалансированная',high:'Тёплая'};
+const AUTO_REASON=Object.freeze({
+  'listen-only':'Вы попросили выслушать без советов.',
+  'emotional-support':'В сообщении выражена потребность в поддержке.',
+  'explicit-plan':'Запрошен план или следующий шаг.',
+  'compare-options':'Запрошено сравнение или помощь с выбором.',
+  'casual-dialogue':'Запрошено непринуждённое общение.',
+  'self-understanding':'Запрошено понимание собственных чувств.',
+  'ambiguous-purpose':'Цель разговора неясна; выбран осторожный подход.'
+});
 
 export function actualReplyCaption(identity){
   if(!identity)return null;
-  return identity.taskRole==='goal-instructor'?'Инструктор цели':MODE_CAPTIONS[identity.method]||null;
+  if(identity.taskRole==='goal-instructor')return 'Инструктор цели';
+  const caption=MODE_CAPTIONS[identity.method];
+  return caption?(identity.selection==='auto'?'Авто · '+caption:caption):null;
 }
 export function actualReplyManner(identity){
   return identity?.taskRole==='conversation'?MANNER[identity.effectiveSettings?.assistantRole]||null:null;
@@ -56,7 +67,10 @@ export default function AIReplyIdentity({message, instructor=false, review=false
     <AnimatedRegion open={Boolean(actual)} className="reflect-actual-reply-settings">
       {actual&&<div className="reflect-actual-reply-detail">
         <ReflectDetailRow kind="information"><p>Выбор: {actual.selection==='manual'?'ручной режим':
+          actual.selection==='auto'?'автоматический режим':
           actual.selection==='inherited'?'настройки аккаунта или безопасные значения по умолчанию':'запрос анализа цели'}</p></ReflectDetailRow>
+        {actual.selection==='auto'&&<ReflectDetailRow kind="information"><p>Причина: {AUTO_REASON[actual.reasonCode]}</p>
+          <p>Подходящие режимы: {actual.candidates.map(candidate=>MODE_CAPTIONS[candidate]).join(' · ')}</p></ReflectDetailRow>}
         {actual.taskRole==='conversation'&&<>
           <ReflectDetailRow kind={mode}><p>Манера: {actualReplyManner(actual)} · тон: {TONE[settings.responseTone]}</p></ReflectDetailRow>
           <ReflectDetailRow kind="information"><p>Глубина: {DEPTH[settings.responseDepth]} · эмпатия: {EMPATHY[settings.empathyLevel]}</p></ReflectDetailRow>

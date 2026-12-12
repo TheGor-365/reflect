@@ -702,11 +702,11 @@ test("A5 ordinary recovery composes real selector, receipt, budget and adapter w
  const prefs={schemaVersion:1,contextLevel:"deep",sessionContextEnabled:true,askClarifyingQuestions:true};
  const replyText=JSON.stringify({version:"reflect.interaction.v1",answer:"Важно сравнить ваши критерии, не торопясь с решением.",intent:"decide",stage:"clarify",
   clarifyingQuestion:"Какой уровень неопределённости допустим?",insights:[],recommendationCandidates:[],goalCandidates:[],sourceRefs:["current-message"],unknowns:["Обязанности на новой должности"],safetyFlags:[]});
- for(const mode of ["no-dispatch","settled","unknown"]){
+ for(const mode of ["no-dispatch","settled","unknown"]) for(const auto of [false,true]){
   const {store,db}=setup(null,true);const clock=()=>Date.parse("2026-11-13T13:00:00Z");
   const path=sessionPath(UID),history=[{id:"user-prior",role:"user",content:"Старый факт"},
    {id:"assistant-prior",role:"assistant",content:"Старый ответ"},
-   {id:USER_ID,role:"user",content:question,contextMode:"current-session"}];
+   {id:USER_ID,role:"user",content:question,contextMode:"current-session",...(auto?{interactionMode:"auto"}:{})}];
   db.docs.set(path,{ownerUid:UID,chatHistory:history});
   db.docs.set("artifacts/reflect-8fdc8/users/"+UID+"/aiSettings/preferences",prefs);
   db.docs.set("_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai",{enabled:true});
@@ -720,6 +720,10 @@ test("A5 ordinary recovery composes real selector, receipt, budget and adapter w
     const wire=JSON.parse(options.body);
     assert(!options.body.includes(USER_ID));assert(!options.body.includes(ID2));
     assert(wire.input.some(x=>x.content.includes("Старый факт")));
+    assert(wire.input[0].content.includes(auto?"Аналитика (analytic)":"Рефлексия (reflection)"));
+    const bound=db.docs.get(receiptPath(UID)).executionIdentity;
+    assert.equal(bound.method,auto?"analytic":"reflection");
+    assert.equal(bound.selection,auto?"auto":"inherited");
     if(phase===0&&mode==="unknown")throw Error("lost transport");
     const payload={model:"grok-4.3",status:"completed",output:phase===0?[]:[{
      type:"message",role:"assistant",content:[{type:"output_text",text:replyText}]}],
@@ -748,8 +752,8 @@ test("A5 ordinary recovery composes real selector, receipt, budget and adapter w
   assert.equal(saved.length,4);assert.equal(saved.filter(x=>x.id===USER_ID).length,1);
   assert.equal(saved.at(-1).sourceTurnId,USER_ID);assert.equal(saved.at(-1).id,"assistant-"+ID2);
   const executionIdentity=db.docs.get(receiptPath(UID)).executionIdentity;
-  assert.equal(executionIdentity.method,"reflection");
-  assert.equal(executionIdentity.selection,"inherited");
+  assert.equal(executionIdentity.method,auto?"analytic":"reflection");
+  assert.equal(executionIdentity.selection,auto?"auto":"inherited");
   assert.equal(executionIdentity.promptVersion,"reflect.interaction.v1");
   assert.equal((await store.status(statusInput)).status,"persisted_reply");
   await forbid(()=>execute(request("request-retry-0000003",true)),"permission-denied");

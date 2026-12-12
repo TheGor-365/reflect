@@ -232,4 +232,14 @@ test('A6 free execution projection verifies exact visible answer and strips untr
   selection:'goal-review',reasonCode:'authorized-goal-review',method:null,effectiveSettings:{addressForm:'ty'}};
  result={...base,executionIdentity:instructor};
  expect(await readRailwayReplyIdentity(ownerTurn.sessionId,message)).toEqual(instructor);
+ const auto={...identity,selection:'auto',method:'support',reasonCode:'listen-only',
+  routingVersion:'reflect.semantic-router.v1',candidates:['support','companion'],
+  effectiveSettings:{...identity.effectiveSettings,interactionMode:'support'}};
+ result={...base,executionIdentity:auto};
+ expect(await readRailwayReplyIdentity(ownerTurn.sessionId,message)).toEqual(auto);
+ for(const invalid of [{...auto,candidates:['coach','support']},{...auto,reasonCode:'private text'},
+  {...auto,routingVersion:'unknown'},{...auto,selection:'manual'}]){
+  result={...base,executionIdentity:invalid};
+  expect(await readRailwayReplyIdentity(ownerTurn.sessionId,message)).toBeNull();
+ }
 });
