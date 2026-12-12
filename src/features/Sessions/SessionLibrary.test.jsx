@@ -109,3 +109,38 @@ test('A6 library checks the last saved answer explicitly, never labels the whole
  expect(identityRead).not.toHaveBeenCalled();
  await verifyIdentity();
 });
+
+test('A6 mixed library history counts only verified methods; filter does not dispatch and changed source clears proof',async()=>{
+ resetIdentity();
+ const oldUser={id:'user-source-9876543210',role:'user',content:'Старый вопрос'};
+ const oldAnswer={...identityAnswer,id:'assistant-source-9876543210',sourceTurnId:oldUser.id,content:'Старый ответ',interactionMode:'analytic'};
+ const legacy={id:'legacy',role:'assistant',content:'Исторический ответ',interactionMode:'coach'};
+ const mixed={...identitySession,chatHistory:[oldUser,oldAnswer,legacy,identityUser,identityAnswer]};
+ identityRead.mockImplementation(async(_sid,message)=>message.id===oldAnswer.id?{...actualIdentity,method:'analytic'}:actualIdentity);
+ const props={sessions:[mixed],userId:'synthetic-owner',replyIdentityEnabled:true,onSelectSession:vi.fn(),onNewSession:vi.fn()};
+ const view=render(<SessionLibrary {...props}/>);
+ expect(identityRead).not.toHaveBeenCalled();
+ await verifyIdentity();
+ fireEvent.click(screen.getByRole('button',{name:'Режимы ответов: подтверждено 1 из 3'}));
+ expect(screen.getByText('Поддержка: 1')).toBeInTheDocument();
+ expect(screen.getByText('Проверяются только выбранные ответы. Не подтверждено: 2.')).toBeInTheDocument();
+ expect(screen.queryByText('Аналитика: 1')).not.toBeInTheDocument();
+ const history=screen.getByRole('button',{name:'Режимы ответов: подтверждено 1 из 3'});
+ const panel=document.getElementById(history.getAttribute('aria-controls'));
+ fireEvent.click(within(panel).getByRole('button',{name:'Исходный ответ · Reflect · Аналитика'}));
+ fireEvent.click(within(panel).getByRole('button',{name:'Проверить сведения об ответе'}));
+ await screen.findByRole('button',{name:'Режимы ответов: подтверждено 2 из 3'});
+ expect(screen.getByText('Аналитика: 1')).toBeInTheDocument();
+ expect(identityRead).toHaveBeenCalledTimes(2);
+ fireEvent.click(screen.getByRole('combobox',{name:'Фильтр предыдущих ответов'}));
+ fireEvent.click(screen.getByRole('option',{name:'Аналитика',exact:true}));
+ expect(within(panel).queryByRole('button',{name:'Исходный ответ · Reflect · Коучинг'})).not.toBeInTheDocument();
+ expect(identityRead).toHaveBeenCalledTimes(2);
+ view.rerender(<SessionLibrary {...props} sessions={[{...mixed,chatHistory:[{...oldUser,content:'Изменённый вопрос'},oldAnswer,legacy,identityUser,identityAnswer]}]}/>);
+ expect(screen.getByRole('button',{name:'Режимы ответов: подтверждено 1 из 3'})).toBeInTheDocument();
+ expect(screen.queryByText('Аналитика: 1')).not.toBeInTheDocument();
+ expect(identityRead).toHaveBeenCalledTimes(2);
+ view.rerender(<SessionLibrary {...props} userId="other"/>);
+ expect(screen.queryByText('Поддержка: 1')).not.toBeInTheDocument();
+ expect(identityRead).toHaveBeenCalledTimes(2);
+});
