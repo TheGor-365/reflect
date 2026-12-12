@@ -35,7 +35,8 @@ function acceptanceDiscoveryDb(db){
   }
  };
 }
-function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepClaim=null,demoDiscovery=false}={}){
+function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepClaim=null,demoDiscovery=false,demoTurnScrub=false}={}){
+ if(typeof demoTurnScrub!=="boolean"||(demoTurnScrub&&(!demoDiscovery||projectId!=="demo-reflect-r139"||db?.projectId!==projectId)))throw Error("unsafe-account-turn-scrub");
  if(typeof demoDiscovery!=="boolean")
   throw Error("unsafe-acceptance-discovery");
 
@@ -73,7 +74,8 @@ function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=
   ...opts,
   db:acceptanceDiscoveryDb(db)
  });
- const cleanup=createAccountAcceptanceCleanup({...opts,managedOnly:true,boundedCadence:true});
+ const cleanup=createAccountAcceptanceCleanup({...opts,managedOnly:true,boundedCadence:true,
+  ...(demoTurnScrub?{turnScrubDeleteField:()=>require('firebase-admin/firestore').FieldValue.delete()}:{})});
  async function runPage({after=null}={}){
   if(!validCursor(after))throw Error("invalid-acceptance-worker-cursor");
   let page;
@@ -89,6 +91,7 @@ function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=
    });
   }catch{throw Error("acceptance-worker-unavailable");}
   const health={busy:0,waitingDiscovery:0,discoveryAdvanced:0,enqueued:0,batchDeleted:0,targetObserved:0,passObserved:0,backoff:0,cadenceWait:0,attention:0,reviewRequired:0,invalidOrStorageFailure:0};
+  if(demoTurnScrub)health.turnPageScrubbed=0;
   if(page===null)return Object.freeze({status:"disabled",scanned:0,deleted:0,nextCursor:after,health:Object.freeze(health)});
   if(!Array.isArray(page.docs)||page.docs.length>LIMIT)throw Error("acceptance-worker-invalid-page");
   let previous=after;
@@ -132,9 +135,9 @@ function createAccountAcceptanceWorker({db,projectId,locallyEnabled=false,clock=
     if(queued.status==="page-enqueued"){health.enqueued++;continue;}
     if(queued.status!=="stream-enqueued")throw Error("invalid-enqueue-result");
     const result=await cleanup.runManaged(ticket);
-    const keys={"batch-deleted":"batchDeleted","direct-collection-empty":"targetObserved","pass-observed-empty":"passObserved",backoff:"backoff","cadence-wait":"cadenceWait",attention:"attention","review-required":"reviewRequired"};
+    const keys={"turn-page-scrubbed":"turnPageScrubbed","batch-deleted":"batchDeleted","direct-collection-empty":"targetObserved","pass-observed-empty":"passObserved",backoff:"backoff","cadence-wait":"cadenceWait",attention:"attention","review-required":"reviewRequired"};
     const key=Object.hasOwn(keys,result.status)?keys[result.status]:null;
-    if(!key)throw Error("invalid-worker-result");
+    if(!key||(key==="turnPageScrubbed"&&(!demoTurnScrub||result.deleted!==0||!Number.isSafeInteger(result.scrubbed)||result.scrubbed<0||result.scrubbed>DELETE_LIMIT)))throw Error("invalid-worker-result");
     if(key==="batchDeleted"){
      if(!Number.isSafeInteger(result.deleted)||result.deleted<1||result.deleted>DELETE_LIMIT)throw Error("invalid-worker-result");
      deleted+=result.deleted;

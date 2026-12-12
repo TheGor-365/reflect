@@ -13,6 +13,14 @@ const DELETION_FLAG = "_reflectAiPrivate/reflect-8fdc8/runtimeFlags/sessionDelet
 const JOB_ROOT = "_reflectAiPrivate/reflect-8fdc8/retentionJobs";
 const jobId = (uid, sid) => createHash("sha256").update(JSON.stringify([uid,sid])).digest("hex");
 
+// Same exact field disposition for session and drained-account cleanup.
+function privateTurnProvenancePatch(data,deleteField){
+  const patch={};
+  for(const field of ["provenance","executionIdentity","executionDispatchDigest"]){
+    if(Object.hasOwn(data,field))patch[field]=deleteField();
+  }
+  return patch;
+}
 function createProvenanceRetention({ db, projectId, deleteField, workerAttempt = null, clock = Date.now, sweepClaim = null, requireDeletionFlag = false, accountFenceEnabled = false, demoMemoryCleanup = false, isolateDerivedMemory = false }) {
   if (projectId !== "reflect-ai-staging" || !db ||
       typeof db.doc !== "function" || typeof db.collection !== "function" ||
@@ -86,10 +94,7 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
       checkAttempt();
       let scrubbed = 0;
       for (const snapshot of page.docs) {
-        const data = snapshot.data(), patch = {};
-        for (const field of ["provenance", "executionIdentity", "executionDispatchDigest"]) {
-          if (Object.hasOwn(data, field)) patch[field] = deleteField();
-        }
+        const patch = privateTurnProvenancePatch(snapshot.data(),deleteField);
         if (Object.keys(patch).length) {
           tx.update(snapshot.ref, patch);
           scrubbed++;
@@ -192,4 +197,4 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
   }
   return Object.freeze({ scrubDeletedSession, scrubDeletedSessionAcceptances, revokeAndDeleteSession });
 }
-module.exports = { createProvenanceRetention, JOB_ROOT, jobId, DELETION_FLAG };
+module.exports = { createProvenanceRetention, privateTurnProvenancePatch, JOB_ROOT, jobId, DELETION_FLAG };

@@ -83,6 +83,10 @@ test(
   ref.collection("turns").doc("t1")
  );
 
+ const extraTurns=Array.from({length:26},(_,i)=>parents[0].collection("turns").doc("x"+String(i).padStart(2,"0")));
+ const unknownTurnChild=turns[0].collection("unknown").doc("child");
+ const foreignTurn=db.doc(root+other+"/sessions/foreign/turns/t1");
+ const turnCursor=db.doc(base+"/control/turnScrub");
  const events=Array.from(
   {length:27},
   (_,i)=>parents[0].collection("acceptances")
@@ -189,6 +193,7 @@ test(
   projectId:PROJECT,
   locallyEnabled:true,
   demoDiscovery:true,
+  demoTurnScrub:true,
   clock:()=>now,
   leaseMs:30000,
   sweepLeaseMs:1000
@@ -238,8 +243,9 @@ test(
   seed.create(marker,markerData);
   seed.create(job,jobData);
 
-  for(const ref of [...turns,...events,nested,foreign])
-   seed.create(ref,fixture);
+  const privateTurn={...fixture,billedPossible:true,provenance:{source:"synthetic"},executionIdentity:{method:"support"},executionDispatchDigest:"a".repeat(64)};
+  for(const ref of [...turns,...extraTurns,foreignTurn])seed.create(ref,privateTurn);
+  for(const ref of [...events,nested,foreign,unknownTurnChild])seed.create(ref,fixture);
 
   await seed.commit();
 
@@ -388,6 +394,11 @@ test(
 
   console.log("AD5_12B_REAL_BOUNDED_CLEANUP_PASS");
 
+  // Bounded field-only scrub also reaches turns beneath missing parent.
+  await nextPoll("turnPageScrubbed");
+  assert.equal((await turnCursor.get()).data().sessionId,ids[0]);
+  assert.equal((await turns[0].get()).data().executionIdentity,undefined);
+  assert.ok((await extraTurns.at(-1).get()).data().executionIdentity);
   // Observe all targets, then finish one reconciliation pass.
   for(let i=0;i<27;i++){
    await nextPoll("targetObserved");
@@ -397,7 +408,7 @@ test(
 
   assert.equal((await cycle.get()).data().passes,1);
   assert.equal((await cadence.get()).data().passes,1);
-  assert.equal((await cadence.get()).data().steps,30);
+  assert.equal((await cadence.get()).data().steps,31);
 
   assert.deepEqual(
    (await retry.get()).data().retry,
@@ -416,8 +427,14 @@ test(
   console.log("AD5_12B_REAL_RECONCILIATION_PASS");
 
   // Preserve all unrelated records, including nested descendants.
-  for(const ref of [...turns,nested,foreign])
+  for(const ref of [...turns,...extraTurns])
+   assert.deepEqual((await ref.get()).data(),{...fixture,billedPossible:true});
+  assert.equal((await turnCursor.get()).exists,false);
+  assert.deepEqual((await foreignTurn.get()).data(),privateTurn);
+  for(const ref of [nested,foreign,unknownTurnChild])
    assert.deepEqual((await ref.get()).data(),fixture);
+  for(const parent of parents)assert.equal((await parent.get()).exists,false);
+  console.log("A6_ACCOUNT_TURN_SCRUB_DEMO_PASS");
 
   assert.deepEqual((await marker.get()).data(),markerData);
   assert.deepEqual((await job.get()).data(),jobData);
@@ -451,7 +468,7 @@ test(
     for(const ref of [
      ...flags,sweep,marker,job,lease,progress,
      ...pages,...targets,...receipts,...controls,
-     ...turns,...events,nested,foreign
+     ...turns,...extraTurns,...events,nested,foreign,unknownTurnChild,foreignTurn,turnCursor
     ])cleanup.delete(ref);
 
     await cleanup.commit();

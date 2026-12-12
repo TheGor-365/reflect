@@ -3,6 +3,7 @@
 // Never marks an entire session or account complete.
 const {createAccountCleanupLease}=require("./accountCleanupLease.cjs");
 const {ROOT}=require("./accountDiscoveryCheckpoint.cjs");
+const {privateTurnProvenancePatch}=require("./provenanceRetention.cjs");
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
 const LIMIT=25;
 const MAX_MANAGED_STEPS=10000,MAX_PASSES=3,PASS_DELAY_MS=60000;
@@ -11,7 +12,8 @@ const FLAG="_reflectAiPrivate/reflect-8fdc8/runtimeFlags/accountAcceptanceCleanu
 function createAccountAcceptanceCleanup(options={}){
  const lease=createAccountCleanupLease(options);
  if(!lease)return null;
- const {db,managedOnly=false,boundedCadence=false}=options;
+ const {db,managedOnly=false,boundedCadence=false,turnScrubDeleteField=null}=options;
+ if(turnScrubDeleteField!==null&&(typeof turnScrubDeleteField!=="function"||!managedOnly||!boundedCadence))throw Error("unsafe-account-turn-scrub");
  if(typeof boundedCadence!=="boolean"||(boundedCadence&&!managedOnly))throw Error("unsafe-acceptance-cleanup");
  if(typeof managedOnly!=="boolean")throw Error("unsafe-acceptance-cleanup");
  if(typeof db.collection!=="function")throw Error("unsafe-acceptance-cleanup");
@@ -38,8 +40,46 @@ function createAccountAcceptanceCleanup(options={}){
    if(typeof saved.exists!=="boolean"||!prior||Object.getPrototypeOf(prior)!==Object.prototype||Object.keys(prior).length!==6||prior.schemaVersion!==1||prior.uid!==uid||prior.sessionId!==sessionId||!Number.isSafeInteger(prior.batches)||prior.batches<0||!Number.isSafeInteger(prior.deleted)||prior.deleted<0||prior.deleted<prior.batches||prior.deleted>prior.batches*LIMIT||!["pending","direct-collection-empty"].includes(prior.status))throw Error("invalid-acceptance-receipt");
    const page=await tx.get(db.collection(path).orderBy("__name__").limit(LIMIT));
    if(!Array.isArray(page.docs)||page.docs.length>LIMIT||page.docs.some(d=>typeof d.id!=="string"||!ID.test(d.id)||d.ref?.path!==path+"/"+d.id)||new Set(page.docs.map(d=>d.id)).size!==page.docs.length)throw Error("invalid-acceptance-page");
-   await lease.requireCurrent(tx,ticket);
    const count=page.docs.length;
+   // Only the demo discovery composition opts in. Reuse the sealed target,
+   // drained-account lease, managed retry and pass cadence; no public route.
+   let turnPage=null,turnProgress=null,turnCursor=null;
+   if(turnScrubDeleteField!==null&&count===0){
+    if(!frontier)throw Error("account-turn-scrub-managed-only");
+    turnCursor=db.doc(base+"/control/turnScrub");
+    const savedCursor=await tx.get(turnCursor);
+    turnProgress=savedCursor.exists===false?null:savedCursor.data();
+    if(typeof savedCursor.exists!=="boolean"||(savedCursor.exists&&
+      (!turnProgress||Object.keys(turnProgress).length!==4||turnProgress.schemaVersion!==1||
+       turnProgress.uid!==uid||turnProgress.sessionId!==sessionId||
+       typeof turnProgress.after!=="string"||!ID.test(turnProgress.after))))throw Error("invalid-account-turn-scrub-cursor");
+    const turnPath=path.replace(/\/acceptances$/,"/turns");
+    let q=db.collection(turnPath).orderBy("__name__");
+    if(turnProgress)q=q.startAfter(turnProgress.after);
+    turnPage=await tx.get(q.limit(LIMIT));
+    if(!Array.isArray(turnPage.docs)||turnPage.docs.length>LIMIT)throw Error("invalid-account-turn-scrub-page");
+    let previous=turnProgress?.after??null;
+    for(const doc of turnPage.docs){
+     if(typeof doc.id!=="string"||!ID.test(doc.id)||doc.ref?.path!==turnPath+"/"+doc.id||
+        (previous!==null&&doc.id<=previous))throw Error("invalid-account-turn-scrub-page");
+     previous=doc.id;
+    }
+   }
+   await lease.requireCurrent(tx,ticket);
+   if(turnPage){
+    let scrubbed=0;
+    for(const doc of turnPage.docs){
+     const patch=privateTurnProvenancePatch(doc.data(),turnScrubDeleteField);
+     if(Object.keys(patch).length){tx.update(doc.ref,patch);scrubbed++;}
+    }
+    if(turnPage.docs.length===LIMIT){
+     tx.set(turnCursor,{schemaVersion:1,uid,sessionId,after:turnPage.docs.at(-1).id});
+     return Object.freeze({deleted:0,status:"turn-page-scrubbed",scrubbed});
+    }
+    if(turnProgress)tx.delete(turnCursor);
+    // Short page is only a scoped observation; future managed passes
+    // revisit the collection. Never delete receipts or mark account complete.
+   }
    // Recheck even a previously empty stream: late direct documents invalidate the observation.
    const next={...prior,batches:prior.batches+(count?1:0),deleted:prior.deleted+count,status:count?"pending":"direct-collection-empty"};
    if(!Number.isSafeInteger(next.batches)||!Number.isSafeInteger(next.deleted))throw Error("acceptance-receipt-overflow");

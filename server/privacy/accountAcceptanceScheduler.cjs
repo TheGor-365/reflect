@@ -8,11 +8,12 @@ const {SWEEP_PATH,FLAG,blank,checkState}=require("./accountAcceptanceSweepFence.
 const {validCursor}=require("./provenanceRetentionCursor.cjs");
 const HEALTH=["busy","waitingDiscovery","discoveryAdvanced","enqueued","batchDeleted","targetObserved","passObserved","backoff","cadenceWait","attention","reviewRequired","invalidOrStorageFailure"];
 const SWEEP_LEASE_MS=300000,POLL_DELAY_MS=30000;
-function createAccountAcceptanceScheduler({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepLeaseMs=SWEEP_LEASE_MS,demoDiscovery=false}={}){
+function createAccountAcceptanceScheduler({db,projectId,locallyEnabled=false,clock=Date.now,leaseMs=30000,sweepLeaseMs=SWEEP_LEASE_MS,demoDiscovery=false,demoTurnScrub=false}={}){
  if(typeof locallyEnabled!=="boolean"||typeof demoDiscovery!=="boolean")throw Error("unsafe-acceptance-scheduler");
  if(!locallyEnabled)return null;
  if(!Number.isSafeInteger(sweepLeaseMs)||sweepLeaseMs<1000||sweepLeaseMs>900000)throw Error("unsafe-acceptance-scheduler");
- const opts={db,projectId,locallyEnabled,clock,leaseMs,demoDiscovery};
+ const opts={db,projectId,locallyEnabled,clock,leaseMs,demoDiscovery,demoTurnScrub};
+ const healthKeys=demoTurnScrub?[...HEALTH,'turnPageScrubbed']:HEALTH;
  // Validate trusted composition eagerly; no caller-injected executor.
  createAccountAcceptanceWorker(opts);
  const ref=db.doc(SWEEP_PATH);
@@ -37,11 +38,11 @@ function createAccountAcceptanceScheduler({db,projectId,locallyEnabled=false,clo
    !Number.isSafeInteger(batch.deleted)||batch.deleted<0||!validCursor(batch.nextCursor)||
    (batch.scanned===LIMIT)!==(batch.nextCursor!==null)||
    (batch.nextCursor!==null&&after!==null&&Buffer.compare(Buffer.from(batch.nextCursor),Buffer.from(after))<=0)||
-   !batch.health||!HEALTH.every(k=>Number.isSafeInteger(batch.health[k])&&batch.health[k]>=0&&batch.health[k]<=LIMIT)||
-   HEALTH.reduce((n,k)=>n+batch.health[k],0)!==batch.scanned||
+   !batch.health||!healthKeys.every(k=>Number.isSafeInteger(batch.health[k])&&batch.health[k]>=0&&batch.health[k]<=LIMIT)||
+   healthKeys.reduce((n,k)=>n+batch.health[k],0)!==batch.scanned||
    batch.deleted<batch.health.batchDeleted||batch.deleted>batch.health.batchDeleted*DELETE_LIMIT)
     throw Error("invalid-acceptance-scheduler-batch");
-  return Object.freeze({scanned:batch.scanned,deleted:batch.deleted,health:Object.freeze(Object.fromEntries(HEALTH.map(k=>[k,batch.health[k]])))});
+  return Object.freeze({scanned:batch.scanned,deleted:batch.deleted,health:Object.freeze(Object.fromEntries(healthKeys.map(k=>[k,batch.health[k]])))});
  }
  async function runOnce(){
   const owner=randomUUID();
