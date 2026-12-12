@@ -180,3 +180,30 @@ test('Goals polish uses structured rubrics, selected editor and final AI action 
   expect(trigger).toHaveAttribute('aria-expanded','false');
   expect(create).not.toBeDisabled();
 });
+
+const identityRead=vi.hoisted(()=>vi.fn());
+vi.mock('../../api/reflectRailwayService',()=>({readRailwayReplyIdentity:identityRead}));
+const verifiedSourceIdentity={taskRole:'conversation',method:'support',selection:'inherited',
+ model:'grok-4.3',promptVersion:'reflect.interaction.v1',effectiveSettings:{assistantRole:'mentor',
+ responseTone:'supportive',responseDepth:'deep',empathyLevel:'high',addressForm:'ty',
+ askClarifyingQuestions:true,recommendationsEnabled:false}};
+const identityUser={id:'user-source-1234567890',role:'user',content:'Синтетический вопрос'};
+const identityAnswer={id:'assistant-source-1234567890',sourceTurnId:identityUser.id,role:'assistant',
+ content:'Синтетический исходный ответ',interactionMode:'coach',
+ interaction:{version:'reflect.interaction.v1'}};
+
+test('A6 goal proposal has independent source identity and verification never accepts it',async()=>{
+ identityRead.mockReset().mockResolvedValue(verifiedSourceIdentity);
+ vi.mocked(applyRecommendationDecision).mockClear();
+ const original=generatedSessions()[0];
+ const answer={...identityAnswer,interaction:original.chatHistory.find(t=>t.role==='assistant').interaction};
+ const session={...original,ownerUid:'owner-a',chatHistory:[identityUser,answer]};
+ render(<GoalSuggestions sessions={[session]} userId="owner-a" replyIdentityEnabled onNewGoalId={()=>'goal-one'}/>);
+ expect(identityRead).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'Исходный ответ · Reflect · Коучинг'}));
+ fireEvent.click(screen.getByRole('button',{name:'Проверить сведения об ответе'}));
+ await screen.findByRole('button',{name:'Исходный ответ · Reflect · Поддержка'});
+ expect(identityRead).toHaveBeenCalledOnce();
+ expect(applyRecommendationDecision).not.toHaveBeenCalled();
+ expect(screen.getByRole('button',{name:'Создать цель AI'})).toBeInTheDocument();
+});

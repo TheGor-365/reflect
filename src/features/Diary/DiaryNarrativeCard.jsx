@@ -439,11 +439,15 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
   };
 
   const kind = entry.sourceKind || entry.type;
+  const ownerReturn=kind==='session'&&entry.data.returnCheckIn?.author==='user';
+  const hasReply=kind==='session'&&(typeof entry.data.goalReview?.text==='string'||sessionExcerpt(entry.data).reflection);
   const category = {
-    note: 'Моя запись', mood: 'Настроение', goal: 'Цель', session: 'Мысль Reflect'
+    note: 'Моя запись', mood: 'Настроение', goal: 'Цель',
+    session: ownerReturn?'Моё возвращение':hasReply?'Мысль Reflect':'Сохранённый сеанс'
   }[kind] || 'Моя запись';
   const CategoryIcon = {
-    note: NotebookPen, mood: Smile, goal: Target, session: Sparkles
+    note: NotebookPen, mood: Smile, goal: Target,
+    session: ownerReturn?NotebookPen:hasReply?Sparkles:MessageSquareText
   }[kind] || NotebookPen;
 
   return (

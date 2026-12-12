@@ -302,3 +302,34 @@ test.each([true,false])('Diary saved review reuses icon-led disclosure and text 
   fireEvent.click(link);
   expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('saved-session','saved-review');
 });
+
+const identityRead=vi.hoisted(()=>vi.fn());
+vi.mock('../../api/reflectRailwayService',()=>({readRailwayReplyIdentity:identityRead}));
+const verifiedSourceIdentity={taskRole:'conversation',method:'support',selection:'inherited',
+ model:'grok-4.3',promptVersion:'reflect.interaction.v1',effectiveSettings:{assistantRole:'mentor',
+ responseTone:'supportive',responseDepth:'deep',empathyLevel:'high',addressForm:'ty',
+ askClarifyingQuestions:true,recommendationsEnabled:false}};
+const identityUser={id:'user-source-1234567890',role:'user',content:'Синтетический вопрос'};
+const identityAnswer={id:'assistant-source-1234567890',sourceTurnId:identityUser.id,role:'assistant',
+ content:'Синтетический исходный ответ',interactionMode:'coach',
+ interaction:{version:'reflect.interaction.v1'}};
+
+test('A6 Diary verifies only the exact projected reply; manual return never borrows its authorship',async()=>{
+ identityRead.mockReset().mockResolvedValue(verifiedSourceIdentity);
+ const session={id:'s1',chatHistory:[identityUser,identityAnswer]};
+ const ctx={sessions:[session],userId:'owner',enabled:true};
+ const event=entry({type:'session',sourceKind:'session',sourceId:'s1',data:session});
+ const view=render(<DiaryNarrativeCard entry={event} identityContext={ctx}/>);
+ expect(identityRead).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'Исходный ответ · Reflect · Коучинг'}));
+ fireEvent.click(screen.getByRole('button',{name:'Проверить сведения об ответе'}));
+ await screen.findByRole('button',{name:'Исходный ответ · Reflect · Поддержка'});
+ expect(identityRead).toHaveBeenCalledExactlyOnceWith('s1',identityAnswer,expect.objectContaining({expectedOwner:'owner'}));
+ view.rerender(<DiaryNarrativeCard entry={{...event,data:{...session,chatHistory:[identityUser,{...identityAnswer,content:'Подменённый текст'}]}}} identityContext={ctx}/>);
+ expect(screen.getByText('Исходный ответ: сведения не подтверждены')).toBeInTheDocument();
+ view.rerender(<DiaryNarrativeCard entry={{...event,data:{returnCheckIn:{author:'user',text:'Мои слова'}}}} identityContext={ctx}/>);
+ expect(screen.getByText('Моё возвращение')).toBeInTheDocument();
+ expect(screen.queryByText('Мысль Reflect')).not.toBeInTheDocument();
+ expect(screen.queryByRole('button',{name:/Исходный ответ ·/})).not.toBeInTheDocument();
+ expect(identityRead).toHaveBeenCalledOnce();
+});

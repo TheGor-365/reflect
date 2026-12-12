@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import Recommendations from './Recommendations';
 
 vi.mock('../Sessions/recommendationDecisions', () => ({
@@ -116,4 +116,34 @@ test('A6 groups by exact session identity, keeps related pending and historical 
   expect(onOpenSession).toHaveBeenLastCalledWith('other-source','a3');
   fireEvent.click(within(a).getByRole('button',{name:'Обсудить или принять'}));
   expect(onOpenSession).toHaveBeenLastCalledWith('saved-source','assistant-1');
+});
+
+const identityRead=vi.hoisted(()=>vi.fn());
+vi.mock('../../api/reflectRailwayService',()=>({readRailwayReplyIdentity:identityRead}));
+const verifiedSourceIdentity={taskRole:'conversation',method:'support',selection:'inherited',
+ model:'grok-4.3',promptVersion:'reflect.interaction.v1',effectiveSettings:{assistantRole:'mentor',
+ responseTone:'supportive',responseDepth:'deep',empathyLevel:'high',addressForm:'ty',
+ askClarifyingQuestions:true,recommendationsEnabled:false}};
+const identityUser={id:'user-source-1234567890',role:'user',content:'Синтетический вопрос'};
+const identityAnswer={id:'assistant-source-1234567890',sourceTurnId:identityUser.id,role:'assistant',
+ content:'Синтетический исходный ответ',interactionMode:'coach',
+ interaction:{version:'reflect.interaction.v1'}};
+
+test('A6 recommendations and clarification project exact source identity only on request',async()=>{
+ identityRead.mockReset().mockResolvedValue(verifiedSourceIdentity);
+ const answer={...identityAnswer,interaction:{...structured,clarifyingQuestion:'Уточните обстоятельства'}};
+ const session={id:'s1',ownerUid:'owner',title:'Сеанс',chatHistory:[identityUser,answer]};
+ const view=render(<Recommendations sessions={[session]} userId="owner" replyIdentityEnabled/>);
+ expect(identityRead).not.toHaveBeenCalled();
+ const triggers=screen.getAllByRole('button',{name:'Исходный ответ · Reflect · Коучинг'});
+ expect(triggers).toHaveLength(2);
+ fireEvent.click(triggers[0]);
+ fireEvent.click(screen.getByRole('button',{name:'Проверить сведения об ответе'}));
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Исходный ответ · Reflect · Поддержка'})).toBeInTheDocument());
+ expect(identityRead).toHaveBeenCalledExactlyOnceWith('s1',answer,expect.objectContaining({expectedOwner:'owner'}));
+ expect(screen.getByText('Назначить день публикации')).toBeInTheDocument();
+ view.rerender(<Recommendations sessions={[{...session,chatHistory:[identityUser,{...answer,sourceTurnId:'wrong'}]}]} userId="owner" replyIdentityEnabled/>);
+ expect(screen.queryByRole('button',{name:'Исходный ответ · Reflect · Поддержка'})).not.toBeInTheDocument();
+ expect(screen.getAllByText('Исходный ответ: сведения не подтверждены')).toHaveLength(2);
+ expect(identityRead).toHaveBeenCalledOnce();
 });

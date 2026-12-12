@@ -17,6 +17,7 @@ test('source resolution denies duplicates, foreign owner, modified text and miss
  for(const sessions of [[session,session],[{...session,ownerUid:'other'}],[{...session,chatHistory:[answer]}],
   [{...session,chatHistory:[user,answer,answer]}]])expect(resolveReplySource(sessions,'owner','s1',answer.id)).toBeNull();
  expect(resolveReplySource([session],'owner','s1',answer.id,'Edited')).toBeNull();
+ expect(resolveReplySource([session],'owner','s1',answer.id,undefined,undefined,'wrong-source')).toBeNull();
  const goal={id:'g1',sessionId:'s1',sourceAssistantMessageId:answer.id,
    sourceType:'user-accepted-ai-recommendation',sourceRecommendationKey:'rec1'};
  expect(resolveReplySource([session],'owner','s1',answer.id,undefined,goal)).toBeNull();

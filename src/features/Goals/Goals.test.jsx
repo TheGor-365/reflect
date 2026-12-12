@@ -490,3 +490,34 @@ test('saved review rows preserve distinct roles and exact source navigation with
   expect(onOpenSession).toHaveBeenCalledWith('session-review','a2');
   expect(updateGoal).not.toHaveBeenCalled();
 });
+
+const identityRead=vi.hoisted(()=>vi.fn());
+vi.mock('../../api/reflectRailwayService',()=>({readRailwayReplyIdentity:identityRead}));
+const verifiedSourceIdentity={taskRole:'conversation',method:'support',selection:'inherited',
+ model:'grok-4.3',promptVersion:'reflect.interaction.v1',effectiveSettings:{assistantRole:'mentor',
+ responseTone:'supportive',responseDepth:'deep',empathyLevel:'high',addressForm:'ty',
+ askClarifyingQuestions:true,recommendationsEnabled:false}};
+const identityUser={id:'user-source-1234567890',role:'user',content:'Синтетический вопрос'};
+const identityAnswer={id:'assistant-source-1234567890',sourceTurnId:identityUser.id,role:'assistant',
+ content:'Синтетический исходный ответ',interactionMode:'coach',
+ interaction:{version:'reflect.interaction.v1'}};
+
+test('A6 saved goal projects accepted source independently of edited goal text and loses proof if link is removed',async()=>{
+ identityRead.mockReset().mockResolvedValue(verifiedSourceIdentity);
+ const linked={...goal,text:'Изменённая владельцем цель',sessionId:'s1',sourceType:'user-accepted-ai-recommendation',
+  sourceRecommendationKey:'r1',sourceAssistantMessageId:identityAnswer.id,status:'active'};
+ const session={id:'s1',ownerUid:'synthetic-uid',title:'Сеанс',chatHistory:[identityUser,identityAnswer],
+  recommendationDecisions:{r1:{status:'accepted',goalId:linked.id,assistantMessageId:identityAnswer.id}}};
+ const view=render(<Goals goals={[linked]} sessions={[session]} userId="synthetic-uid" replyIdentityEnabled/>);
+ expect(identityRead).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'Исходный ответ · Reflect · Коучинг'}));
+ fireEvent.click(screen.getByRole('button',{name:'Проверить сведения об ответе'}));
+ await screen.findByRole('button',{name:'Исходный ответ · Reflect · Поддержка'});
+ expect(screen.getByText('Изменённая владельцем цель')).toBeInTheDocument();
+ expect(screen.getByText(/Сведения относятся к исходному ответу/)).toBeInTheDocument();
+ expect(identityRead).toHaveBeenCalledOnce();
+ expect(updateGoal).not.toHaveBeenCalled();
+ view.rerender(<Goals goals={[linked]} sessions={[{...session,recommendationDecisions:{}}]} userId="synthetic-uid" replyIdentityEnabled/>);
+ expect(screen.getByText('Исходный ответ: сведения не подтверждены')).toBeInTheDocument();
+ expect(screen.queryByRole('button',{name:'Исходный ответ · Reflect · Поддержка'})).not.toBeInTheDocument();
+});
