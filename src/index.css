@@ -4382,26 +4382,37 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
   max-width: 920px;
   margin: 0 auto;
 }
-.reflect-privacy-disclosure {
+.reflect-app .reflect-privacy-disclosure {
+  margin: 0;
   padding: 2px 3px 7px;
+  min-width: 0;
   color: var(--reflect-muted);
 }
-.reflect-privacy-disclosure > summary {
-  display: inline-flex;
-  align-items: center;
+.reflect-app .reflect-privacy-disclosure > .reflect-disclosure-trigger {
+  color: var(--reflect-muted);
+  font-size: inherit;
+  min-height: 28px;
+  max-width: 100%;
+  padding: 2px 0;
   gap: 7px;
-  list-style: none;
-  cursor: pointer;
-  color: var(--reflect-muted);
-  font-weight: 520;
-  font-size: .72rem;
-  transition: color .2s ease;
 }
-.reflect-privacy-disclosure > summary:hover,
-.reflect-privacy-disclosure[open] > summary {
+.reflect-app .reflect-privacy-disclosure > .reflect-disclosure-trigger:hover,
+.reflect-app .reflect-privacy-disclosure > .reflect-disclosure-trigger[aria-expanded="true"] {
   color: var(--reflect-ink);
 }
-.reflect-privacy-disclosure > summary::-webkit-details-marker {display:none;}
+.reflect-app .reflect-privacy-disclosure .reflect-disclosure-inner {
+  min-width: 0;
+}
+.reflect-app .reflect-privacy-disclosure .reflect-privacy-disclosure-body {
+  margin: 0;
+  max-height: min(32dvh, 300px);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.reflect-app .reflect-privacy-disclosure .reflect-privacy-disclosure-body p {
+  font-size: inherit;
+  line-height: inherit;
+}
 .reflect-privacy-disclosure-body {
   max-width: 74ch;
   padding: 12px 4px 3px 22px;
@@ -4413,9 +4424,6 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
 .reflect-privacy-disclosure-body p:not(:first-child) {margin-top: 10px;}
 .reflect-privacy-disclosure-body ul {margin: 0; padding-left: 16px;}
 .reflect-privacy-disclosure-body li + li {margin-top: 3px;}
-.reflect-privacy-disclosure[open] > .reflect-privacy-disclosure-body {
-  animation: reflect-soft-appear .24s ease both;
-}
 @keyframes reflect-soft-appear {
   from {opacity: 0; transform: translateY(-6px);}
   to {opacity: 1; transform: translateY(0);}

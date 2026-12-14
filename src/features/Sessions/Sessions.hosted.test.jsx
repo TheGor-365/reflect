@@ -71,9 +71,12 @@ test('explicit send persists owner message before Grok and automatically saves t
   render(<Harness />);
   const textbox = screen.getByRole('textbox', { name: 'Сообщение для сеанса' });
   fireEvent.change(textbox, { target: { value: 'Только этот текст' } });
-  const privacy = screen.getByText('Приватность и сохранение');
-  expect(privacy.closest('details')).not.toHaveAttribute('open');
+  const privacy = screen.getByRole('button',{name:'Приватность и сохранение'});
+  expect(privacy).toHaveAttribute('aria-expanded','false');
+  expect(privacy).toHaveAttribute('id','reflect-session-send-privacy');
+  expect(textbox.getAttribute('aria-describedby')).toContain(privacy.id);
   fireEvent.click(privacy);
+  expect(privacy).toHaveAttribute('aria-expanded','true');
   expect(screen.getByText(/xAI может хранить API-запрос/)).toBeInTheDocument();
   expect(screen.queryByRole('checkbox')).toBeNull();
   fireEvent.click(screen.getByRole('button', { name: 'Отправить сообщение' }));

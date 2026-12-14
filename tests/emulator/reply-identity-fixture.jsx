@@ -2,6 +2,7 @@ import React,{useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import '../../src/index.css';
 import AIReplyIdentity,{SessionLastReplyIdentity} from '../../src/components/common/AIReplyIdentity.jsx';
+import SessionPrivacyDisclosure from '../../src/features/Sessions/SessionPrivacyDisclosure.jsx';
 import useSessionReplyIdentities from '../../src/features/Sessions/useSessionReplyIdentities.js';
 const source=suffix=>({id:'user-source-'+suffix,role:'user',content:'Synthetic question'});
 const answer=suffix=>({id:'assistant-source-'+suffix,role:'assistant',sourceTurnId:source(suffix).id,
@@ -25,6 +26,8 @@ function Fixture(){
        <AIReplyIdentity message={message} verification={identities.forReply(message.id)} onVerify={()=>identities.request(message.id)}/>
      </div>
    </article>)}
+   <article data-reflect-turn-id="legacy-unknown" className="reflect-chat-message reflect-chat-message--assistant"><div className="reflect-chat-message-body"><AIReplyIdentity message={{id:'legacy-unknown',role:'assistant'}}/></div></article>
+   <div className="reflect-session-compose-dock"><div className="reflect-ai-send-consent"><SessionPrivacyDisclosure contextEnabled/></div><textarea aria-label="Синтетический ввод" aria-describedby="reflect-session-send-privacy"/></div>
  </main>;
 }
 createRoot(document.getElementById('root')).render(<Fixture/>);

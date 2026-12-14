@@ -9,14 +9,14 @@ import ReflectContentIcon from './ReflectContentIcon';
  */
 export default function SmoothDisclosure({
   label, iconKind = 'information', children,
-  defaultOpen = false, className = '', id = undefined
+  defaultOpen = false, className = '', id = undefined, triggerId = undefined
 }) {
   const uniqueId = useId();
   const [open, setOpen] = useState(defaultOpen);
   const contentId = id || `reflect-disclosure-${uniqueId.replace(/:/g,'')}`;
   return (
     <div className={`reflect-disclosure ${className}`}>
-      <button type="button" className="reflect-disclosure-trigger"
+      <button type="button" id={triggerId} className="reflect-disclosure-trigger"
         aria-expanded={open} aria-controls={contentId}
         onClick={() => setOpen(value => !value)}>
         <ReflectContentIcon kind={iconKind} size={17}/>
