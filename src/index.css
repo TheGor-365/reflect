@@ -6714,3 +6714,17 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
 .reflect-app .reflect-mode-suggestion-content { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .reflect-app .reflect-mode-suggestion-content p { margin: 0 0 6px; }
 .reflect-app .reflect-mode-suggestion-actions { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
+
+/* Library grouping reuses the Diary icon lenses and transition vocabulary. */
+.reflect-app .reflect-session-library-group-tools {display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 16px;}
+.reflect-app .reflect-session-library-group-tools .reflect-session-library-count {margin:0;}
+.reflect-app .reflect-session-group-switch {flex:0 0 auto;max-width:100%;}
+.reflect-app .reflect-session-library-groups {display:grid;gap:26px;min-width:0;transition:opacity 220ms ease,transform 220ms var(--reflect-ease-out);}
+.reflect-app .reflect-session-library-groups[data-filter-phase="leaving"] {opacity:.16;transform:translateY(7px);}
+.reflect-app .reflect-session-library-group {min-width:0;}
+.reflect-app .reflect-session-library-group-title {display:flex;align-items:center;gap:10px;margin:0 0 12px;color:var(--reflect-ink);font-size:.94rem;font-weight:600;}
+.reflect-app .reflect-session-library-group-title small {font-size:.75rem;color:var(--reflect-muted);font-weight:400;}
+.reflect-app .reflect-diary-dates {align-items:flex-start;}
+.reflect-app .reflect-diary-dates .reflect-date-picker {flex:1 1 220px;max-width:288px;min-width:0;}
+.reflect-app .reflect-diary-dates > button {align-self:flex-start;margin-top:24px;}
+@media (prefers-reduced-motion:reduce) {.reflect-app .reflect-session-library-groups {transition:none!important;transform:none!important;opacity:1!important;}}

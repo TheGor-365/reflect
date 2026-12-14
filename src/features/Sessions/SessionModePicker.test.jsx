@@ -38,8 +38,9 @@ test('UX R1 saved session saves IMMEDIATELY on choosing the icon; no paid call o
   expect(onDirtyChange).toHaveBeenLastCalledWith(false);
   expect(screen.queryByRole('button', { name: 'Сохранить режим' }))
     .not.toBeInTheDocument();
-  expect(screen.getByText(/Следующий ответ использует этот выбор/))
-    .toBeInTheDocument();
+  expect(screen.queryByText(/Следующий ответ использует этот выбор/))
+    .not.toBeInTheDocument();
+  expect(screen.getByRole('button',{name:'Режим AI этого сеанса'})).toHaveTextContent('Коучинг');
 });
 
 test('UX R1 first-turn icon choice is local until first saved message, no provider call', () => {

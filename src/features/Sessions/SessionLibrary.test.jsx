@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import SessionLibrary from './SessionLibrary';
 
 const sessions = [
@@ -143,4 +143,21 @@ test('A6 mixed library history counts only verified methods; filter does not dis
  view.rerender(<SessionLibrary {...props} userId="other"/>);
  expect(screen.queryByText('Поддержка: 1')).not.toBeInTheDocument();
  expect(identityRead).toHaveBeenCalledTimes(2);
+});
+
+test('library grouping lenses preserve search, exact source actions and final rapid selection',async()=>{
+  const select=vi.fn();
+  const {container}=render(<SessionLibrary sessions={sessions} onSelectSession={select} onNewSession={vi.fn()}/>);
+  const group=screen.getByRole('group',{name:'Группировка сеансов'});
+  expect(within(group).getByRole('button',{name:'По месяцам'})).toHaveAttribute('aria-pressed','true');
+  expect(container.querySelectorAll('.reflect-session-library-group')).toHaveLength(1);
+  fireEvent.click(within(group).getByRole('button',{name:'По дням'}));
+  await waitFor(()=>expect(container.querySelectorAll('.reflect-session-library-group')).toHaveLength(2));
+  fireEvent.click(within(group).getByRole('button',{name:'По неделям'}));
+  fireEvent.click(within(group).getByRole('button',{name:'По наличию ответа'}));
+  await waitFor(()=>expect(container.querySelector('.reflect-session-library-group-title')).toHaveTextContent('С ответом Reflect'));
+  fireEvent.change(screen.getByRole('searchbox'),{target:{value:'неделю'}});
+  expect(container.querySelectorAll('.reflect-session-library-card')).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button',{name:'Открыть беседу'}));
+  expect(select).toHaveBeenCalledExactlyOnceWith('session-a');
 });

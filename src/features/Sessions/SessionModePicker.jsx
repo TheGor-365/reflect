@@ -87,7 +87,8 @@ export default function SessionModePicker({
       if (!current()) return;
       onSaved?.(saved);
       onDirtyChange?.(false);
-      setFeedback('Режим сохранён. Следующий ответ использует этот выбор.');
+      // The selected mode already communicates success; retain errors only.
+      setFeedback('');
     } catch {
       if (current()) {
         setDraft(safe);
