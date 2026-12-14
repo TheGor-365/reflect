@@ -25,6 +25,7 @@ import SessionLibrary from './SessionLibrary';
 import { isArchivedRecord } from '../Archive/archiveSelectors';
 import { sessionDisplayTitle } from '../Diary/diaryPresentation';
 import SessionComposer from './SessionComposer';
+import SessionPrivacyDisclosure from './SessionPrivacyDisclosure';
 import SessionReturnCheckIn from './SessionReturnCheckIn';
 import { buildGoalReviewRequest } from './goalReview';
 import { applyRecommendationDecision } from './recommendationDecisions';
@@ -1065,29 +1066,8 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
           )}
           {AI_SESSION_ENABLED && (
             <div className="reflect-ai-send-consent">
-              <details className="reflect-privacy-disclosure">
-                <summary id="reflect-session-send-privacy">
-                  <ReflectContentIcon kind="privacy" size={15}/>
-                  Приватность и сохранение
-                </summary>
-                <div className="reflect-privacy-disclosure-body">
-                  <p><strong>Передача в Grok</strong></p>
-                  <ul>
-                    <li>Отправляется текст поля ввода после вашего нажатия.</li>
-                    <li>{sessionMemoryReplyUiEnabled && ownerContext?.sessionContextEnabled && activeSession?.sessionContextEnabled !== false
-                      ? 'При продолжении добавляются выдержки текущего сеанса. Контекст можно отключить в настройках AI.'
-                      : 'Обычная отправка использует только новое сообщение, если контекст выключен. Настройки проверяются перед отправкой.'}</li>
-                    <li>Другие сеансы, профиль и дневник не добавляются автоматически.</li>
-                    <li>Вручную вставленные выдержки истории становятся частью сообщения.</li>
-                    <li>xAI может хранить API-запрос и ответ до 30 дней.</li>
-                  </ul>
-                  <p><strong>Сохранение</strong></p>
-                  <ul>
-                    <li>Диалог сохраняется автоматически.</li>
-                    <li>При ошибке записи повторный вызов Grok не выполняется.</li>
-                  </ul>
-                </div>
-              </details>
+              <SessionPrivacyDisclosure contextEnabled={Boolean(sessionMemoryReplyUiEnabled &&
+                ownerContext?.sessionContextEnabled && activeSession?.sessionContextEnabled !== false)}/>
               {scopedLocalMessages.length > 0 && sessionSaveError && (
                 <div className="reflect-ai-session-unsaved">
                   <span role="alert">{sessionSaveError}</span>
