@@ -819,3 +819,14 @@ Full historical evidence and superseded plans are preserved verbatim at immutabl
 - PR #143 remains open/unmerged at exact HEAD `d2586a8`; this staging publication is not a merge or production release.
 - **Next owner acceptance:** load the current app with a cache-busting release query, navigate from Diary to the already existing 12 Dec personal-reflection session `Последние несколько дней я раздражаюсь, когда близкие задают обычные вопросы`, verify exact source conversation, reload once, and confirm the same four saved messages and Reflect answer. Do not send another AI message, retry, regenerate or create a goal. Existing live quality remains PARTIAL because the second hypothesis ends mid-sentence; actual provider receipt/usage/settlement evidence remains separate and no paid diagnostic request is authorized.
 
+
+
+## 2026-12-15 — AD6.5c.3 post-release browser observation — PARTIAL
+
+- Read-only connected-browser context observed at `https://reflect-ai-staging.web.app/?release=d2586a8&utm_source=chatgpt.com&view=sessions`, tab title `Reflect · Время для себя`.
+- The currently selected existing 12 Dec personal-reflection session rendered both owner messages and both Reflect replies: four saved transcript entries total. The current release UI also displayed the saved 20% progress panel and existing role/provenance disclosures.
+- This proves that the published d2586a8 page currently renders the existing saved session and four transcript entries. It does **not** prove the user reached the session through the Diary `Открыть беседу` source action, nor does the read-only context prove a browser reload and post-reload persistence. No owner screenshot was supplied in this turn.
+- The second saved hypothesis remains visibly truncated mid-sentence; overall AI answer quality remains PARTIAL. Do not resend either accepted AI turn or create a paid diagnostic request. Actual provider receipt/usage/settlement remains unverified.
+- No user data was changed; no AI request, edit, delete, Hosting deploy, Railway deploy, Rules/Auth/provider change or production action was performed during this browser inspection.
+- **Remaining owner action:** in Diary, use the existing 12 Dec entry's `Открыть беседу` source action; verify the same four messages, reload once, and verify the same conversation remains. Capture the post-reload screenshot. This is the only remaining browser acceptance for this frontend slice.
+
