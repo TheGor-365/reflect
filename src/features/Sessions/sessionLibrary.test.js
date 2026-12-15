@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  buildSessionLibrary, readableSessionDate, searchSessionLibrary
+  buildSessionLibrary, readableSessionDate, searchSessionLibrary, groupSessionLibrary
 } from './sessionLibrary';
 
 const timestamp = iso => ({ toDate: () => new Date(iso) });
@@ -55,4 +55,19 @@ describe('saved-session library (read-only)', () => {
     expect(readableSessionDate(timestamp('2026-11-10T12:00:00Z'))).toBeInstanceOf(Date);
     expect(buildSessionLibrary([null, {}, { id: '', title: 'blank' }])).toEqual([]);
   });
+});
+
+it('groups actual dates, Monday weeks, months, answer presence and undated without duplication',()=>{
+ const items=buildSessionLibrary([
+  {id:'mon',createdAt:new Date(2026,11,14,12),chatHistory:[{role:'assistant',content:'Ответ'}]},
+  {id:'sun',createdAt:new Date(2026,11,13,12)},
+  {id:'sat',createdAt:new Date(2026,11,12,12)},
+  {id:'nov',createdAt:new Date(2026,10,30,12)},
+  {id:'unknown'}
+ ]);
+ expect(groupSessionLibrary(items,'day').map(g=>g.items.length)).toEqual([1,1,1,1,1]);
+ expect(groupSessionLibrary(items,'week').map(g=>g.key)).toEqual(['2026-12-14','2026-12-07','2026-11-30','undated']);
+ expect(groupSessionLibrary(items,'month').map(g=>g.items.length)).toEqual([3,1,1]);
+ expect(groupSessionLibrary(items,'answer').map(g=>g.items.length)).toEqual([1,4]);
+ for(const preset of ['day','week','month','answer'])expect(groupSessionLibrary(items,preset).flatMap(g=>g.items.map(i=>i.id)).sort()).toEqual(items.map(i=>i.id).sort());
 });

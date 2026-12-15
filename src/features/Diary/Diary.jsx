@@ -8,6 +8,7 @@ import { useEntrySave } from '../../hooks/useEntrySave';
 import SaveFeedback from '../../components/common/SaveFeedback';
 import ProtectedDraftControls from '../../components/common/ProtectedDraftControls';
 import AnimatedRegion from '../../components/common/AnimatedRegion';
+import ReflectDatePicker from '../../components/common/ReflectDatePicker';
 import DiaryKindSwitcher from './DiaryKindSwitcher';
 import DiaryNarrativeCard from './DiaryNarrativeCard';
 import { saveNoteRevision } from './noteVersions';
@@ -422,10 +423,8 @@ const Diary = ({
               placeholder="Найти запись" onChange={event => setSearchQuery(event.target.value)}/>
           </label>
           <div className="reflect-diary-dates">
-            <label>С даты <input type="date" value={fromDate}
-              max={toDate || undefined} onChange={event => setFromDate(event.target.value)}/></label>
-            <label>По дату <input type="date" value={toDate}
-              min={fromDate || undefined} onChange={event => setToDate(event.target.value)}/></label>
+            <ReflectDatePicker label="С даты" value={fromDate} max={toDate} onChange={setFromDate} clearLabel="Без ограничения"/>
+            <ReflectDatePicker label="По дату" value={toDate} min={fromDate} onChange={setToDate} clearLabel="Без ограничения"/>
             {hasFilters && <button type="button" onClick={resetFilters}>
               Сбросить фильтры
             </button>}

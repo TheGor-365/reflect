@@ -23,9 +23,6 @@ export default function MoodInsights({ moods = [], isLoading = false, now }) {
           <h3 id="reflect-mood-insights-title">Настроение за 7 дней</h3>
         </div>
       </div>
-      <p className="reflect-mood-insights-explainer">
-        Обзор ваших записей, а не оценка здоровья. Дни без отметок не считаются спокойными или тревожными.
-      </p>
       {isLoading ? (
         <p role="status" className="reflect-mood-insights-empty">Загрузка записей…</p>
       ) : summary.total === 0 ? (
@@ -72,15 +69,10 @@ export default function MoodInsights({ moods = [], isLoading = false, now }) {
           </div>
         </>
       )}
-      <div className="reflect-mood-insights-footnote">
+      {summary.undatedCount > 0 && <div className="reflect-mood-insights-footnote">
         <ShieldCheck size={15} aria-hidden="true"/>
-        <p>
-          Расчёт выполняется в браузере по загруженным данным вашего аккаунта. 
-          Тексты комментариев не используются.
-          {summary.undatedCount > 0 &&
-            ` Записей без подтверждённой даты: ${summary.undatedCount}; они не включены в семь дней.`}
-        </p>
-      </div>
+        <p>Записей без подтверждённой даты: {summary.undatedCount}; они не включены в семь дней.</p>
+      </div>}
       <div className="reflect-mood-insights-calendar" aria-hidden="true">
         <CalendarDays size={15}/> {labelDay(summary.since)} — {labelDay(summary.through)}
       </div>
