@@ -1,11 +1,11 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import ArchiveAction from '../Archive/ArchiveAction';
 import { isArchivedRecord } from '../Archive/archiveSelectors';
 import {
   ArrowRight, BookOpen, CalendarDays, GitBranch,
-  MessageCircle, PenLine, Search, Sparkles, Trash2
+  MessageCircle, PenLine, Search, Sparkles, Trash2, CalendarRange, Calendar, Layers
 } from 'lucide-react';
-import { buildSessionLibrary, searchSessionLibrary } from './sessionLibrary';
+import { buildSessionLibrary, searchSessionLibrary, groupSessionLibrary } from './sessionLibrary';
 
 /** Saved owner-scoped threads only. No inferred session state or paid AI calls. */
 export default function SessionLibrary({
@@ -15,10 +15,22 @@ export default function SessionLibrary({
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
   const [archiveView, setArchiveView] = useState(false);
+  const [preset, setPreset] = useState('month');
+  const [visiblePreset, setVisiblePreset] = useState('month');
+  const switching = preset !== visiblePreset;
+  useEffect(() => {
+    if (!switching) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      setVisiblePreset(preset); return;
+    }
+    const timer = setTimeout(() => setVisiblePreset(preset),145);
+    return () => clearTimeout(timer);
+  }, [preset, visiblePreset, switching]);
   const items = useMemo(() => buildSessionLibrary(
     sessions.filter(session => isArchivedRecord(session) === archiveView)
   ), [sessions, archiveView]);
   const results = useMemo(() => searchSessionLibrary(items, query, filter), [items, query, filter]);
+  const groups = useMemo(() => groupSessionLibrary(results,visiblePreset), [results,visiblePreset]);
   return (
     <section className="reflect-session-library" aria-label="Библиотека сеансов">
       <header className="reflect-session-library-header">
@@ -69,14 +81,27 @@ export default function SessionLibrary({
               ))}
             </div>
           </div>
-          <p className="reflect-session-library-count">
-            {results.length === items.length
-              ? `${items.length} сохранённых сеансов`
-              : `Найдено: ${results.length} из ${items.length}`}
-          </p>
+          <div className="reflect-session-library-group-tools">
+            <p className="reflect-session-library-count">
+              {results.length === items.length
+                ? `${items.length} сохранённых сеансов`
+                : `Найдено: ${results.length} из ${items.length}`}
+            </p>
+            <div className="reflect-diary-type-switch reflect-session-group-switch" role="group" aria-label="Группировка сеансов">
+              {[
+                ['day','По дням',CalendarDays], ['week','По неделям',CalendarRange],
+                ['month','По месяцам',Calendar], ['answer','По наличию ответа',Layers]
+              ].map(([key,label,Icon]) => <button key={key} type="button" title={label} aria-label={label}
+                aria-pressed={preset===key} className={preset===key?'is-current':''}
+                onClick={()=>setPreset(key)}><Icon size={18} strokeWidth={preset===key?2.2:1.8} aria-hidden="true"/></button>)}
+            </div>
+          </div>
           {results.length ? (
-            <div className="reflect-session-library-grid">
-              {results.map(item => (
+            <div className="reflect-session-library-groups" data-filter-phase={switching?'leaving':'idle'}>
+              {groups.map(group=><section key={visiblePreset+':'+group.key} className="reflect-session-library-group">
+                <h3 className="reflect-session-library-group-title"><span>{group.title}</span><small>{group.items.length}</small></h3>
+                <div className="reflect-session-library-grid">
+              {group.items.map(item => (
                 <article key={item.id}
                   className={`reflect-session-library-card ${item.id === activeSessionId ? 'is-selected' : ''}`}>
                   <div className="reflect-session-library-card-top">
@@ -131,6 +156,8 @@ export default function SessionLibrary({
                   </div>
                 </article>
               ))}
+                </div>
+              </section>)}
             </div>
           ) : (
             <div className="reflect-session-library-no-results" role="status">

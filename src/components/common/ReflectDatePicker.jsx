@@ -13,11 +13,13 @@ const localDate = value => {
 const monthStart = d => {const next = new Date(d); next.setDate(1); return next;};
 const formatDay = d => d.toLocaleDateString('ru-RU',{day:'2-digit',month:'2-digit',year:'numeric'});
 const fullDay = d => d.toLocaleDateString('ru-RU',{day:'numeric',month:'long',year:'numeric'});
-export default function ReflectDatePicker({label='Срок',value='',onChange,disabled=false}) {
+export default function ReflectDatePicker({label='Срок',value='',onChange,disabled=false,min='',max='',clearLabel='Без срока'}) {
   const id=useId(), root=useRef(null), trigger=useRef(null);
   const [open,setOpen]=useState(false);
   const [month,setMonth]=useState(()=>monthStart(localDate(value)||new Date()));
   const selected=localDate(value);
+  const allowed=key=>!key||((!localDate(min)||key>=min)&&(!localDate(max)||key<=max));
+  const openingMonth=()=>{const day=selected||new Date();const key=dayKey(day);return monthStart(key<min&&localDate(min)?localDate(min):key>max&&localDate(max)?localDate(max):day);};
   const close=(focus=false)=>{setOpen(false); if(focus) trigger.current?.focus();};
   useEffect(()=>{
     if(!open) return;
@@ -26,7 +28,7 @@ export default function ReflectDatePicker({label='Срок',value='',onChange,di
     return ()=>document.removeEventListener('pointerdown',outside);
   },[open]);
   useEffect(()=>{if(disabled)setOpen(false);},[disabled]);
-  const choose=day=>{if(!disabled && open){onChange(day);close(true);}};
+  const choose=day=>{if(!disabled && open && allowed(day)){onChange(day);close(true);}};
   const shift=n=>setMonth(current=>{const next=new Date(current);next.setMonth(next.getMonth()+n);return next;});
   const count=new Date(month.getFullYear(),month.getMonth()+1,0).getDate();
   const offset=(month.getDay()+6)%7;
@@ -34,7 +36,7 @@ export default function ReflectDatePicker({label='Срок',value='',onChange,di
       onBlur={e=>{if(!e.currentTarget.contains(e.relatedTarget))setOpen(false);}}>
     <span className="reflect-goal-field-label" id={id+'-label'}>{label}</span>
     <button type="button" ref={trigger} className="reflect-date-trigger" aria-label={label} aria-describedby={id+'-value'} aria-expanded={open}
-      aria-controls={id+'-calendar'} disabled={disabled} onClick={()=>{if(open)close();else {setMonth(monthStart(selected||new Date()));setOpen(true);}}}>
+      aria-controls={id+'-calendar'} disabled={disabled} onClick={()=>{if(open)close();else {setMonth(openingMonth());setOpen(true);}}}>
       <CalendarDays size={17} aria-hidden="true"/><span id={id+'-value'}>{selected?formatDay(selected):'Выбрать дату'}</span>
     </button>
     <AnimatedRegion open={open} id={id+'-calendar'} className="reflect-date-region">
@@ -50,12 +52,12 @@ export default function ReflectDatePicker({label='Срок',value='',onChange,di
           {Array.from({length:count},(_,i)=>{
             const date=new Date(month);date.setDate(i+1);const key=dayKey(date);
             return <button type="button" key={key} aria-label={fullDay(date)} aria-pressed={key===value}
-              aria-current={key===dayKey(new Date())?'date':undefined} disabled={disabled} onClick={()=>choose(key)}>{i+1}</button>;
+              aria-current={key===dayKey(new Date())?'date':undefined} disabled={disabled||!allowed(key)} onClick={()=>choose(key)}>{i+1}</button>;
           })}
         </div>
         <div className="reflect-date-footer">
-          <button type="button" disabled={disabled} onClick={()=>choose(dayKey(new Date()))}><CalendarDays size={15} aria-hidden="true"/>Сегодня</button>
-          <button type="button" disabled={disabled||!value} onClick={()=>choose('')}><X size={15} aria-hidden="true"/>Без срока</button>
+          <button type="button" disabled={disabled||!allowed(dayKey(new Date()))} onClick={()=>choose(dayKey(new Date()))}><CalendarDays size={15} aria-hidden="true"/>Сегодня</button>
+          <button type="button" disabled={disabled||!value} onClick={()=>choose('')}><X size={15} aria-hidden="true"/>{clearLabel}</button>
         </div>
       </div>
     </AnimatedRegion>

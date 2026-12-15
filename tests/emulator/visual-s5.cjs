@@ -23,6 +23,92 @@ async function runVisualS5(page){
   const titleColor=await page.locator(".reflect-topbar-title").evaluate(el=>getComputedStyle(el).color);
   assert.equal(titleColor,value==="dark"?"rgb(235, 243, 255)":"rgb(24, 37, 58)",value+": immediate topbar title ink");
  }
+ async function exerciseDiaryControls(label){
+  const filterToggle=page.getByRole("button",{name:"Поиск и фильтры",exact:true});
+  await filterToggle.click();
+  const panel=page.getByRole("region",{name:"Фильтры дневника",exact:true});
+  await panel.waitFor({state:"visible"});
+  const pickers=panel.locator(".reflect-date-picker");
+  assert.equal(await pickers.count(),2,label+": two shared date pickers");
+  const fromPicker=pickers.nth(0),toPicker=pickers.nth(1);
+  const fromTrigger=fromPicker.getByRole("button",{name:"С даты",exact:true});
+  const toTrigger=toPicker.getByRole("button",{name:"По дату",exact:true});
+
+  await fromTrigger.click();
+  const fromCalendar=fromPicker.getByRole("group",{name:"Календарь",exact:true});
+  await fromCalendar.waitFor({state:"visible"});
+  await page.screenshot({path:path.join(dir,"diary-calendar-open-"+label+".png"),animations:"disabled",caret:"hide"});
+  await fromCalendar.getByRole("button",{name:"Следующий месяц"}).focus();
+  await page.keyboard.press("Escape");
+  assert.equal(await fromTrigger.getAttribute("aria-expanded"),"false",label+": Escape closes start calendar");
+  assert.equal(await fromTrigger.evaluate(el=>document.activeElement===el),true,label+": Escape restores start focus");
+
+  await fromTrigger.click();
+  await fromCalendar.getByRole("button",{name:"Сегодня",exact:true}).click();
+  const dateMeta=await page.evaluate(()=>{
+   const now=new Date(),yesterday=new Date(now),tomorrow=new Date(now);
+   yesterday.setDate(yesterday.getDate()-1);tomorrow.setDate(tomorrow.getDate()+1);
+   const full=d=>d.toLocaleDateString("ru-RU",{day:"numeric",month:"long",year:"numeric"});
+   const month=d=>d.toLocaleDateString("ru-RU",{month:"long",year:"numeric"});
+   return {today:full(now),yesterday:full(yesterday),tomorrow:full(tomorrow),
+    currentMonth:month(now),yesterdayMonth:month(yesterday),tomorrowMonth:month(tomorrow)};
+  });
+  assert.match(await fromTrigger.textContent(),/\d{2}\.\d{2}\.\d{4}/,label+": selected start date visible");
+
+  await toTrigger.click();
+  const toCalendar=toPicker.getByRole("group",{name:"Календарь",exact:true});
+  await toCalendar.waitFor({state:"visible"});
+  const currentMonth=(await toCalendar.locator(".reflect-date-month strong").textContent()).trim();
+  if(currentMonth!==dateMeta.yesterdayMonth){
+   await toCalendar.getByRole("button",{name:"Предыдущий месяц"}).click();
+  }
+  const yesterday=toCalendar.getByRole("button",{name:dateMeta.yesterday,exact:true});
+  assert.equal(await yesterday.isDisabled(),true,label+": end date cannot precede inclusive start");
+  if(currentMonth!==dateMeta.yesterdayMonth){
+   await toCalendar.getByRole("button",{name:"Следующий месяц"}).click();
+  }
+  const today=toCalendar.getByRole("button",{name:dateMeta.today,exact:true});
+  assert.equal(await today.isDisabled(),false,label+": end date may equal inclusive start");
+  await page.screenshot({path:path.join(dir,"diary-date-range-min-"+label+".png"),animations:"disabled",caret:"hide"});
+  await today.click();
+  assert.match(await toTrigger.textContent(),/\d{2}\.\d{2}\.\d{4}/,label+": selected end date visible");
+  await page.locator(".reflect-journal-card p.whitespace-pre-wrap")
+   .filter({hasText:"Synthetic alpha journal entry"}).first().waitFor({state:"visible"});
+
+  await fromTrigger.click();
+  const boundedFromCalendar=fromPicker.getByRole("group",{name:"Календарь",exact:true});
+  await boundedFromCalendar.waitFor({state:"visible"});
+  const fromMonth=(await boundedFromCalendar.locator(".reflect-date-month strong").textContent()).trim();
+  if(fromMonth!==dateMeta.tomorrowMonth){
+   await boundedFromCalendar.getByRole("button",{name:"Следующий месяц"}).click();
+  }
+  const tomorrow=boundedFromCalendar.getByRole("button",{name:dateMeta.tomorrow,exact:true});
+  assert.equal(await tomorrow.isDisabled(),true,label+": start date cannot exceed inclusive end");
+  await page.screenshot({path:path.join(dir,"diary-date-range-max-"+label+".png"),animations:"disabled",caret:"hide"});
+  await page.keyboard.press("Escape");
+  assert.equal(await fromTrigger.getAttribute("aria-expanded"),"false",label+": bounded start calendar closes");
+
+  await panel.getByRole("button",{name:"Сбросить фильтры",exact:true}).click();
+  assert.match(await fromTrigger.textContent(),/Выбрать дату/,label+": start reset");
+  assert.match(await toTrigger.textContent(),/Выбрать дату/,label+": end reset");
+
+  const moodToggle=page.getByRole("button",{name:"Обзор настроения",exact:true});
+  await moodToggle.click();
+  const moodRegion=page.getByRole("region",{name:"Обзор настроения за 7 дней",exact:true});
+  await moodRegion.waitFor({state:"visible"});
+  assert.equal(await moodRegion.locator(".reflect-mood-insights-explainer").count(),0,label+": no redundant explainer");
+  assert.equal(await moodRegion.getByText(/Расчёт выполняется|Тексты комментариев не используются/).count(),0,label+": removed explanatory copy absent");
+  const dataStates=await moodRegion.locator(".reflect-mood-metrics").count()+
+   await moodRegion.locator(".reflect-mood-insights-empty").count();
+  assert.equal(dataStates,1,label+": exactly one populated or empty-data state");
+  const undated=moodRegion.locator(".reflect-mood-insights-footnote");
+  if(await undated.count())assert.match(await undated.textContent(),/Записей без подтверждённой даты/,label+": undated data notice retained");
+  await page.screenshot({path:path.join(dir,"diary-mood-summary-"+label+".png"),animations:"disabled",caret:"hide"});
+  await moodToggle.click();
+  await filterToggle.click();
+  console.log("S5_DIARY_DATE_RANGE_BROWSER_PASS "+label);
+  console.log("S5_MOOD_INSIGHTS_COPY_BROWSER_PASS "+label);
+ }
  await page.emulateMedia({reducedMotion:"reduce"});
  for(const width of [1440,390]){
   const mobile=width===390;
@@ -36,6 +122,7 @@ async function runVisualS5(page){
     .filter({hasText:"Synthetic alpha journal entry"}).first().waitFor();
   for(const mode of ["dark","light"]){
    await theme(mode);
+   await exerciseDiaryControls(width+"-"+mode);
    await page.evaluate(async()=>{
     await document.fonts.ready;
     await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
@@ -369,6 +456,49 @@ async function runVisualSavedSessionMatrix(page,title){
     await search.fill("");
     await library.getByRole("button",{name:"Все",exact:true}).click();
     await capture(library,"library-populated-"+width+"-"+mode);
+    const grouping=library.getByRole("group",{name:"Группировка сеансов",exact:true});
+    const presets=[
+     ["По дням","10 ноября 2026"],
+     ["По неделям","9 нояб."],
+     ["По наличию ответа","С ответом Reflect"],
+     ["По месяцам","Ноябрь 2026"]
+    ];
+    for(const [name] of presets){
+     const button=grouping.getByRole("button",{name,exact:true});
+     assert.equal((await button.textContent()).trim(),"",name+": icon-only control");
+     assert.equal(await button.getAttribute("title"),name,name+": tooltip");
+     assert.equal(await button.getAttribute("aria-label"),name,name+": accessible name");
+    }
+    assert.equal(await grouping.getByRole("button",{name:"По месяцам",exact:true}).getAttribute("aria-pressed"),"true","month is the default grouping");
+    for(const [name,expected] of presets){
+     const button=grouping.getByRole("button",{name,exact:true});
+     await button.click();
+     await page.waitForFunction(({expected})=>{
+      const root=document.querySelector(".reflect-session-library-groups");
+      const title=root?.querySelector(".reflect-session-library-group-title span")?.textContent||"";
+      return root?.dataset.filterPhase==="idle"&&title.includes(expected);
+     },{expected});
+     assert.equal(await button.getAttribute("aria-pressed"),"true",name+": selected grouping");
+     await card.waitFor({state:"visible"});
+     if(name==="По дням"||name==="По наличию ответа"){
+      await capture(library,"library-group-"+(name==="По дням"?"day":"answer")+"-"+width+"-"+mode,card);
+     }
+    }
+    await search.fill(title);
+    await grouping.getByRole("button",{name:"По дням",exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector(".reflect-session-library-groups")?.dataset.filterPhase==="idle");
+    await library.getByRole("button",{name:"Без ответа",exact:true}).click();
+    await library.getByRole("status").filter({hasText:"Не найдено совпадений"}).waitFor();
+    await library.getByRole("button",{name:"С ответом Reflect",exact:true}).click();
+    await card.waitFor({state:"visible"});
+    await search.fill("");
+    await library.getByRole("button",{name:"Все",exact:true}).click();
+    await grouping.getByRole("button",{name:"По месяцам",exact:true}).click();
+    await page.waitForFunction(()=>document.querySelector(".reflect-session-library-groups")?.dataset.filterPhase==="idle");
+    await library.getByRole("button",{name:"Архив сеансов",exact:true}).click();
+    await library.getByRole("status").filter({hasText:"Архив сеансов пуст."}).waitFor();
+    await library.getByRole("button",{name:"Текущие сеансы",exact:true}).click();
+    await card.waitFor({state:"visible"});
     await card.getByRole("button",{name:"Хронология: "+title}).click();
     const schema=page.locator(".reflect-session-schema");
     const canvas=schema.getByRole("region",{name:"Интерактивная диаграмма связей"});
@@ -531,6 +661,45 @@ async function runVisualSavedSessionMatrix(page,title){
     console.log("S5_REMAINING_SECTION_PASS "+width+"-"+mode);
    }
   }
+  await page.setViewportSize({width:1440,height:900});
+  await theme("dark");
+  // The Sessions tab restores the already selected conversation. Use the
+  // explicit library action so this motion check actually opens the library.
+  await page.locator(".reflect-sidebar")
+   .getByRole("button",{name:"Все сеансы",exact:true}).click();
+  const motionLibrary=page.locator(".reflect-session-library");
+  await motionLibrary.waitFor({state:"visible"});
+  await page.emulateMedia({reducedMotion:"no-preference"});
+  const motionGroups=motionLibrary.getByRole("group",{name:"Группировка сеансов",exact:true});
+  const dayButton=motionGroups.getByRole("button",{name:"По дням",exact:true});
+  const weekButton=motionGroups.getByRole("button",{name:"По неделям",exact:true});
+  await dayButton.click();
+  await page.waitForFunction(()=>document.querySelector(".reflect-session-library-groups")?.dataset.filterPhase==="leaving");
+  await page.waitForTimeout(55);
+  const leaving=await motionLibrary.locator(".reflect-session-library-groups").evaluate(el=>({
+   phase:el.dataset.filterPhase,opacity:Number.parseFloat(getComputedStyle(el).opacity),
+   reduced:matchMedia("(prefers-reduced-motion: reduce)").matches
+  }));
+  assert.equal(leaving.phase,"leaving","ordinary motion enters leaving phase");
+  assert.equal(leaving.reduced,false,"ordinary motion preference is active");
+  assert.ok(leaving.opacity<1,"group transition visibly changes opacity");
+  await weekButton.click();
+  await page.waitForFunction(()=>{
+   const root=document.querySelector(".reflect-session-library-groups");
+   const title=root?.querySelector(".reflect-session-library-group-title span")?.textContent||"";
+   return root?.dataset.filterPhase==="idle"&&title.includes("9 нояб.");
+  });
+  assert.equal(await weekButton.getAttribute("aria-pressed"),"true","rapid reversal keeps the latest selected preset");
+  await page.waitForTimeout(240);
+  const settled=await motionLibrary.locator(".reflect-session-library-groups").evaluate(el=>Number.parseFloat(getComputedStyle(el).opacity));
+  assert.ok(settled>.98,"reversed transition returns to fully visible content without stale timer");
+  await motionGroups.getByRole("button",{name:"По месяцам",exact:true}).click();
+  await page.waitForFunction(()=>{
+   const root=document.querySelector(".reflect-session-library-groups");
+   const title=root?.querySelector(".reflect-session-library-group-title span")?.textContent||"";
+   return root?.dataset.filterPhase==="idle"&&title.includes("Ноябрь 2026");
+  });
+  console.log("S5_SESSION_LIBRARY_GROUP_MOTION_PASS");
  }finally{
   await page.setViewportSize(originalViewport);
   await theme(originalTheme);
