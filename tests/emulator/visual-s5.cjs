@@ -663,8 +663,10 @@ async function runVisualSavedSessionMatrix(page,title){
   }
   await page.setViewportSize({width:1440,height:900});
   await theme("dark");
-  await page.getByRole("navigation",{name:"Основные разделы"})
-   .getByRole("button",{name:"Сеансы",exact:true}).click();
+  // The Sessions tab restores the already selected conversation. Use the
+  // explicit library action so this motion check actually opens the library.
+  await page.locator(".reflect-sidebar")
+   .getByRole("button",{name:"Все сеансы",exact:true}).click();
   const motionLibrary=page.locator(".reflect-session-library");
   await motionLibrary.waitFor({state:"visible"});
   await page.emulateMedia({reducedMotion:"no-preference"});
