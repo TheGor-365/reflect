@@ -798,6 +798,9 @@ Full historical evidence and superseded plans are preserved verbatim at immutabl
 
 ## 2026-12-15 — AD6.5c.3 owner visual acceptance and exact Hosting handoff
 
+- Owner execution commands are recorded verbatim in `docs/release_control/CURRENT.md` under “Exact owner commands”; use only the pinned PR #143 HEAD `d2586a8f781de517ff6739bc09af20b698ef8f76`. The first command is prepare-only; the second is an explicit Hosting-only mutation after the artifact hashes are reviewed. Do not copy or publish the staging environment file.
+
+
 - Owner confirmed visual acceptance of the PR #143 157-PNG artifact on 2026-12-15. This closes owner visual review for the four approved UI changes; it does not assert deployment or live acceptance.
 - Release PR #143 HEAD is `d2586a8f781de517ff6739bc09af20b698ef8f76`; UI source remains the visually accepted `9634ac7` tree, with only a release handoff script and release-note update added. Exact-head checks: 7/7 workflows SUCCESS, H0 SKIPPED, zero failures/pending; Vite 154/1391, TypeScript, Stage04E, Stage04G, staging guard and Chromium Auth QA PASS. PR #143 is Ready for review, not merged.
 - Added `docs/release_control/evidence/reflect-ad6-5c-3-owner-release.sh`. Prepare mode verifies exact PR head and existing ignored owner config, creates a separate worktree, pins Node/npm, uses existing owner-only artifact preparation and checks the baseline manifest/config/source hashes and five dist files. It stops before deployment.

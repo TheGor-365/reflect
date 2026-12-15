@@ -33,6 +33,21 @@ C1 staging remains an owner-authorized test-only prototype with persistent ordin
 - **Owner handoff added:** `docs/release_control/evidence/reflect-ad6-5c-3-owner-release.sh` in PR #143. It creates a separate detached worktree for the exact PR head, reuses the existing Git-ignored `.env.staging.local`, pins Node v22.23.5/npm 10.9.9, invokes the existing `--prepare-synthetic-ai` owner artifact path, and validates manifest/config/source hashes plus five local dist files. It stops at `ARTIFACT_READY_NO_DEPLOY`.
 - **Publication guard:** from the exact candidate worktree, `--publish-existing DIR MANIFEST_SHA256` checks Firebase CLI 15.34.2 under Node 22.23.4, exact remote HEAD, clean worktree, manifest compatibility, and the public current Hosting index. It allows publish only when the current index and all five public application files match the recorded b0a4b62 baseline; if the candidate is already live it skips deployment; any other state stops. Mutation is only `firebase deploy --project reflect-ai-staging --config firebase.staging.json --only hosting --non-interactive`, followed by decoded HTTPS readback of all five candidate files. `--readback-only` never deploys.
 - **Pinned previous Hosting baseline:** `index.html` SHA256 `5f670df38e9e61b915b71453ee7aaddd35322ba09ad3c698875a941bd22609ba`; other four hashes are pinned in the owner release script and RELEASE_MATRIX. Previous aggregate dist SHA256 `269d06ef3923551e9f60ac2a0d5b91c2ced454d58afcc4bec54432d10d1ae2d0`. Keep the previous Hosting release and Railway backend `426919d16940cdb50f88527c9357715c4af69ced` as rollback baseline.
+
+- **Exact owner commands:** run the following from the existing clean worktree; this first phase only prepares and verifies the artifact, and does not deploy:
+```bash
+cd "$HOME/Рабочий стол/react/reflect-release-c16fa10" &&
+git fetch --no-tags origin refs/heads/release/reflect-ad6-5c-3-ui-2026-12-15 &&
+bash -n <(git show FETCH_HEAD:docs/release_control/evidence/reflect-ad6-5c-3-owner-release.sh) &&
+bash <(git show FETCH_HEAD:docs/release_control/evidence/reflect-ad6-5c-3-owner-release.sh) --prepare d2586a8f781de517ff6739bc09af20b698ef8f76
+```
+  - Expected markers: `ARTIFACT_READY_NO_DEPLOY`, `OWNER_ARTIFACT_DIR=...`, `OWNER_MANIFEST_SHA256=...`, `OWNER_DIST_SHA256=...`. Share only these lines or any `STOP:` output; never share `.env.staging.local`.
+  - Only after the prepared artifact and hashes are reviewed, the owner may explicitly run the Hosting publish step from the new worktree `$HOME/Рабочий стол/react/reflect-release-ad6-5c-3-d2586a8`:
+```bash
+bash docs/release_control/evidence/reflect-ad6-5c-3-owner-release.sh --publish-existing "<OWNER_ARTIFACT_DIR>" "<OWNER_MANIFEST_SHA256>"
+```
+  - If publication completes but terminal readback is interrupted, do not redeploy; use `--readback-only` with the same artifact directory and manifest SHA. The script itself verifies current Hosting state and stops on any unrecognized baseline.
+
 - **Not yet done:** owner local artifact preparation; Hosting-only publication; public byte readback; post-release normal browser verification of existing conversation reload/source navigation. No deployment has been executed by the assistant. No Railway, Firestore Rules, Auth, provider, database, or user-data changes are part of this slice.
 - **Separate open quality issue:** second AI hypothesis ends mid-sentence; the generation/strict-schema boundary remains an unproven hypothesis. No resend or new paid generation solely for diagnosis.
 
