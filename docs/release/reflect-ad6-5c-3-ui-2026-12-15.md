@@ -40,3 +40,19 @@ The second AI hypothesis was observed ending mid-sentence. Static inspection fou
 ## Publication boundary
 
 No merge or deployment is implied by this document or green CI. Owner visual acceptance remains separate. After exact PR #143 checks and owner review, the owner must prepare and verify a fresh artifact for the exact approved HEAD using the existing guarded Hosting-only procedure. Verify the previous live Hosting baseline before publication, publish only Firebase Hosting, then read back and hash every public file. Do not change Railway, Firestore Rules, provider flags or server runtime as part of this UI release. Keep the previous Hosting artifact and Railway backend available for rollback. The assistant has not executed a Hosting deployment.
+
+## Owner visual acceptance — 2026-12-15
+
+The owner confirmed the 157-image PR #143 visual evidence as accepted in the conversation on 2026-12-15. This closes the owner visual-review gate for the four UI refinements. It does **not** imply a Hosting deployment or live acceptance.
+
+## Owner-only Hosting release handoff
+
+The exact release procedure is committed at `docs/release_control/evidence/reflect-ad6-5c-3-owner-release.sh`.
+
+1. From a clean existing Reflect worktree that has the already configured, Git-ignored `.env.staging.local`, run `--prepare <exact PR #143 HEAD>`. The script fetches and verifies the release ref, creates a separate detached worktree (preserving the previous b0a4b62 worktree), pins Node v22.23.5/npm 10.9.9, runs `npm ci`, and invokes the existing owner-only synthetic staging artifact preparer. It validates the manifest against the accepted b0a4b62 public-config, Rules, Railway, lockfile and Hosting baseline, plus all five local dist-file hashes. It stops with `ARTIFACT_READY_NO_DEPLOY`.
+2. Inspect and retain the printed artifact directory, manifest SHA-256 and dist SHA-256. From the new exact-HEAD worktree, run `--publish-existing <artifact-dir> <manifest-sha256>`. Publication is allowed only if the current public `index.html` matches the accepted b0a4b62 index and all five previous public application files match their recorded SHA-256 values. If the candidate is already live, the script skips deployment and verifies it. If Hosting matches neither known state, it stops without deployment.
+3. The only mutation is `firebase deploy --project reflect-ai-staging --config firebase.staging.json --only hosting --non-interactive`. The script uses the previously verified Firebase CLI 15.34.2 under the known Node 22.23.4 shim, then reads back every candidate file over HTTPS with decoded response bodies and cache-busting queries. Required terminal marker: `LIVE_HOSTING_FILES_PASS: 5/5`.
+
+The procedure does not deploy Railway, Firestore Rules, Functions, Auth, provider settings or any database/data changes. The existing b0a4b62 Hosting version and Railway backend `426919d16940cdb50f88527c9357715c4af69ced` remain the rollback baseline. Do not reuse the old b0a4b62 release script: it is pinned to the previous SHA and artifact. The new script is the only release handoff for this candidate.
+
+**Current status:** owner visual acceptance CLOSED; owner artifact preparation and Hosting publication/readback NOT YET RUN. No deployment has been executed by the assistant.
