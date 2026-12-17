@@ -88,6 +88,7 @@ test(
 
   ["owner",[],"root-review",true],
   ["attempts",[],"root-review",false],
+  ["attempts",["directoryControl","quota"],"delete-candidate",true],
   ["grants",[],"root-review",true],
 
   [
@@ -700,7 +701,7 @@ test(
 
   assert.deepEqual(
    counters["delete-candidate"],
-   {present:11,absent:2}
+   {present:12,absent:2}
   );
 
   assert.deepEqual(

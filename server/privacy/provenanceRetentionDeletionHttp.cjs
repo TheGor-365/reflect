@@ -6,7 +6,7 @@ const ORIGIN="https://reflect-ai-staging.web.app";
 const APP_ID="1:599679789981:web:d4d8743dbff0fe40af1d74";
 const ID=/^[A-Za-z0-9_-]{1,128}$/;
 const MAX_BYTES=1024;
-const {createProvenanceRetention}=require("./provenanceRetention.cjs");
+const {createProvenanceRetention,DIRECTORY_PAGE_SIZE}=require("./provenanceRetention.cjs");
 const {createSessionDeletionRuntime}=require("./provenanceRetentionDeletionRuntime.cjs");
 function respond(res,status,data,cors=false){
   res.writeHead(status,{"content-type":"application/json; charset=utf-8",
@@ -61,7 +61,7 @@ function createSessionPrivacyListener({verifyAuth,verifyAppCheck,authorizeAccoun
       const result=await execute(body,{uid:principal.uid});
       if(directory){
         const ids=result?.ids,next=result?.nextAfter;
-        if(!Array.isArray(ids)||ids.length>32||ids.some(id=>typeof id!=="string"||!ID.test(id))||
+        if(!Array.isArray(ids)||ids.length>DIRECTORY_PAGE_SIZE||ids.some(id=>typeof id!=="string"||!ID.test(id))||
            new Set(ids).size!==ids.length||!(next===null||(ids.length>0&&next===ids.at(-1))))throw Error("invalid-result");
         return respond(res,200,{ids,nextAfter:next},true);
       }

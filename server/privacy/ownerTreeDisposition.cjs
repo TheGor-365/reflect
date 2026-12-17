@@ -103,6 +103,9 @@ function classifyOwnerDocument(input){
   )return "coordinate";
  }
 
+ if(root==="attempts"&&path.length===2&&path[0]==="directoryControl"&&path[1]==="quota")
+  return "delete-candidate";
+
  if(root==="attempts"&&
     path[0]==="sessions"){
 

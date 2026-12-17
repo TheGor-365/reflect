@@ -7,6 +7,7 @@ const ORIGIN = 'https://reflect-ai-api-staging.up.railway.app';
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const validId = value => typeof value === 'string' && ID.test(value);
 export const SESSION_DIRECTORY_MAX_PAGES = 32;
+export const SESSION_DIRECTORY_PAGE_SIZE = 128;
 export const sessionDirectoryRequested = () =>
   import.meta.env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY === 'true';
 
@@ -27,7 +28,7 @@ const unavailable = () => new Error('session-directory-unavailable');
 function checkedPage(body, after) {
   if (!body || Object.getPrototypeOf(body) !== Object.prototype ||
       Object.keys(body).sort().join(',') !== 'ids,nextAfter' ||
-      !Array.isArray(body.ids) || body.ids.length > 32) throw unavailable();
+      !Array.isArray(body.ids) || body.ids.length > SESSION_DIRECTORY_PAGE_SIZE) throw unavailable();
   let previous = after;
   for (const id of body.ids) {
     if (!validId(id) || (previous !== null && id <= previous)) throw unavailable();

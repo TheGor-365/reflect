@@ -224,6 +224,9 @@ test("AD5.15a exact public document allowlist",()=>{
   "unknown-blocked"
  );
  assert.equal(disposition("owner","sessionDirectoryControl","revision"),"delete-candidate");
+ assert.equal(disposition("attempts","directoryControl","quota"),"delete-candidate");
+ assert.equal(disposition("attempts","directoryControl","unknown"),"unknown-blocked");
+ assert.equal(disposition("attempts","directoryControl","quota","nested","x"),"unknown-blocked");
  assert.equal(disposition("owner","sessionDirectoryControl","other"),"unknown-blocked");
  assert.equal(disposition("owner","sessionDirectoryControl","revision","nested","other"),"unknown-blocked");
 });

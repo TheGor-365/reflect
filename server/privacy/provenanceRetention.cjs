@@ -8,6 +8,7 @@ const {validateSweepClaim,requireSweep}=require("./provenanceRetentionSweepFence
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const valid = x => typeof x === "string" && ID.test(x);
 const MAX_BATCH = 100;
+const DIRECTORY_PAGE_SIZE=128,DIRECTORY_SCAN_LIMIT=160;
 const { createHash } = require("node:crypto");
 const DELETION_FLAG = "_reflectAiPrivate/reflect-8fdc8/runtimeFlags/sessionDeletion";
 const JOB_ROOT = "_reflectAiPrivate/reflect-8fdc8/retentionJobs";
@@ -224,7 +225,7 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
       throw Error("invalid-session-directory-scope");
     const uid=principal.uid,root="artifacts/reflect-8fdc8/users/"+uid+"/sessions";
     const privateRoot="_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/";
-    const pageSize=32,scanLimit=64;
+    const pageSize=DIRECTORY_PAGE_SIZE,scanLimit=DIRECTORY_SCAN_LIMIT;
     return db.runTransaction(async tx=>{
       await accountFence.requireActive(tx,uid);
       let q=db.collection(root).orderBy("__name__").select("uid","ownerUid");
@@ -250,4 +251,4 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
   }
   return Object.freeze({ scrubDeletedSession, scrubDeletedSessionAcceptances, revokeAndDeleteSession, listReadableSessionIds });
 }
-module.exports = { createProvenanceRetention, privateTurnProvenancePatch, JOB_ROOT, jobId, DELETION_FLAG };
+module.exports = { createProvenanceRetention, privateTurnProvenancePatch, JOB_ROOT, jobId, DELETION_FLAG, DIRECTORY_PAGE_SIZE, DIRECTORY_SCAN_LIMIT };

@@ -9,6 +9,7 @@ const { PolicyError } = require("../ai/policy.cjs");
 const { PROJECT_ID, NAMESPACE } = require("./contextConsent.cjs");
 
 const MAX_PREVIEWS_PER_UTC_HOUR = 20;
+const MAX_DIRECTORY_PAGES_PER_UTC_HOUR=120;
 const HOUR_MS = 60 * 60 * 1000;
 const UID = /^[A-Za-z0-9_-]{1,128}$/;
 const fail = code => { throw new PolicyError(code); };
@@ -25,8 +26,8 @@ function createPreviewQuota({ db, projectId, clock = Date.now, accountFenceEnabl
   }
 
   // Independent admission for owner directory pages; no AI quota sharing.
-  const limit=purpose==="session-directory"?120:MAX_PREVIEWS_PER_UTC_HOUR;
-  const collection=purpose==="session-directory"?"sessionDirectoryQuotas":"contextPreviewQuotas";
+  const directory=purpose==="session-directory";
+  const limit=directory?MAX_DIRECTORY_PAGES_PER_UTC_HOUR:MAX_PREVIEWS_PER_UTC_HOUR;
   const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
   return Object.freeze({
     async consume(uid) {
@@ -36,18 +37,25 @@ function createPreviewQuota({ db, projectId, clock = Date.now, accountFenceEnabl
         fail("invalid-server-time");
       }
       const hour = Math.floor(now / HOUR_MS);
-      const ref = db.doc(
-        `_reflectAiPrivate/${NAMESPACE}/${collection}/${uid}`
-      );
+      // Exact owner-tree disposition, not a shared/global accounting row.
+      const ref = db.doc(directory?
+        `_reflectAiPrivate/${NAMESPACE}/attemptOwners/${uid}/directoryControl/quota`:
+        `_reflectAiPrivate/${NAMESPACE}/contextPreviewQuotas/${uid}`);
+      const old=directory?db.doc(`_reflectAiPrivate/${NAMESPACE}/sessionDirectoryQuotas/${uid}`):null;
       return db.runTransaction(async tx => {
       if(accountFence) await accountFence.requireActive(tx,uid);
+        // This candidate was never accepted for deployment. Do not assume
+        // old counter absence, silently reset admission, or erase a legacy
+        // record. A present/uncertain legacy row requires operator review.
+        if(old && (await tx.get(old))?.exists!==false) fail('legacy-directory-quota-present');
         const snap = await tx.get(ref);
         const prev = snap.exists ? snap.data() : null;
+        if(directory&&(snap.exists!==true&&snap.exists!==false))fail('invalid-preview-quota');
         if (snap.exists &&
             (!plain(prev) || prev.uid !== uid ||
              !Number.isSafeInteger(prev.hour) || prev.hour < 0 ||
              !Number.isSafeInteger(prev.count) || prev.count < 0 ||
-             prev.count > limit)) {
+             prev.count > limit || (directory&&(Object.keys(prev).sort().join(',')!=='count,hour,uid'||prev.hour>hour)))) {
           fail("invalid-preview-quota");
         }
         const count = prev?.hour === hour ? prev.count : 0;
@@ -62,5 +70,5 @@ function createPreviewQuota({ db, projectId, clock = Date.now, accountFenceEnabl
 }
 
 module.exports = {
-  MAX_PREVIEWS_PER_UTC_HOUR, HOUR_MS, createPreviewQuota
+  MAX_PREVIEWS_PER_UTC_HOUR, MAX_DIRECTORY_PAGES_PER_UTC_HOUR, HOUR_MS, createPreviewQuota
 };

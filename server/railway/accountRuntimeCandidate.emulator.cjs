@@ -99,25 +99,32 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   assert.deepEqual(await directory.listReadableSessionIds({after:"active"},{uid}),{ids:[],nextAfter:null});
   // Pagination must preserve every active row, not return the revoked ID
   // as a cursor, and never require reading transcript fields.
-  const pageRefs=Array.from({length:34},(_,i)=>db.doc(owner+"/sessions/page-"+String(i).padStart(2,"0")));
+  const pageRefs=Array.from({length:130},(_,i)=>db.doc(owner+"/sessions/page-"+String(i).padStart(3,"0")));
   refs.push(...pageRefs);
   const pageBatch=db.batch();for(const ref of pageRefs)pageBatch.set(ref,{ownerUid:uid});await pageBatch.commit();
   const firstPage=await directory.listReadableSessionIds({},{uid});
-  assert.equal(firstPage.ids.length,32);assert.equal(firstPage.nextAfter,"page-30");
+  assert.equal(firstPage.ids.length,128);assert.equal(firstPage.nextAfter,"page-126");
   const secondPage=await directory.listReadableSessionIds({after:firstPage.nextAfter},{uid});
-  assert.deepEqual(secondPage,{ids:["page-31","page-32","page-33"],nextAfter:null});
+  assert.deepEqual(secondPage,{ids:["page-127","page-128","page-129"],nextAfter:null});
   assert.deepEqual([...firstPage.ids,...secondPage.ids],["active",...pageRefs.map(ref=>ref.id)]);
   assert.deepEqual((await session.get()).data(),{chatHistory:[{content:"REVOKED_FIXTURE"}]});
   console.log("C1_S3_GUARDED_SESSION_DIRECTORY_PAGINATION_PASS");
   // Verify the new exact signed transport, independent of AI entitlement
   // and deletion gate. Use the actual shared dispatcher, no fake list result.
   const directoryPath="/v1/privacy/session-directory";
-  const directoryQuota=db.doc(root+"sessionDirectoryQuotas/"+uid);
+  const directoryQuota=db.doc(root+"attemptOwners/"+uid+"/directoryControl/quota");
+  const legacyQuota=db.doc(root+"sessionDirectoryQuotas/"+uid);
   const previewQuota=db.doc(root+"contextPreviewQuotas/"+uid);
-  refs.push(directoryQuota);
+  refs.push(directoryQuota,legacyQuota);
   const oldPreviewQuota=(await previewQuota.get()).data();
   await db.doc(root+"entitlements/"+uid).delete();
   await flag.set({enabled:false});
+  const legacyCounter={uid,hour:Math.floor(now/3600000),count:99};
+  await legacyQuota.set(legacyCounter);
+  assert.equal((await post(directoryPath,{after:null})).status,503);
+  assert.deepEqual((await legacyQuota.get()).data(),legacyCounter);
+  assert.equal((await directoryQuota.get()).exists,false);
+  await legacyQuota.delete(); // synthetic fixture only; runtime never removes legacy quota
   const pageToken="fixture-"+randomUUID();
   const httpFirst=await post(directoryPath,{after:null},pageToken);
   assert.equal(httpFirst.status,200);assert.deepEqual(httpFirst.body,firstPage);
@@ -132,6 +139,7 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   const limited=await post(directoryPath,{after:null});
   assert.equal(limited.status,429);assert.deepEqual(limited.body,{error:"resource-exhausted"});
   assert.equal((await directoryQuota.get()).data().count,120);
+  console.log("C1_S3_DIRECTORY_128_PAGE_OWNER_TREE_QUOTA_PASS");
   console.log("C1_S3_SIGNED_DIRECTORY_HTTP_PASS");
   await marker.set({schemaVersion:1});
   const revokedDirectory=await post(directoryPath,{after:null});

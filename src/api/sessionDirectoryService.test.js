@@ -10,7 +10,7 @@ vi.mock('../firebase/config', () => ({
   auth: state.auth, appCheckClient: {}, stagingAppCheckEnabled: true,
   hostedAiEnabled: false, appId: 'reflect-8fdc8'
 }));
-import { readSessionDirectory, SESSION_DIRECTORY_MAX_PAGES } from './sessionDirectoryService';
+import { readSessionDirectory, SESSION_DIRECTORY_MAX_PAGES, SESSION_DIRECTORY_PAGE_SIZE } from './sessionDirectoryService';
 const fetchMock = vi.fn();
 const page = (ids, nextAfter = null) => ({ status: 200, json: async () => ({ ids, nextAfter }) });
 beforeEach(() => {
@@ -71,6 +71,15 @@ describe('guarded session directory transport', () => {
       .mockResolvedValueOnce({status:429,json:async()=>({error:'resource-exhausted'})});
     await expect(readSessionDirectory('alice')).rejects.toThrow();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+  it('accepts 128 IDs per page and rejects oversized pages without partial delivery', async()=>{
+    expect(SESSION_DIRECTORY_PAGE_SIZE).toBe(128);
+    const ids=Array.from({length:128},(_,i)=>'p'+String(i).padStart(3,'0'));
+    fetchMock.mockResolvedValueOnce(page(ids,ids.at(-1))).mockResolvedValueOnce(page(['q']));
+    await expect(readSessionDirectory('alice')).resolves.toEqual([...ids,'q']);
+    fetchMock.mockClear().mockResolvedValueOnce(page([...ids,'q']));
+    await expect(readSessionDirectory('alice')).rejects.toThrow('session-directory-unavailable');
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
   it('bounds pages and fails closed rather than silently truncating history', async () => {
     let n=0;
