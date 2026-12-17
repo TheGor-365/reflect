@@ -70,13 +70,15 @@ const SYNTHETIC_AI_FLAGS=Object.freeze({...PROTOTYPE_FLAGS,
   VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW:'true',
   VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY:'true'
 });
-// CI-only coordinated artifact. Never accepted by owner-preparation or
-// Railway's existing launch manifest verifier. No Rules deploy config.
+// Separate CI and owner preparation identities. Neither authorizes deploy.
 const SESSION_DIRECTORY_PROFILE='session-directory-ci-v1';
+const SESSION_DIRECTORY_OWNER_PROFILE='session-directory-owner-v1';
+const SESSION_DIRECTORY_PREPARE_PROFILE='session-directory-owner-preparation';
 const SESSION_DIRECTORY_FLAGS=Object.freeze({...SYNTHETIC_AI_FLAGS,
   VITE_ENABLE_REFLECT_SESSION_DIRECTORY:'true'
 });
 const SESSION_DIRECTORY_RULES='tests/staging/firestore.session-directory.candidate.rules';
+const SESSION_DIRECTORY_RULES_CONFIG='firebase.session-directory-rules.json';
 const PROTOTYPE_RULES='tests/staging/firestore.prototype-isolation.candidate.rules';
 const PROTOTYPE_RULES_CONFIG='firebase.prototype-rules.json';
 // A separate Rules-only config prevents implicit Functions, index, Storage,
@@ -87,10 +89,16 @@ function checkPrototypeRulesConfig(config){
     config.firestore.rules===PROTOTYPE_RULES,'Prototype Rules config must select only the accepted isolation Rules.');
   return true;
 }
+function checkDirectoryRulesConfig(config){
+  assert(config&&Object.keys(config).length===1&&config.firestore&&
+    Object.keys(config.firestore).length===1&&config.firestore.rules===SESSION_DIRECTORY_RULES,
+    'Directory Rules config must select only the coordinated directory Rules.');
+  return true;
+}
 function checkConfig(env,config,{profile='hosting-only'}={}){
-  if(!['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_PREPARE_PROFILE,SESSION_DIRECTORY_PROFILE].includes(profile))return ['Unknown release profile.'];
-  const ownerPreparation=profile===PROTOTYPE_PREPARE_PROFILE||profile===SYNTHETIC_AI_PREPARE_PROFILE;
-  const directory=profile===SESSION_DIRECTORY_PROFILE;
+  if(!['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_PREPARE_PROFILE,SESSION_DIRECTORY_PROFILE,SESSION_DIRECTORY_PREPARE_PROFILE].includes(profile))return ['Unknown release profile.'];
+  const ownerPreparation=profile===PROTOTYPE_PREPARE_PROFILE||profile===SYNTHETIC_AI_PREPARE_PROFILE||profile===SESSION_DIRECTORY_PREPARE_PROFILE;
+  const directory=profile===SESSION_DIRECTORY_PROFILE||profile===SESSION_DIRECTORY_PREPARE_PROFILE;
   const syntheticAI=profile===SYNTHETIC_AI_PROFILE||profile===SYNTHETIC_AI_PREPARE_PROFILE||directory;
   const prototype=profile===PROTOTYPE_PROFILE||ownerPreparation||syntheticAI;
   const flags=directory?SESSION_DIRECTORY_FLAGS:syntheticAI?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS;
@@ -148,7 +156,7 @@ function checkConfig(env,config,{profile='hosting-only'}={}){
   // No existing release profile may publish an enabled migration candidate.
   push(directory?env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY==='true':
     (env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY===undefined || env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY==='false'),
-    directory?'Directory CI candidate requires exact VITE_ENABLE_REFLECT_SESSION_DIRECTORY=true.':
+    directory?'Directory candidate requires exact VITE_ENABLE_REFLECT_SESSION_DIRECTORY=true.':
     'Session directory migration must remain OFF pending coordinated client/Rules/API acceptance.');
   // M3d uses independent gates, not the older AI-01K Context Preview flag.
   // A Hosting-only release cannot authorize either new history route.
@@ -250,13 +258,16 @@ function checkPrototypeToolchain(nodeVersion=process.version,npmVersion){
   return {node:nodeVersion,npm:npmVersion};
 }
 function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind='synthetic-ci',publicConfigDigest=null,profile=PROTOTYPE_PROFILE}={}){
-  const directory=profile===SESSION_DIRECTORY_PROFILE;
+  const directoryOwner=profile===SESSION_DIRECTORY_OWNER_PROFILE;
+  const directory=profile===SESSION_DIRECTORY_PROFILE||directoryOwner;
   assert(profile===PROTOTYPE_PROFILE||(profile===SYNTHETIC_AI_PROFILE&&((publicConfigKind==='synthetic-ci'&&publicConfigDigest===null)||(publicConfigKind==='owner-public-config'&&/^[a-f0-9]{64}$/.test(publicConfigDigest||''))))||
-    (directory&&publicConfigKind==='synthetic-ci'&&publicConfigDigest===null),'Unsupported artifact profile.');
+    (profile===SESSION_DIRECTORY_PROFILE&&publicConfigKind==='synthetic-ci'&&publicConfigDigest===null)||
+    (directoryOwner&&publicConfigKind==='owner-public-config'&&/^[a-f0-9]{64}$/.test(publicConfigDigest||'')),'Unsupported artifact profile.');
   const toolchain=checkPrototypeToolchain();
   checkPrototypeRulesConfig(JSON.parse(fs.readFileSync(path.join(ROOT,PROTOTYPE_RULES_CONFIG),'utf8')));
   const hash=data=>crypto.createHash('sha256').update(data).digest('hex');
   const read=relative=>fs.readFileSync(path.join(ROOT,relative));
+  if(directoryOwner)checkDirectoryRulesConfig(JSON.parse(read(SESSION_DIRECTORY_RULES_CONFIG)));
   const entries=[];
   function walk(relative){
     for(const name of fs.readdirSync(path.join(dist,relative)).sort()){
@@ -277,13 +288,17 @@ function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind=
     ...(publicConfigDigest?{publicConfigSha256:publicConfigDigest}:{}),
     rulesPath:directory?SESSION_DIRECTORY_RULES:PROTOTYPE_RULES,
     rulesSha256:hash(read(directory?SESSION_DIRECTORY_RULES:PROTOTYPE_RULES)),
-    ...(directory?{rulesConfigPath:null,rulesConfigSha256:null,
+    ...(directory?{rulesConfigPath:directoryOwner?SESSION_DIRECTORY_RULES_CONFIG:null,
+      rulesConfigSha256:directoryOwner?hash(read(SESSION_DIRECTORY_RULES_CONFIG)):null,
       directoryClientSha256:hash(read('src/api/sessionDirectoryService.js')),
       directorySubscriptionSha256:hash(read('src/hooks/sessionDirectorySubscription.js')),
       directoryExportSha256:hash(read('src/security/ownerDataExport.js')),
       directoryTransportSha256:hash(read('server/privacy/provenanceRetentionDeletionHttp.cjs')),
       directoryRetentionSha256:hash(read('server/privacy/provenanceRetention.cjs')),
-      directoryQuotaSha256:hash(read('server/privacy/contextPreviewQuota.cjs'))}:
+      directoryQuotaSha256:hash(read('server/privacy/contextPreviewQuota.cjs')),
+      ...(directoryOwner?{directoryPersistenceSha256:hash(read('src/features/Sessions/sessionPersistence.js')),
+        directoryHookSha256:hash(read('src/hooks/useFirestore.js')),
+        releaseGuardSha256:hash(read('scripts/staging-release-guard.cjs'))}: {})}:
       {rulesConfigPath:PROTOTYPE_RULES_CONFIG,rulesConfigSha256:hash(read(PROTOTYPE_RULES_CONFIG))}),
     hostingConfigSha256:hash(read('firebase.staging.json')),
     railwayEntrySha256:hash(read('server/railway/index.cjs')),
@@ -299,16 +314,19 @@ function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind=
 // the new output directory; no separately supplied or stale dist is accepted.
 async function preparePrototype(){return prepareOwnerArtifact(PROTOTYPE_PROFILE);}
 async function prepareSyntheticAi(){return prepareOwnerArtifact(SYNTHETIC_AI_PROFILE);}
+async function prepareSessionDirectory(){return prepareOwnerArtifact(SESSION_DIRECTORY_OWNER_PROFILE);}
 async function prepareOwnerArtifact(profile){
-  assert([PROTOTYPE_PROFILE,SYNTHETIC_AI_PROFILE].includes(profile),'Unknown owner artifact profile.');
+  assert([PROTOTYPE_PROFILE,SYNTHETIC_AI_PROFILE,SESSION_DIRECTORY_OWNER_PROFILE].includes(profile),'Unknown owner artifact profile.');
+  const directory=profile===SESSION_DIRECTORY_OWNER_PROFILE;
   const syntheticAI=profile===SYNTHETIC_AI_PROFILE;
-  const flags=syntheticAI?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS;
-  const prepareProfile=syntheticAI?SYNTHETIC_AI_PREPARE_PROFILE:PROTOTYPE_PREPARE_PROFILE;
+  const flags=directory?SESSION_DIRECTORY_FLAGS:syntheticAI?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS;
+  const prepareProfile=directory?SESSION_DIRECTORY_PREPARE_PROFILE:syntheticAI?SYNTHETIC_AI_PREPARE_PROFILE:PROTOTYPE_PREPARE_PROFILE;
   const actual=checkGit(process.env.REFLECT_STAGING_EXPECTED_SHA);
   assert(process.env.CI!=='true','Owner preparation must run outside CI.');
   checkPrototypeToolchain();
   const config=JSON.parse(fs.readFileSync(path.join(ROOT,'firebase.staging.json'),'utf8'));
   checkPrototypeRulesConfig(JSON.parse(fs.readFileSync(path.join(ROOT,PROTOTYPE_RULES_CONFIG),'utf8')));
+  if(directory)checkDirectoryRulesConfig(JSON.parse(fs.readFileSync(path.join(ROOT,SESSION_DIRECTORY_RULES_CONFIG),'utf8')));
   let loaded;
   try{const vite=await import('vite');loaded=vite.loadEnv('staging',ROOT,'VITE_');}
   catch{fail('Cannot load Vite public configuration. Install locked dependencies locally.');}
@@ -317,7 +335,7 @@ async function prepareOwnerArtifact(profile){
   const publicEnv={...loaded,...flags};
   const errors=checkConfig({...publicEnv,CI:process.env.CI},config,{profile:prepareProfile});
   if(errors.length)fail('STOP: Prototype preparation rejected configuration:\n'+errors.map(e=>' - '+e).join('\n'));
-  const temp=fs.mkdtempSync(path.join(os.tmpdir(),syntheticAI?'reflect-synthetic-ai-':'reflect-prototype-'));
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),directory?'reflect-directory-owner-':syntheticAI?'reflect-synthetic-ai-':'reflect-prototype-'));
   const envDir=path.join(temp,'empty-env');
   const dist=path.join(temp,'dist');
   fs.mkdirSync(envDir,{mode:0o700});
@@ -335,7 +353,7 @@ async function prepareOwnerArtifact(profile){
     // Copy immutable release inputs into the fresh private directory. The
     // Firebase CLI paths are relative to these configs, not the source tree.
     for(const [relative,field] of [['firebase.staging.json','hostingConfigSha256'],
-      [PROTOTYPE_RULES_CONFIG,'rulesConfigSha256'],[PROTOTYPE_RULES,'rulesSha256']]){
+      [manifest.rulesConfigPath,'rulesConfigSha256'],[manifest.rulesPath,'rulesSha256']]){
       const bytes=fs.readFileSync(path.join(ROOT,relative));
       assert(crypto.createHash('sha256').update(bytes).digest('hex')===manifest[field],
         'Release input changed during preparation.');
@@ -345,7 +363,7 @@ async function prepareOwnerArtifact(profile){
     }
     const manifestRaw=JSON.stringify(manifest,null,2)+'\n';
     fs.writeFileSync(path.join(temp,'manifest.json'),manifestRaw,{flag:'wx',mode:0o600});
-    const marker=syntheticAI?'C1_S3_SYNTHETIC_AI_OWNER':'C1_S3_PROTOTYPE_OWNER';
+    const marker=directory?'C1_S3_DIRECTORY_OWNER':syntheticAI?'C1_S3_SYNTHETIC_AI_OWNER':'C1_S3_PROTOTYPE_OWNER';
     process.stdout.write(marker+'_MANIFEST_SHA256='+crypto.createHash('sha256').update(manifestRaw).digest('hex')+'\n');
     process.stdout.write(marker+'_ARTIFACT_PREPARED='+JSON.stringify({directory:temp,...manifest})+'\n');
     return manifest;
@@ -421,6 +439,7 @@ if(require.main===module){
   (async()=>{
     if(process.argv.length===3&&process.argv[2]==='--prepare-prototype')await preparePrototype();
     else if(process.argv.length===3&&process.argv[2]==='--prepare-synthetic-ai')await prepareSyntheticAi();
+    else if(process.argv.length===3&&process.argv[2]==='--prepare-session-directory')await prepareSessionDirectory();
     else if(process.argv.length===3&&process.argv[2]==='--session-directory-candidate')await buildSessionDirectoryCandidate();
     else main();
   })().catch(error=>{
@@ -428,4 +447,4 @@ if(require.main===module){
     process.exitCode=1;
   });
 }
-module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,preparePrototype,checkPrototypeToolchain,checkPrototypeRulesConfig,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_FLAGS,SYNTHETIC_AI_PREPARE_PROFILE,prepareSyntheticAi,SESSION_DIRECTORY_PROFILE,SESSION_DIRECTORY_FLAGS,SESSION_DIRECTORY_RULES,buildSessionDirectoryCandidate};
+module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,preparePrototype,checkPrototypeToolchain,checkPrototypeRulesConfig,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_FLAGS,SYNTHETIC_AI_PREPARE_PROFILE,prepareSyntheticAi,SESSION_DIRECTORY_PROFILE,SESSION_DIRECTORY_FLAGS,SESSION_DIRECTORY_RULES,buildSessionDirectoryCandidate,SESSION_DIRECTORY_OWNER_PROFILE,SESSION_DIRECTORY_PREPARE_PROFILE,SESSION_DIRECTORY_RULES_CONFIG,checkDirectoryRulesConfig,prepareSessionDirectory};

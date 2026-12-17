@@ -376,7 +376,7 @@ async function createCoordinatedRuntimeFromCredentials({
 }
 
 function createRuntime({ profile = "legacy", prototypeOptions = null } = {}) {
-  if(Object.hasOwn(process.env,SYNTHETIC_AI_KEY)||Object.hasOwn(process.env,"REFLECT_SYNTHETIC_AI_LAUNCH_SCOPE"))throw Error("synthetic-ai-requires-explicit-launch");
+  if(Object.hasOwn(process.env,SYNTHETIC_AI_KEY)||Object.hasOwn(process.env,"REFLECT_SYNTHETIC_AI_LAUNCH_SCOPE")||hasDirectoryCutover(process.env))throw Error("synthetic-ai-requires-explicit-launch");
   if (process.env.REFLECT_ACCOUNT_FENCE_ENABLED === "yes") {
     throw Error("AD3 account fence activation blocked pending coordinated review");
   }
@@ -632,6 +632,7 @@ function createRuntimeDispatcher({ aiRoute, consentRoute = null, previewRoute = 
 // checks local consistency, not actual published Rules or operator IAM.
 function verifyPrototypeLaunch(env=process.env,nodeVersion=process.version) {
   try {
+    if(hasDirectoryCutover(env))throw Error('invalid');
     return verifyOwnerArtifact(env,nodeVersion,false);
   } catch { throw Error("prototype-launch-refused"); }
 }
@@ -639,6 +640,7 @@ function verifyPrototypeLaunch(env=process.env,nodeVersion=process.version) {
 // read a provider key, or activate a provider-capable runtime.
 function verifySyntheticAiOwnerArtifact(env=process.env,nodeVersion=process.version) {
   try {
+    if(hasDirectoryCutover(env))throw Error('invalid');
     return verifyOwnerArtifact(env,nodeVersion,true);
   } catch { throw Error("synthetic-ai-artifact-refused"); }
 }
@@ -697,6 +699,64 @@ function verifyOwnerArtifact(env,nodeVersion,syntheticAI,persistentOwner=false) 
 // Separate owner-approved scope, not an independent provider spending cap.
 // This verifies local configuration identity only. External billing/identity
 // evidence and scoped operator release approval are required before staging.
+const DIRECTORY_CUTOVER_PREFIX="REFLECT_SESSION_DIRECTORY_RELEASE_";
+function hasDirectoryCutover(env){
+  return Object.keys(env).some(key=>key.startsWith(DIRECTORY_CUTOVER_PREFIX));
+}
+// An explicit migration binding is additional to (never a replacement for)
+// the existing persistent owner grant. The exact new source/manifest and
+// operator approval hashes are local consistency evidence, not proof of
+// live Firebase Rules, Hosting bytes, IAM or successful preflight.
+function verifyDirectoryCutover(env,nodeVersion,source){
+  const p=DIRECTORY_CUTOVER_PREFIX;
+  const fields=["MANIFEST","MANIFEST_SHA256","APPROVAL","APPROVAL_SHA256"];
+  if(Object.keys(env).filter(k=>k.startsWith(p)).sort().join(",")!==
+     fields.map(k=>p+k).sort().join(","))throw Error("invalid");
+  const hash=data=>require("node:crypto").createHash("sha256").update(data).digest("hex");
+  const raw=env[p+"MANIFEST"],approvalRaw=env[p+"APPROVAL"];
+  if(typeof raw!=="string"||raw.length>16384||
+     typeof approvalRaw!=="string"||approvalRaw.length>4096||
+     hash(raw)!==env[p+"MANIFEST_SHA256"]||hash(approvalRaw)!==env[p+"APPROVAL_SHA256"])
+    throw Error("invalid");
+  const m=JSON.parse(raw),a=JSON.parse(approvalRaw);
+  const {SESSION_DIRECTORY_OWNER_PROFILE,SESSION_DIRECTORY_FLAGS,SESSION_DIRECTORY_RULES,
+    SESSION_DIRECTORY_RULES_CONFIG,checkDirectoryRulesConfig}=require("../../scripts/staging-release-guard.cjs");
+  if(!a||Object.keys(a).sort().join(",")!=="manifestSha256,mode,priorScopeSha256,sourceHead"||
+     a.mode!=="session-directory-cutover-v1"||a.sourceHead!==source||
+     a.manifestSha256!==env[p+"MANIFEST_SHA256"]||
+     a.priorScopeSha256!==env.REFLECT_SYNTHETIC_AI_APPROVED_SCOPE_SHA256)
+    throw Error("invalid");
+  if(!m||m.profile!==SESSION_DIRECTORY_OWNER_PROFILE||m.deployable!==false||
+     m.sourceHead!==source||m.publicConfigKind!=="owner-public-config"||
+     m.toolchain?.node!==nodeVersion||m.toolchain?.npm!=="10.9.9"||
+     !/^[a-f0-9]{64}$/.test(m.publicConfigSha256||"")||
+     !/^[a-f0-9]{64}$/.test(m.distSha256||"")||
+     !Number.isSafeInteger(m.distFiles)||m.distFiles<1||
+     m.rulesPath!==SESSION_DIRECTORY_RULES||m.rulesConfigPath!==SESSION_DIRECTORY_RULES_CONFIG||
+     !m.flags||Object.keys(m.flags).length!==Object.keys(SESSION_DIRECTORY_FLAGS).length||
+     !Object.entries(SESSION_DIRECTORY_FLAGS).every(([key,value])=>m.flags[key]===value))
+    throw Error("invalid");
+  const root=require("node:path").resolve(__dirname,"../..");
+  const read=file=>require("node:fs").readFileSync(require("node:path").join(root,file));
+  for(const [field,file] of Object.entries({
+    rulesSha256:SESSION_DIRECTORY_RULES,rulesConfigSha256:SESSION_DIRECTORY_RULES_CONFIG,
+    hostingConfigSha256:"firebase.staging.json",railwayEntrySha256:"server/railway/index.cjs",
+    railwayCandidateSha256:"server/railway/accountRuntimeCandidate.cjs",
+    lockSha256:"package-lock.json",serverPackageSha256:"server/package.json",serverLockSha256:"server/package-lock.json",
+    directoryClientSha256:"src/api/sessionDirectoryService.js",
+    directorySubscriptionSha256:"src/hooks/sessionDirectorySubscription.js",
+    directoryExportSha256:"src/security/ownerDataExport.js",
+    directoryTransportSha256:"server/privacy/provenanceRetentionDeletionHttp.cjs",
+    directoryRetentionSha256:"server/privacy/provenanceRetention.cjs",
+    directoryQuotaSha256:"server/privacy/contextPreviewQuota.cjs",
+    directoryPersistenceSha256:"src/features/Sessions/sessionPersistence.js",
+    directoryHookSha256:"src/hooks/useFirestore.js",
+    releaseGuardSha256:"scripts/staging-release-guard.cjs"})){
+    if(m[field]!==hash(read(file)))throw Error("invalid");
+  }
+  checkDirectoryRulesConfig(JSON.parse(read(SESSION_DIRECTORY_RULES_CONFIG)));
+  return Object.freeze({sourceHead:source,manifestSha256:a.manifestSha256});
+}
 function verifySyntheticAiLaunch(env=process.env,nodeVersion=process.version,now=Date.now()){
   try{
     const raw=env.REFLECT_SYNTHETIC_AI_LAUNCH_SCOPE;
@@ -719,6 +779,8 @@ function verifySyntheticAiLaunch(env=process.env,nodeVersion=process.version,now
     // This is not a fallback from a failed or expired temporary approval.
     const persistent=keys==="manifestSha256,mode,sourceHead,uid"&&s.mode==="owner-on-demand-v1";
     const source=verifyOwnerArtifact(env,nodeVersion,true,persistent);
+    if(hasDirectoryCutover(env)&&!persistent)throw Error('invalid');
+    const directoryCutover=hasDirectoryCutover(env)?verifyDirectoryCutover(env,nodeVersion,source):null;
     if(persistent){
       scope=Object.freeze({uid:s.uid,mode:s.mode});
     }else{
@@ -729,7 +791,7 @@ function verifySyntheticAiLaunch(env=process.env,nodeVersion=process.version,now
          new Set(s.bodySha256).size!==s.bodySha256.length)throw Error("invalid");
       scope=Object.freeze({uid:s.uid,expiresAtMs:s.expiresAtMs,bodySha256:Object.freeze([...s.bodySha256])});
     }
-    const approval=Object.freeze({source,scope});
+    const approval=Object.freeze({source,scope,...(directoryCutover?{directoryCutover}:{})});
     syntheticLaunchApprovals.add(approval);
     return approval;
   }catch{throw Error("synthetic-ai-launch-refused");}

@@ -951,6 +951,54 @@ test("synthetic AI owner artifact identity binds distinct profile, exact source 
   assert.throws(()=>verifySyntheticAiLaunch(bad,"v22.23.5",now),/synthetic-ai-launch-refused/);
  }
  assert.throws(()=>verifySyntheticAiLaunch(nextEnv,"v25.2.1",now),/synthetic-ai-launch-refused/);
+ // A new directory artifact binds the exact source without replacing or
+ // widening the existing persistent AI authorization.
+ const {SESSION_DIRECTORY_OWNER_PROFILE,SESSION_DIRECTORY_FLAGS,SESSION_DIRECTORY_RULES,
+  SESSION_DIRECTORY_RULES_CONFIG}=require("../../scripts/staging-release-guard.cjs");
+ const directoryManifest={...manifest,profile:SESSION_DIRECTORY_OWNER_PROFILE,sourceHead:nextSource,
+  flags:SESSION_DIRECTORY_FLAGS,rulesPath:SESSION_DIRECTORY_RULES,rulesConfigPath:SESSION_DIRECTORY_RULES_CONFIG};
+ for(const [field,file] of Object.entries({
+  rulesSha256:SESSION_DIRECTORY_RULES,rulesConfigSha256:SESSION_DIRECTORY_RULES_CONFIG,
+  directoryClientSha256:"src/api/sessionDirectoryService.js",
+  directorySubscriptionSha256:"src/hooks/sessionDirectorySubscription.js",
+  directoryExportSha256:"src/security/ownerDataExport.js",
+  directoryTransportSha256:"server/privacy/provenanceRetentionDeletionHttp.cjs",
+  directoryRetentionSha256:"server/privacy/provenanceRetention.cjs",
+  directoryQuotaSha256:"server/privacy/contextPreviewQuota.cjs",
+  directoryPersistenceSha256:"src/features/Sessions/sessionPersistence.js",
+  directoryHookSha256:"src/hooks/useFirestore.js",
+  releaseGuardSha256:"scripts/staging-release-guard.cjs"}))
+  directoryManifest[field]=hash(fs.readFileSync(path.join(root,file)));
+ const prefix="REFLECT_SESSION_DIRECTORY_RELEASE_";
+ function cutover(m=directoryManifest,overrides={},base=nextEnv){
+  const raw=JSON.stringify(m);
+  const a=JSON.stringify({mode:"session-directory-cutover-v1",sourceHead:nextSource,
+   manifestSha256:hash(raw),priorScopeSha256:nextEnv.REFLECT_SYNTHETIC_AI_APPROVED_SCOPE_SHA256,...overrides});
+  return {...base,[prefix+"MANIFEST"]:raw,[prefix+"MANIFEST_SHA256"]:hash(raw),
+   [prefix+"APPROVAL"]:a,[prefix+"APPROVAL_SHA256"]:hash(a)};
+ }
+ const newGrant=verifySyntheticAiLaunch(cutover(),"v22.23.5",now);
+ assert.deepEqual(newGrant.scope,verifiedPersistent.scope);
+ assert.deepEqual(newGrant.directoryCutover,{sourceHead:nextSource,
+  manifestSha256:hash(JSON.stringify(directoryManifest))});
+ assert.ok(Object.isFrozen(newGrant.directoryCutover));
+ for(const bad of [
+  cutover({...directoryManifest,publicConfigKind:"synthetic-ci"}),
+  cutover({...directoryManifest,profile:"session-directory-ci-v1"}),
+  cutover({...directoryManifest,rulesSha256:"0".repeat(64)}),
+  cutover({...directoryManifest,directoryQuotaSha256:"0".repeat(64)}),
+  cutover({...directoryManifest,flags:{...SESSION_DIRECTORY_FLAGS,VITE_ENABLE_REFLECT_SESSION_DIRECTORY:"false"}}),
+  cutover(directoryManifest,{uid:"another-owner"}),
+  cutover(directoryManifest,{priorScopeSha256:"0".repeat(64)}),
+  cutover(directoryManifest,{sourceHead:"0".repeat(40)}),
+  {...cutover(),RAILWAY_GIT_COMMIT_SHA:"f".repeat(40)},
+  {...nextEnv,[prefix+"MANIFEST"]:JSON.stringify(directoryManifest)},
+  {...cutover(),[prefix+"APPROVAL_SHA256"]:"0".repeat(64)},
+  {...cutover(),[prefix+"UNEXPECTED"]:"yes"},
+  cutover(directoryManifest,{},approved)
+ ])assert.throws(()=>verifySyntheticAiLaunch(bad,"v22.23.5",now),/synthetic-ai-launch-refused/);
+ assert.equal(verifySyntheticAiLaunch(nextEnv,"v22.23.5",now).directoryCutover,undefined);
+ console.log("C1_S3_DIRECTORY_CUTOVER_OWNER_SCOPE_PASS");
  console.log("C1_STAGING_PERSISTENT_OWNER_RELEASE_PASS");
  console.log("C1_S3_OWNER_ON_DEMAND_LAUNCH_SCOPE_PASS");
  console.log("C1_S3_SYNTHETIC_AI_LAUNCH_SCOPE_PASS");

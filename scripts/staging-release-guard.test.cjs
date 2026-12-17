@@ -268,3 +268,27 @@ test('session directory candidate is CI-only and cannot enter any old preparatio
   assert.notEqual(checkConfig(bad,hosting,{profile:SESSION_DIRECTORY_PROFILE}).length,0);
  assert.throws(()=>checkPrototypeRulesConfig({firestore:{rules:SESSION_DIRECTORY_RULES}}),/Prototype Rules config/);
 });
+
+test('directory owner preparation is distinct from CI and existing release profiles',()=>{
+ const {SESSION_DIRECTORY_PROFILE,SESSION_DIRECTORY_FLAGS,SESSION_DIRECTORY_OWNER_PROFILE,
+  SESSION_DIRECTORY_PREPARE_PROFILE,SESSION_DIRECTORY_RULES,checkDirectoryRulesConfig,
+  SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_PREPARE_PROFILE}=require('./staging-release-guard.cjs');
+ const env={...prototypeFixture(),...SESSION_DIRECTORY_FLAGS,CI:'false'};
+ const config=JSON.parse(env.VITE_FIREBASE_CONFIG);
+ config.apiKey='AIza'+'A'.repeat(35);
+ env.VITE_FIREBASE_CONFIG=JSON.stringify(config);
+ env.VITE_APP_CHECK_SITE_KEY='6L'+'B'.repeat(38);
+ assert.deepEqual(checkConfig(env,hosting,{profile:SESSION_DIRECTORY_PREPARE_PROFILE}),[]);
+ for(const profile of ['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,
+   SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_PREPARE_PROFILE,SESSION_DIRECTORY_PROFILE,SESSION_DIRECTORY_OWNER_PROFILE])
+   assert.notEqual(checkConfig(env,hosting,{profile}).length,0);
+ for(const bad of [{...env,CI:'true'},{...env,VITE_ENABLE_REFLECT_SESSION_DIRECTORY:'false'},
+   {...env,VITE_UNKNOWN_FEATURE:'true'},{...env,VITE_APP_CHECK_SITE_KEY:'ci-public-nondeployable-app-check-key-000'},
+   {...env,VITE_FIREBASE_CONFIG:JSON.stringify({...config,private_key:'fixture-secret'})}])
+   assert.notEqual(checkConfig(bad,hosting,{profile:SESSION_DIRECTORY_PREPARE_PROFILE}).length,0);
+ const rules={firestore:{rules:SESSION_DIRECTORY_RULES}};
+ assert.equal(checkDirectoryRulesConfig(rules),true);
+ for(const bad of [{},{firestore:{rules:'server/hosted/firestore.rules'}},
+   {firestore:{...rules.firestore,indexes:'indexes.json'}},{...rules,hosting:{}},{...rules,functions:[]}])
+   assert.throws(()=>checkDirectoryRulesConfig(bad),/Directory Rules config/);
+});

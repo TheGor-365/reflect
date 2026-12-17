@@ -1,0 +1,5 @@
+{
+  "firestore": {
+    "rules": "tests/staging/firestore.session-directory.candidate.rules"
+  }
+}
