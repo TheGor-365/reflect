@@ -965,3 +965,9 @@ test("A4 gateway exposes only whitelisted local capacity category, no limits or 
   });
  }
 });
+
+ test("directory preflight refuses forged or missing launch approval before credential access",async()=>{
+ const {inspectSessionDirectoryForApprovedOwner}=require("./index.cjs");
+ for(const approval of [null,undefined,{scope:{uid:"fixture-owner",mode:"owner-on-demand-v1"}}])
+  await assert.rejects(inspectSessionDirectoryForApprovedOwner({approval,readCredential:()=>assert.fail("credential read")}),/directory-preflight-refused/);
+});

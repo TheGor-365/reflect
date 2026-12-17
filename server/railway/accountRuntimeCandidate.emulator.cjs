@@ -90,7 +90,7 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   // Extend the existing lifecycle fixture using the exact same trusted
   // retention composition, with real Admin SDK query projections.
   const {createProvenanceRetention}=require("../privacy/provenanceRetention.cjs");
-  const directory=createProvenanceRetention({db:facade,projectId,deleteField:()=>FieldValue.delete(),accountFenceEnabled:true,requireDeletionFlag:true,isolateDerivedMemory:true});
+  const directory=createProvenanceRetention({db:facade,projectId,clock:()=>now,deleteField:()=>FieldValue.delete(),accountFenceEnabled:true,requireDeletionFlag:true,isolateDerivedMemory:true});
   const alive=db.doc(owner+"/sessions/active"),malformed=db.doc(owner+"/sessions/malformed"),wrong=db.doc(owner+"/sessions/wrong");
   const malformedGuard=db.doc(root+"attemptOwners/"+uid+"/sessions/malformed");
   refs.push(alive,malformed,wrong,malformedGuard);
@@ -117,10 +117,28 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   const previewQuota=db.doc(root+"contextPreviewQuotas/"+uid);
   refs.push(directoryQuota,legacyQuota);
   const oldPreviewQuota=(await previewQuota.get()).data();
+  const expectedReadiness={status:"ready-observed",reason:null,revision:"valid",legacyQuota:"absent",
+    quota:"absent",activeIds:131,pages:2,remainingPageRequests:120,fullRefreshesRemaining:60,exportFits:true};
+  const revBefore=await revision.get(),sourceBefore=await session.get();
+  const observed=await directory.inspectSessionDirectoryReadiness({uid});
+  assert.deepEqual(observed,expectedReadiness);
+  assert.doesNotMatch(JSON.stringify(observed),/REVOKED_FIXTURE|ACTIVE_PRIVATE_FIXTURE|page-0/);
+  assert.equal((await directoryQuota.get()).exists,false);
+  assert.equal((await legacyQuota.get()).exists,false);
+  assert.ok((await revision.get()).updateTime.isEqual(revBefore.updateTime));
+  assert.ok((await session.get()).updateTime.isEqual(sourceBefore.updateTime));
+  await revision.set({version:"malformed"});
+  assert.equal((await directory.inspectSessionDirectoryReadiness({uid})).reason,"invalid-revision");
+  assert.deepEqual((await revision.get()).data(),{version:"malformed"});
+  await revision.set(revBefore.data()); // synthetic fixture restoration only
+  await directoryQuota.set({uid,hour:Math.floor(now/3600000)+1,count:1});
+  assert.equal((await directory.inspectSessionDirectoryReadiness({uid})).reason,"invalid-quota");
+  await directoryQuota.delete(); // synthetic fixture only
   await db.doc(root+"entitlements/"+uid).delete();
   await flag.set({enabled:false});
   const legacyCounter={uid,hour:Math.floor(now/3600000),count:99};
   await legacyQuota.set(legacyCounter);
+  assert.equal((await directory.inspectSessionDirectoryReadiness({uid})).reason,"legacy-quota-present");
   assert.equal((await post(directoryPath,{after:null})).status,503);
   assert.deepEqual((await legacyQuota.get()).data(),legacyCounter);
   assert.equal((await directoryQuota.get()).exists,false);
@@ -135,6 +153,10 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   assert.equal((await post(directoryPath,{after:"../foreign"})).status,400);
   assert.deepEqual((await directoryQuota.get()).data(),{uid,hour:Math.floor(now/3600000),count:2});
   assert.deepEqual((await previewQuota.get()).data(),oldPreviewQuota);
+  await directoryQuota.update({count:116});
+  const short=await directory.inspectSessionDirectoryReadiness({uid});
+  assert.deepEqual(short,{...expectedReadiness,status:"blocked",reason:"insufficient-current-quota",quota:"valid",remainingPageRequests:4,fullRefreshesRemaining:2});
+  assert.equal((await directoryQuota.get()).data().count,116);
   await directoryQuota.update({count:120});
   const limited=await post(directoryPath,{after:null});
   assert.equal(limited.status,429);assert.deepEqual(limited.body,{error:"resource-exhausted"});
@@ -145,6 +167,8 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   const revokedDirectory=await post(directoryPath,{after:null});
   assert.equal(revokedDirectory.status,403);assert.deepEqual(revokedDirectory.body,{error:"permission-denied"});
   await assert.rejects(directory.listReadableSessionIds({},{uid}),/account-revoked/);
+  await assert.rejects(directory.inspectSessionDirectoryReadiness({uid}),/account-revoked/);
+  console.log("C1_S3_DIRECTORY_READ_ONLY_PREFLIGHT_PASS");
   const denied=await post(preview,{grantId,sourceId,scope:SCOPE});
   assert.equal(denied.status,403);assert.deepEqual(denied.body,{error:"permission-denied"});
   const listDenied=await post(consent,{action:"list"});

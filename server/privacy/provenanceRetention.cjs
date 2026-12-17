@@ -249,6 +249,74 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
       return {ids,nextAfter:more?ids.at(-1):null};
     });
   }
-  return Object.freeze({ scrubDeletedSession, scrubDeletedSessionAcceptances, revokeAndDeleteSession, listReadableSessionIds });
+  // Operator-only, read-only readiness observation. No raw IDs, source
+  // content, UID, counter contents, tokens or quota consumption in output.
+  // Each page is guarded; revision stability is NOT proof against old
+  // clients/Admin writes that bypass the coordinated revision protocol.
+  async function inspectSessionDirectoryReadiness(principal){
+    if(accountFence===null||!valid(principal?.uid))throw Error("invalid-session-directory-scope");
+    const uid=principal.uid;
+    const {validDirectoryQuota,MAX_DIRECTORY_PAGES_PER_UTC_HOUR,HOUR_MS}=require("./contextPreviewQuota.cjs");
+    const MAX_PAGES=32;
+    const revisionRef=db.doc("artifacts/reflect-8fdc8/users/"+uid+"/sessionDirectoryControl/revision");
+    const oldRef=db.doc("_reflectAiPrivate/reflect-8fdc8/sessionDirectoryQuotas/"+uid);
+    const quotaRef=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/directoryControl/quota");
+    async function metadata(){
+      const now=clock();
+      if(!Number.isSafeInteger(now)||now<0||now>8640000000000000)throw Error("invalid-server-time");
+      const hour=Math.floor(now/HOUR_MS);
+      return db.runTransaction(async tx=>{
+        await accountFence.requireActive(tx,uid);
+        const [rev,old,quota]=await Promise.all([tx.get(revisionRef),tx.get(oldRef),tx.get(quotaRef)]);
+        if([rev,old,quota].some(s=>typeof s?.exists!=="boolean"))throw Error("directory-preflight-unavailable");
+        const value=rev.exists?rev.data():null;
+        const version=rev.exists?value?.version:0;
+        const validRevision=!rev.exists||(value&&Object.keys(value).join(",")==="version"&&
+          Number.isSafeInteger(version)&&version>=1&&version<Number.MAX_SAFE_INTEGER);
+        const counter=quota.exists?quota.data():null;
+        const validQuota=!quota.exists||validDirectoryQuota(counter,uid,hour);
+        const remaining=validQuota?MAX_DIRECTORY_PAGES_PER_UTC_HOUR-(counter?.hour===hour?counter.count:0):null;
+        return {version:validRevision?version:null,revision:!rev.exists?"absent":validRevision?"valid":"invalid",
+          legacyQuota:old.exists?"present":"absent",
+          quota:!quota.exists?"absent":validQuota?"valid":"invalid",remaining,hour};
+      });
+    }
+    function blocked(meta,reason){
+      return {status:"blocked",reason,revision:meta.revision,legacyQuota:meta.legacyQuota,
+        quota:meta.quota,activeIds:null,pages:null,remainingPageRequests:meta.remaining,
+        fullRefreshesRemaining:null,exportFits:false};
+    }
+    const initial=await metadata();
+    const issue=m=>m.revision==="invalid"?"invalid-revision":m.legacyQuota==="present"?"legacy-quota-present":
+      m.quota==="invalid"?"invalid-quota":null;
+    if(issue(initial))return blocked(initial,issue(initial));
+    let after=null,activeIds=0,pages=0;
+    try{
+      for(;pages<MAX_PAGES;){
+        const page=await listReadableSessionIds({after},{uid});
+        pages++;activeIds+=page.ids.length;
+        if(page.nextAfter===null){after=null;break;}
+        if(after!==null&&page.nextAfter<=after)throw Error("directory-preflight-no-progress");
+        after=page.nextAfter;
+      }
+    }catch(error){
+      if(error?.message==="account-revoked")throw error;
+      return blocked(initial,"directory-scan-unavailable");
+    }
+    const final=await metadata();
+    if(issue(final))return blocked(final,issue(final));
+    if(initial.version!==final.version||initial.revision!==final.revision)
+      return blocked(final,"revision-changed");
+    if(after!==null)return blocked(final,"directory-page-bound");
+    const fullRefreshesRemaining=Math.floor(final.remaining/pages);
+    // One initial library scan and one two-scan export in the current
+    // window, not a capacity SLA, reservation or guarantee for later reads.
+    const ready=fullRefreshesRemaining>=3;
+    return {status:ready?"ready-observed":"blocked",reason:ready?null:"insufficient-current-quota",
+      revision:final.revision,legacyQuota:final.legacyQuota,quota:final.quota,
+      activeIds,pages,remainingPageRequests:final.remaining,fullRefreshesRemaining,
+      exportFits:fullRefreshesRemaining>=2};
+  }
+  return Object.freeze({ scrubDeletedSession, scrubDeletedSessionAcceptances, revokeAndDeleteSession, listReadableSessionIds, inspectSessionDirectoryReadiness });
 }
 module.exports = { createProvenanceRetention, privateTurnProvenancePatch, JOB_ROOT, jobId, DELETION_FLAG, DIRECTORY_PAGE_SIZE, DIRECTORY_SCAN_LIMIT };

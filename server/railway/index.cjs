@@ -759,6 +759,28 @@ function createHostedRouteBoundary(dispatch,allowed) {
     return respond(res,404,{error:"not-found"});
   };
 }
+// Explicit operator command, never a public route or normal startup side
+// effect. Reuse the existing verified persistent owner grant, no arbitrary
+// UID argument, no provider initialization, no database writes.
+async function inspectSessionDirectoryForApprovedOwner({approval,readCredential,loadSdk}={}){
+  if(!isSyntheticAiLaunchApproval(approval)||approval.scope.mode!=="owner-on-demand-v1"||
+     typeof readCredential!=="function"||(loadSdk!==undefined&&typeof loadSdk!=="function"))
+    throw Error("directory-preflight-refused");
+  let clients;
+  try{
+    const raw=await readCredential();
+    if(typeof raw!=="string"||!raw||raw.length>65536)throw Error("invalid");
+    clients=await require("./privacyFirebaseSdk.cjs").initializePrivacyFirebaseClients({
+      locallyEnabled:true,projectId:STAGE_PROJECT,credential:JSON.parse(raw),
+      ...(loadSdk===undefined?{}:{loadSdk})
+    });
+    const retention=require("../privacy/provenanceRetention.cjs").createProvenanceRetention({
+      db:clients.db,projectId:STAGE_PROJECT,deleteField:clients.deleteField,accountFenceEnabled:true
+    });
+    return await retention.inspectSessionDirectoryReadiness({uid:approval.scope.uid});
+  }catch{throw Error("directory-preflight-refused");}
+  finally{if(clients)await clients.dispose();}
+}
 async function startPrototype(port,syntheticAI=false) {
   const source=syntheticAI?verifySyntheticAiLaunch().source:verifyPrototypeLaunch();
   const runtime=await (syntheticAI?createSyntheticAiRuntimeFromCredentials:createPrototypeRuntimeFromCredentials)({
@@ -802,7 +824,17 @@ if (require.main === module) {
     throw Error("Invalid PORT");
   }
   const args=process.argv.slice(2);
-  if(args.length===1&&args[0]==="--prototype-isolated-v1") {
+  if(args.length===1&&args[0]==="--inspect-session-directory"){
+    Promise.resolve().then(()=>{
+      const approval=verifySyntheticAiLaunch();
+      if(process.env.REFLECT_STAGING_EXPECTED_SHA!==approval.source)throw Error("invalid");
+      return inspectSessionDirectoryForApprovedOwner({approval,
+        readCredential:()=>process.env.REFLECT_FIREBASE_SERVICE_ACCOUNT_JSON});
+    }).then(result=>{
+      process.stdout.write("C1_S3_DIRECTORY_PREFLIGHT="+JSON.stringify(result)+"\\n");
+      if(result.status!=="ready-observed")process.exitCode=2;
+    }).catch(()=>{process.stderr.write("directory-preflight-refused\\n");process.exitCode=1;});
+  } else if(args.length===1&&args[0]==="--prototype-isolated-v1") {
     startPrototype(port).catch(()=>{process.stderr.write("prototype-launch-refused\n");process.exitCode=1;});
   } else if(args.length===1&&args[0]==="--synthetic-ai-qa-v1"){
     startPrototype(port,true).catch(()=>{process.stderr.write("synthetic-ai-launch-refused\n");process.exitCode=1;});
@@ -816,4 +848,4 @@ if (require.main === module) {
   });
   }
 }
-module.exports = { verifyPrototypeLaunch, verifySyntheticAiOwnerArtifact, verifySyntheticAiLaunch, isSyntheticAiLaunchApproval, createSyntheticAiRuntimeFromCredentials, createPrototypeHostedListener, createSyntheticAiHostedListener, createRequestListener, createRuntime, createPrototypeRuntimeFromCredentials, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN, PROTOTYPE_RUNTIME_PROFILE };
+module.exports = { inspectSessionDirectoryForApprovedOwner, verifyPrototypeLaunch, verifySyntheticAiOwnerArtifact, verifySyntheticAiLaunch, isSyntheticAiLaunchApproval, createSyntheticAiRuntimeFromCredentials, createPrototypeHostedListener, createSyntheticAiHostedListener, createRequestListener, createRuntime, createPrototypeRuntimeFromCredentials, createRuntimeDispatcher, createPrivacyDeletionRoute, createRailwayReplyHandlers, STAGE_ORIGIN, PROTOTYPE_RUNTIME_PROFILE };

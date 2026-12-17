@@ -16,6 +16,12 @@ const fail = code => { throw new PolicyError(code); };
 const plain = x => x && typeof x === "object" && !Array.isArray(x) &&
   Object.getPrototypeOf(x) === Object.prototype;
 
+// Shared exact directory-counter validation for admission and read-only preflight.
+function validDirectoryQuota(value,uid,hour){
+  return plain(value)&&Object.keys(value).sort().join(",")==="count,hour,uid"&&value.uid===uid&&
+    Number.isSafeInteger(value.hour)&&value.hour>=0&&value.hour<=hour&&
+    Number.isSafeInteger(value.count)&&value.count>=0&&value.count<=MAX_DIRECTORY_PAGES_PER_UTC_HOUR;
+}
 function createPreviewQuota({ db, projectId, clock = Date.now, accountFenceEnabled = false, purpose = "context-preview" }) {
   if (!db || typeof db.doc !== "function" ||
       typeof db.runTransaction !== "function" ||
@@ -55,7 +61,7 @@ function createPreviewQuota({ db, projectId, clock = Date.now, accountFenceEnabl
             (!plain(prev) || prev.uid !== uid ||
              !Number.isSafeInteger(prev.hour) || prev.hour < 0 ||
              !Number.isSafeInteger(prev.count) || prev.count < 0 ||
-             prev.count > limit || (directory&&(Object.keys(prev).sort().join(',')!=='count,hour,uid'||prev.hour>hour)))) {
+             prev.count > limit || (directory&&!validDirectoryQuota(prev,uid,hour)))) {
           fail("invalid-preview-quota");
         }
         const count = prev?.hour === hour ? prev.count : 0;
@@ -70,5 +76,5 @@ function createPreviewQuota({ db, projectId, clock = Date.now, accountFenceEnabl
 }
 
 module.exports = {
-  MAX_PREVIEWS_PER_UTC_HOUR, MAX_DIRECTORY_PAGES_PER_UTC_HOUR, HOUR_MS, createPreviewQuota
+  MAX_PREVIEWS_PER_UTC_HOUR, MAX_DIRECTORY_PAGES_PER_UTC_HOUR, HOUR_MS, validDirectoryQuota, createPreviewQuota
 };
