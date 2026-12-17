@@ -1,5 +1,5 @@
 import {
-  collection, doc, setDoc, updateDoc, arrayUnion, serverTimestamp
+  collection, doc, setDoc, updateDoc, arrayUnion, serverTimestamp, writeBatch, increment
 } from 'firebase/firestore';
 import { db, appId } from '../../firebase/config';
 import { deriveSessionTitle } from './sessionTitle';
@@ -24,11 +24,22 @@ export async function createDurableSession(userId, turn, configuredMode = turn?.
   if (!turnOk(turn) || turn.role !== 'user') throw new Error('invalid-session-turn');
   const ref = doc(pathFor(userId));
   const title = deriveSessionTitle(turn.content);
-  await setDoc(ref, {
+  const fields = {
     title, titleSource: 'auto', chatHistory: [turn], recommendations: [], exercises: [],
     ...turnModeFields(configuredMode),
     createdAt: serverTimestamp(), updatedAt: serverTimestamp()
-  });
+  };
+  if (import.meta.env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY === 'true') {
+    // The coordinated candidate Rules must require this exact paired write.
+    // No transcript or session ID in the owner-only change signal.
+    const revision = doc(db, 'artifacts', appId, 'users', userId, 'sessionDirectoryControl', 'revision');
+    const batch = writeBatch(db);
+    batch.set(ref, fields);
+    batch.set(revision, { version: increment(1) });
+    await batch.commit();
+  } else {
+    await setDoc(ref, fields);
+  }
   return { id: ref.id, title };
 }
 

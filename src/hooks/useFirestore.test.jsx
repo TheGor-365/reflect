@@ -12,10 +12,12 @@ vi.mock('firebase/firestore', () => ({
   onSnapshot: vi.fn()
 }));
 
+const guarded = vi.hoisted(() => ({ subscribe: vi.fn() }));
+vi.mock('./sessionDirectorySubscription', () => ({ subscribeSessionDirectory: guarded.subscribe }));
 let handlers;
 let unsubscribe;
-function FirestoreHarness({ userId }) {
-  const { data, loading, error } = useFirestore('diaryNotes', userId);
+function FirestoreHarness({ userId, collectionName = 'diaryNotes' }) {
+  const { data, loading, error } = useFirestore(collectionName, userId);
   return (
     <div>
       <span data-testid="records">{data.map((record) => record.title).join(',')}</span>
@@ -81,4 +83,24 @@ test('AD6.5b.2 sealed scope never creates a new subscription after remount', asy
   render(<OwnerDeletionBoundary scope={scope} ownerUid="first"><FirestoreHarness userId="first"/></OwnerDeletionBoundary>);
   expect(onSnapshot).not.toHaveBeenCalled();
   expect(screen.getByRole('status')).toBeInTheDocument();
+});
+
+test('guarded sessions use only protected subscription and detach at scope closure', async () => {
+  vi.stubEnv('VITE_ENABLE_REFLECT_SESSION_DIRECTORY','true');
+  const scope=createOwnerDeletionScope('first'),detach=vi.fn();
+  guarded.subscribe.mockReturnValue(detach);
+  try {
+    render(<OwnerDeletionBoundary scope={scope} ownerUid="first"><FirestoreHarness userId="first" collectionName="sessions"/></OwnerDeletionBoundary>);
+    await act(async()=>{await vi.dynamicImportSettled();});
+    expect(guarded.subscribe).toHaveBeenCalledOnce();
+    expect(onSnapshot).not.toHaveBeenCalled();
+    const options=guarded.subscribe.mock.calls[0][1];
+    act(()=>options.onState({data:[{title:'guarded'}],loading:false,error:null}));
+    expect(screen.getByTestId('records')).toHaveTextContent('guarded');
+    await act(async()=>{await scope.sealAndDrain('first');});
+    expect(detach).toHaveBeenCalledOnce();
+    expect(options.signal.aborted).toBe(true);
+    act(()=>options.onState({data:[{title:'late'}],loading:false,error:null}));
+    expect(screen.queryByTestId('records')).toBeNull();
+  } finally {vi.unstubAllEnvs();}
 });

@@ -179,6 +179,18 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
             throw Error("memory-source-cleanup-fence-required");
         }
       }
+      // Coordinated prototype directory change signal. Read before writes,
+      // increment only on actual removal (idempotent replay is unchanged).
+      const revision=db.doc(`artifacts/reflect-8fdc8/users/${uid}/sessionDirectoryControl/revision`);
+      let nextVersion=null;
+      if(isolateDerivedMemory&&live.exists){
+        const snapshot=await tx.get(revision);
+        const value=snapshot.exists===true?snapshot.data():null;
+        if(snapshot.exists!==false&&(!value||Object.keys(value).join(',')!=="version"||
+          !Number.isSafeInteger(value.version)||value.version<1||value.version>=Number.MAX_SAFE_INTEGER))
+          throw Error("invalid-session-directory-revision");
+        nextVersion=(value?.version??0)+1;
+      }
       if (queued.exists) {
         const prior = queued.data();
         if (memoryRequired && (prior?.memoryCleanupRequired!==true||
@@ -199,6 +211,7 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
         {schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"},{merge:true});
       if (!revoked) tx.set(guard, {provenanceRevoked:true}, {merge:true});
       if (live.exists) tx.delete(session);
+      if(nextVersion!==null)tx.set(revision,{version:nextVersion});
       return {revoked:true};
     });
   }

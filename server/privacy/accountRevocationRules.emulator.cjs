@@ -84,9 +84,17 @@ test("account fence blocks revoked owner and composes active session and memory 
    const sourceId="hosted-delete",source=track(root(alice.uid)+"/sessions/"+sourceId);
    const tombstone=track("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+alice.uid+"/sessions/"+sourceId);
    const job=track(JOB_ROOT+"/"+jobId(alice.uid,sourceId)),flag=track(DELETION_FLAG);
+   const revision=track(root(alice.uid)+"/sessionDirectoryControl/revision");
    assert.equal((await db.doc(flag).get()).exists,false);
    await db.doc(flag).set({enabled:true});
-   await fs.setDoc(fs.doc(alice.store,source),{synthetic:true});
+   if(prototypeIsolation){
+     const batch=fs.writeBatch(alice.store);
+     batch.set(fs.doc(alice.store,source),{synthetic:true});
+     batch.set(fs.doc(alice.store,revision),{version:fs.increment(1)});
+     await batch.commit();
+     assert.deepEqual((await fs.getDocFromServer(fs.doc(alice.store,revision))).data(),{version:1});
+     await assert.rejects(fs.getDocFromServer(fs.doc(bob.store,revision)),denied);
+   }else await fs.setDoc(fs.doc(alice.store,source),{synthetic:true});
    const child=track(source+"/historical/c1"),deep=track(source+"/historical/missing/nested/c2");
    const activeChild=track(root(alice.uid)+"/sessions/s1/historical/c1");
    for(const p of [child,deep,activeChild]){
@@ -102,7 +110,9 @@ test("account fence blocks revoked owner and composes active session and memory 
      deleteField:()=>FieldValue.delete(),requireDeletionFlag:true,accountFenceEnabled:true,isolateDerivedMemory:true});
    assert.deepEqual(await retention.revokeAndDeleteSession({sessionId:sourceId,confirmed:true},{uid:alice.uid}),{revoked:true});
    assert.equal((await db.doc(source).get()).exists,false);
+   assert.deepEqual((await db.doc(revision).get()).data(),{version:prototypeIsolation?2:1});
    assert.equal((await db.doc(tombstone).get()).data().provenanceRevoked,true);
+   if(prototypeIsolation)console.log("C1_S3_DIRECTORY_REVISION_CREATE_DELETE_SDK_PASS");
    const pending={schemaVersion:1,uid:alice.uid,sessionId:sourceId,status:"pending",memoryCleanupRequired:true};
    assert.deepEqual((await db.doc(job).get()).data(),pending);
    const expectedFence={schemaVersion:1,ownerId:alice.uid,state:"source-cleanup-unverified"};

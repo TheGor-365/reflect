@@ -57,13 +57,15 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   const sourceFence=db.doc(owner+"/memoryControl/sourceCleanup"),derived=db.doc(owner+"/memoryEvents/e1");
   const guard=db.doc(root+"attemptOwners/"+uid+"/sessions/"+sourceId);
   assert.equal((await flag.get()).exists,false);
-  refs.push(flag,job,sourceFence,derived,guard,db.doc(root+"sessionDeletionQuotas/"+uid));
+  const revision=db.doc(owner+"/sessionDirectoryControl/revision");
+  refs.push(flag,job,sourceFence,derived,guard,revision,db.doc(root+"sessionDeletionQuotas/"+uid));
   await flag.set({enabled:true});
   await derived.set({synthetic:true,sessionId:sourceId});
   const deletion=()=>post("/v1/privacy/session-deletion",{confirmed:true,sessionId:sourceId});
   const deleted=await deletion();
   assert.equal(deleted.status,200);assert.deepEqual(deleted.body,{status:"revoked"});
   assert.equal((await session.get()).exists,false);
+  assert.deepEqual((await revision.get()).data(),{version:1});
   assert.equal((await guard.get()).data().provenanceRevoked,true);
   const expected={schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"};
   assert.deepEqual((await sourceFence.get()).data(),expected);
@@ -71,7 +73,9 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   assert.deepEqual((await job.get()).data(),pending);
   assert.deepEqual((await derived.get()).data(),{synthetic:true,sessionId:sourceId});
   assert.equal((await deletion()).status,200);
+  assert.deepEqual((await revision.get()).data(),{version:1});
   assert.deepEqual((await job.get()).data(),pending);
+  console.log("C1_S3_DIRECTORY_DELETE_REVISION_ATOMIC_PASS");
   // The ordinary worker must not claim this job or report it complete.
   const {createProvenanceRetentionWorker}=require("../privacy/provenanceRetentionWorker.cjs");
   const worker=createProvenanceRetentionWorker({db:facade,projectId,deleteField:()=>FieldValue.delete(),accountFenceEnabled:true});

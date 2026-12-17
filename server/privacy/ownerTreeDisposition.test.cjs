@@ -223,6 +223,9 @@ test("AD5.15a exact public document allowlist",()=>{
   disposition("owner","aiSettings","other"),
   "unknown-blocked"
  );
+ assert.equal(disposition("owner","sessionDirectoryControl","revision"),"delete-candidate");
+ assert.equal(disposition("owner","sessionDirectoryControl","other"),"unknown-blocked");
+ assert.equal(disposition("owner","sessionDirectoryControl","revision","nested","other"),"unknown-blocked");
 });
 
 test("AD5.15a private disposition and memory fence contracts",()=>{

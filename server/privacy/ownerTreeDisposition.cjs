@@ -94,6 +94,9 @@ function classifyOwnerDocument(input){
    id==="preferences"
   )return "delete-candidate";
 
+  if(collection==="sessionDirectoryControl"&&id==="revision")
+   return "delete-candidate";
+
   if(
    collection==="memoryControl"&&
    ["erasure","sourceCleanup"].includes(id)

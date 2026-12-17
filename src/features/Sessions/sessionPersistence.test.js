@@ -5,7 +5,7 @@ import {
 
 const mocks = vi.hoisted(() => ({
   setDoc: vi.fn(), updateDoc: vi.fn(), collection: vi.fn(), doc: vi.fn(),
-  union: vi.fn(), timestamp: vi.fn()
+  union: vi.fn(), timestamp: vi.fn(), batchSet: vi.fn(), batchCommit: vi.fn()
 }));
 vi.mock('../../firebase/config', () => ({
   db: { kind: 'staging-fixture' }, appId: 'reflect-8fdc8'
@@ -17,12 +17,15 @@ vi.mock('firebase/firestore', () => ({
   },
   doc: (...args) => {
     mocks.doc(...args);
+    if (args.length > 2) return {kind:'document',path:args.slice(1).join('/'),id:args.at(-1)};
     return { kind: 'document', path: args[0].path + '/' + (args[1] || 'allocated-id'), id: args[1] || 'allocated-id' };
   },
   setDoc: (...args) => mocks.setDoc(...args),
   updateDoc: (...args) => mocks.updateDoc(...args),
   arrayUnion: value => { mocks.union(value); return { operation: 'arrayUnion', value }; },
-  serverTimestamp: () => ({ operation: 'serverTimestamp' })
+  serverTimestamp: () => ({ operation: 'serverTimestamp' }),
+  writeBatch: () => ({set:mocks.batchSet,commit:mocks.batchCommit}),
+  increment: value => ({operation:'increment',value})
 }));
 
 const userTurn = {
@@ -92,3 +95,21 @@ it('M4.2 persists an owner-selected mode with the first turn and nothing from an
 });
 
 it('A6 one-turn suggestion leaves new-session configured mode intact',async()=>{const turn={...userTurn,interactionMode:'support'};await createDurableSession('synthetic-eric',turn,'coach');expect(mocks.setDoc.mock.calls[0][1]).toMatchObject({interactionMode:'coach',chatHistory:[turn]});await createDurableSession('synthetic-eric',turn,'account');expect(mocks.setDoc.mock.calls[1][1]).not.toHaveProperty('interactionMode');});
+
+describe('guarded directory creation candidate',()=>{
+  beforeEach(()=>{vi.stubEnv('VITE_ENABLE_REFLECT_SESSION_DIRECTORY','true');mocks.batchCommit.mockResolvedValue(undefined);});
+  afterEach(()=>vi.unstubAllEnvs());
+  it('commits session and content-free revision in one batch',async()=>{
+    await expect(createDurableSession('synthetic-eric',userTurn)).resolves.toMatchObject({id:'allocated-id'});
+    expect(mocks.setDoc).not.toHaveBeenCalled();
+    expect(mocks.batchSet).toHaveBeenCalledTimes(2);
+    expect(mocks.batchSet.mock.calls[0][1].chatHistory).toEqual([userTurn]);
+    expect(mocks.batchSet.mock.calls[1]).toEqual([{kind:'document',path:'artifacts/reflect-8fdc8/users/synthetic-eric/sessionDirectoryControl/revision',id:'revision'},{version:{operation:'increment',value:1}}]);
+    expect(mocks.batchCommit).toHaveBeenCalledOnce();
+  });
+  it('never reports a durable session or falls back when batch fails',async()=>{
+    mocks.batchCommit.mockRejectedValueOnce(Error('permission-denied'));
+    await expect(createDurableSession('synthetic-eric',userTurn)).rejects.toThrow('permission-denied');
+    expect(mocks.setDoc).not.toHaveBeenCalled();
+  });
+});

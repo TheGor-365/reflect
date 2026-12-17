@@ -159,6 +159,7 @@ test("active owner session deletion independent of paid entitlement queues clean
  const {DELETION_FLAG,JOB_ROOT,jobId}=require("../privacy/provenanceRetention.cjs");
  const sourceId="session-fixture",owner="artifacts/reflect-8fdc8/users/"+uid;
  const session=owner+"/sessions/"+sourceId,sourceFence=owner+"/memoryControl/sourceCleanup";
+ const revision=owner+"/sessionDirectoryControl/revision";
  const foreign="artifacts/reflect-8fdc8/users/foreign-fixture/sessions/"+sourceId;
  const derived=owner+"/memoryEvents/e1",job=JOB_ROOT+"/"+jobId(uid,sourceId);
  records.set(DELETION_FLAG,{enabled:true});records.set(session,{title:"synthetic"});records.set(foreign,{title:"foreign"});
@@ -172,6 +173,10 @@ test("active owner session deletion independent of paid entitlement queues clean
  assert.equal(records.has(session),true);assert.equal(records.has(job),false);
  assert.deepEqual(records.get(sourceFence),invalid);
  records.delete(sourceFence);
+ records.set(revision,{version:"malformed"});
+ assert.equal((await post()).status,503);
+ assert.equal(records.has(session),true);assert.equal(records.has(job),false);
+ records.set(revision,{version:7});
  const res=await post();
  assert.equal(res.status,200);assert.deepEqual(res.body,{status:"revoked"});
  assert.equal(records.has(session),false);assert.equal(records.has(foreign),true);
@@ -179,7 +184,9 @@ test("active owner session deletion independent of paid entitlement queues clean
  assert.deepEqual(records.get(derived),{sourceId,synthetic:true});
  const pending={schemaVersion:1,uid,sessionId:sourceId,status:"pending",memoryCleanupRequired:true};
  assert.deepEqual(records.get(job),pending);
+ assert.deepEqual(records.get(revision),{version:8});
  assert.deepEqual((await post()).body,{status:"revoked"});
+ assert.deepEqual(records.get(revision),{version:8});
  assert.deepEqual(records.get(job),pending);
  // Never relabel an old completed job as having verified derived cleanup.
  records.set(job,{...pending,status:"complete"});
