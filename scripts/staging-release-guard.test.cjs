@@ -105,6 +105,12 @@ test('Hosting-only preflight refuses secure deletion before coordinated API/Rule
   off.VITE_ENABLE_REFLECT_SESSION_DELETION='false';
   assert.deepEqual(checkConfig(off,hosting),[]);
   assert.deepEqual(checkConfig(fixture(),hosting),[]);
+  for(const value of ['true','yes','TRUE','']){
+    const env=fixture();env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY=value;
+    assert.match(checkConfig(env,hosting).join('\n'),/Session directory migration must remain OFF/);
+  }
+  const directoryOff=fixture();directoryOff.VITE_ENABLE_REFLECT_SESSION_DIRECTORY='false';
+  assert.deepEqual(checkConfig(directoryOff,hosting),[]);
 });
 
 test('Hosting-only preflight refuses independent M3d history preview even with consent and recovery enabled',()=>{

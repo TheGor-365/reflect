@@ -24,6 +24,8 @@ vi.mock('firebase/firestore', async importOriginal => {
   };
 });
 import { collection, doc, getDocFromServer, getDocsFromServer, setDoc } from 'firebase/firestore';
+vi.mock('../api/sessionDirectoryService', () => ({readSessionDirectory:vi.fn()}));
+import {readSessionDirectory} from '../api/sessionDirectoryService';
 
 const date = new Date('2026-11-06T12:00:00.000Z');
 const profile = { name: 'Synthetic Owner', createdAt: Timestamp.fromDate(date) };
@@ -397,5 +399,53 @@ describe('C1 S3 prototype primary export admission', () => {
       return {docs:[],metadata:freshMetadata};
     });
     await expect(copy()).rejects.toThrow('memory-erasure-fenced');
+  });
+});
+
+describe('C1 S3 guarded prototype session export candidate',()=>{
+  beforeEach(()=>{
+    vi.stubEnv('VITE_REFLECT_PROTOTYPE_PRIMARY_COPY','true');
+    vi.stubEnv('VITE_ENABLE_REFLECT_SESSION_DIRECTORY','true');
+    vi.stubEnv('VITE_USE_FIREBASE_EMULATORS','false');
+    vi.stubEnv('VITE_ENABLE_STAGING_APP_CHECK','true');
+    vi.stubEnv('VITE_AI_STAGING_PROJECT_ID','reflect-ai-staging');
+    testState.db.app={options:{projectId:'reflect-ai-staging',appId:'1:599679789981:web:d4d8743dbff0fe40af1d74'}};
+    readSessionDirectory.mockReset().mockResolvedValue(['s1','s2']);
+    getDocFromServer.mockImplementation(async ref=>markerPath(ref)?markerRead(ref):
+      ref.path.includes('/sessions/')?{id:ref.path.split('/').at(-1),exists:()=>true,
+        metadata:freshMetadata,data:()=>({ownerUid:'ownerA',createdAt:Timestamp.fromDate(date)})}:
+        {id:'userProfile',exists:()=>true,data:()=>profile,metadata:freshMetadata});
+  });
+  afterEach(()=>{vi.unstubAllEnvs();delete testState.db.app;});
+  const copy=()=>buildOwnerExport({scope:'prototype-primary-copy',now:date});
+  it('uses signed discovery twice and individual fresh snapshots, never raw sessions list',async()=>{
+    const result=JSON.parse((await copy()).json);
+    expect(result.collections.sessions.map(row=>row.id)).toEqual(['s1','s2']);
+    expect(result.collections.sessions[0].fields.createdAt.__reflectFirestoreType).toBe('timestamp');
+    expect(readSessionDirectory).toHaveBeenCalledTimes(2);
+    expect(readSessionDirectory.mock.calls.every(([uid])=>uid==='ownerA')).toBe(true);
+    expect(getDocsFromServer.mock.calls.map(([ref])=>ref.path.split('/').at(-1))).toEqual(['goals','moods','diaryNotes']);
+    expect(setDoc).not.toHaveBeenCalled();
+  });
+  it('rejects an unavailable directory without a raw fallback',async()=>{
+    readSessionDirectory.mockRejectedValueOnce(Error('session-directory-unavailable'));
+    await expect(copy()).rejects.toThrow('session-directory-unavailable');
+    expect(getDocsFromServer).not.toHaveBeenCalled();
+  });
+  it('rejects a revoked or changed directory before export delivery',async()=>{
+    readSessionDirectory.mockResolvedValueOnce(['s1','s2']).mockResolvedValueOnce(['s2']);
+    await expect(copy()).rejects.toThrow('Каталог сеансов изменился');
+    expect(getDocsFromServer.mock.calls.every(([ref])=>!ref.path.endsWith('/sessions'))).toBe(true);
+  });
+  it.each(['missing','cache','pending','foreign','denied'])('rejects invalid individual snapshot: %s',async variant=>{
+    const prior=getDocFromServer.getMockImplementation();
+    getDocFromServer.mockImplementation(async ref=>{
+      if(!ref.path.endsWith('/sessions/s1'))return prior(ref);
+      if(variant==='denied')throw Error('permission-denied');
+      return {id:'s1',exists:()=>variant!=='missing',metadata:{fromCache:variant==='cache',hasPendingWrites:variant==='pending'},
+        data:()=>({ownerUid:variant==='foreign'?'other':'ownerA'})};
+    });
+    await expect(copy()).rejects.toThrow();
+    expect(getDocsFromServer).not.toHaveBeenCalled();
   });
 });

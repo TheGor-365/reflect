@@ -121,6 +121,10 @@ export async function buildOwnerExport({ now = new Date(), scope = 'full', asser
       (!prototype || !prototypeScopeAllowed())) {
     throw new Error('Ограниченный режим экспорта не подтверждён. Файл не создан.');
   }
+  const guardedSessions = import.meta.env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY === 'true';
+  // The migration candidate is restricted to the explicit prototype copy.
+  // Never downgrade to a raw collection read on a transport failure.
+  if (guardedSessions && !prototype) throw new Error('Защищённый режим экспорта не подтверждён.');
   const primaryOnly = scope !== 'full';
   assertCurrent();
   const current = ownerNow();
@@ -172,12 +176,43 @@ export async function buildOwnerExport({ now = new Date(), scope = 'full', asser
   assertCurrent();
 
   const collections = Object.create(null);
+  let sessionIds = null;
+  let readDirectory;
+  const requireSameOwner = () => {
+    assertCurrent();
+    if (auth.currentUser !== current || auth.currentUser?.uid !== uid)
+      throw new Error('Аккаунт изменился во время экспорта. Никакой файл не создан.');
+  };
   for (const name of primaryOnly ? LEGACY_OWNER_EXPORT_COLLECTIONS : OWNER_EXPORT_COLLECTIONS) {
     assertCurrent();
-    const ref = collection(db, root, name);
-    const snapshot = LEGACY_OWNER_EXPORT_COLLECTIONS.includes(name)
-      ? await getDocsFromServer(ref)
-      : await readMemoryQuery(ref);
+    let snapshot;
+    if (guardedSessions && name === 'sessions') {
+      ({ readSessionDirectory: readDirectory } = await import('../api/sessionDirectoryService'));
+      requireSameOwner();
+      sessionIds = await readDirectory(uid, { assertCurrent: requireSameOwner });
+      const docs = [];
+      // Bounded parallelism; no direct collection list or cached data.
+      for (let i = 0; i < sessionIds.length; i += 8) {
+        requireSameOwner();
+        const batch = await Promise.all(sessionIds.slice(i, i + 8).map(async id => {
+          const row = assertMemoryServerSnapshot(await getDocFromServer(doc(db, root, name, id)));
+          requireSameOwner();
+          if (row.id !== id || row.exists() !== true) throw new Error('Каталог сеансов изменился. Файл не создан.');
+          const fields = row.data();
+          if (!fields || (fields.uid != null && fields.uid !== uid) ||
+              (fields.ownerUid != null && fields.ownerUid !== uid))
+            throw new Error('Недопустимый владелец сеанса. Файл не создан.');
+          return row;
+        }));
+        docs.push(...batch);
+      }
+      snapshot = { docs, metadata: { fromCache: false, hasPendingWrites: false } };
+    } else {
+      const ref = collection(db, root, name);
+      snapshot = LEGACY_OWNER_EXPORT_COLLECTIONS.includes(name)
+        ? await getDocsFromServer(ref)
+        : await readMemoryQuery(ref);
+    }
     if (primaryOnly) assertMemoryServerSnapshot(snapshot);
     ensureOwner(uid);
     assertCurrent();
@@ -211,7 +246,17 @@ export async function buildOwnerExport({ now = new Date(), scope = 'full', asser
   // A marker may have appeared after a successful earlier query. Never
   // deliver those accumulated derived rows after observing that fence.
   // This is a final server readback, not an atomic download/remote lock.
+  if (guardedSessions) {
+    // A second signed discovery detects observed membership changes across
+    // export reads. This is not an atomic remote snapshot or a download lock.
+    requireSameOwner();
+    const finalIds = await readDirectory(uid, { assertCurrent: requireSameOwner });
+    if (finalIds.length !== sessionIds.length || finalIds.some((id,i)=>id!==sessionIds[i]))
+      throw new Error('Каталог сеансов изменился. Файл не создан.');
+    requireSameOwner();
+  }
   await requireScope();
+  if (guardedSessions) requireSameOwner();
   assertCurrent();
   const json = JSON.stringify(envelope, null, 2);
   const sizeBytes = new TextEncoder().encode(json).byteLength;

@@ -136,6 +136,10 @@ function checkConfig(env,config,{profile='hosting-only'}={}){
   push(prototype ? env.VITE_ENABLE_REFLECT_SESSION_DELETION==='true' : (env.VITE_ENABLE_REFLECT_SESSION_DELETION===undefined ||
     env.VITE_ENABLE_REFLECT_SESSION_DELETION==='false'),
     'Secure session deletion must remain OFF in Hosting-only preflight pending coordinated API/Rules approval.');
+  // The directory client is not yet coordinated with live subscriptions/Rules.
+  // No existing release profile may publish an enabled migration candidate.
+  push(env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY===undefined || env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY==='false',
+    'Session directory migration must remain OFF pending coordinated client/Rules/API acceptance.');
   // M3d uses independent gates, not the older AI-01K Context Preview flag.
   // A Hosting-only release cannot authorize either new history route.
   push(syntheticAI ? env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW==='true' : (env.VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW===undefined ||
