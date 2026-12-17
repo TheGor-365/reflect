@@ -202,6 +202,39 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
       return {revoked:true};
     });
   }
-  return Object.freeze({ scrubDeletedSession, scrubDeletedSessionAcceptances, revokeAndDeleteSession });
+  // Read-side migration primitive for the same canonical tombstone. Metadata
+  // only, no transcript or raw revoked ID egress. Not an HTTP route.
+  // The future directory transport must reuse verified owner admission;
+  // caller supplies only the trusted principal UID, never a request UID.
+  async function listReadableSessionIds({after=null}={},principal){
+    if(accountFence===null||!valid(principal?.uid)||!(after===null||valid(after)))
+      throw Error("invalid-session-directory-scope");
+    const uid=principal.uid,root="artifacts/reflect-8fdc8/users/"+uid+"/sessions";
+    const privateRoot="_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/";
+    const pageSize=32,scanLimit=64;
+    return db.runTransaction(async tx=>{
+      await accountFence.requireActive(tx,uid);
+      let q=db.collection(root).orderBy("__name__").select("uid","ownerUid");
+      if(after!==null)q=q.startAfter(after);
+      const snapshot=await tx.get(q.limit(scanLimit+1));
+      const rows=snapshot.docs.slice(0,scanLimit);
+      if(rows.some(row=>!valid(row.id)))throw Error("invalid-session-directory-id");
+      const markers=await Promise.all(rows.map(row=>tx.get(db.doc(privateRoot+row.id))));
+      const ids=[];
+      let more=snapshot.docs.length>scanLimit;
+      for(let i=0;i<rows.length;i++){
+        const marker=markers[i],data=rows[i].data();
+        if(marker?.exists!==false&&!(marker?.exists===true&&marker.data()?.provenanceRevoked===false))continue;
+        if(!data||(data.uid!=null&&data.uid!==uid)||(data.ownerUid!=null&&data.ownerUid!==uid))continue;
+        if(ids.length===pageSize){more=true;break;}
+        ids.push(rows[i].id);
+      }
+      // Never return a revoked source as cursor or silently claim that
+      // a bounded scan with no progress is the owner's complete history.
+      if(more&&!ids.length)throw Error("session-directory-scan-blocked");
+      return {ids,nextAfter:more?ids.at(-1):null};
+    });
+  }
+  return Object.freeze({ scrubDeletedSession, scrubDeletedSessionAcceptances, revokeAndDeleteSession, listReadableSessionIds });
 }
 module.exports = { createProvenanceRetention, privateTurnProvenancePatch, JOB_ROOT, jobId, DELETION_FLAG };

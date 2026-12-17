@@ -83,7 +83,30 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   assert.deepEqual((await derived.get()).data(),{synthetic:true,sessionId:sourceId});
   assert.equal((await post(preview,{grantId,sourceId,scope:SCOPE})).status,403);
   console.log("C1_S3_HOSTED_DERIVED_ISOLATION_CANDIDATE_PASS");
+  // Extend the existing lifecycle fixture using the exact same trusted
+  // retention composition, with real Admin SDK query projections.
+  const {createProvenanceRetention}=require("../privacy/provenanceRetention.cjs");
+  const directory=createProvenanceRetention({db:facade,projectId,deleteField:()=>FieldValue.delete(),accountFenceEnabled:true,requireDeletionFlag:true,isolateDerivedMemory:true});
+  const alive=db.doc(owner+"/sessions/active"),malformed=db.doc(owner+"/sessions/malformed"),wrong=db.doc(owner+"/sessions/wrong");
+  const malformedGuard=db.doc(root+"attemptOwners/"+uid+"/sessions/malformed");
+  refs.push(alive,malformed,wrong,malformedGuard);
+  await Promise.all([session.set({chatHistory:[{content:"REVOKED_FIXTURE"}]}),alive.set({ownerUid:uid,chatHistory:[{content:"ACTIVE_PRIVATE_FIXTURE"}]}),malformed.set({}),malformedGuard.set({provenanceRevoked:"false"}),wrong.set({ownerUid:foreign})]);
+  assert.deepEqual(await directory.listReadableSessionIds({},{uid}),{ids:["active"],nextAfter:null});
+  assert.deepEqual(await directory.listReadableSessionIds({after:"active"},{uid}),{ids:[],nextAfter:null});
+  // Pagination must preserve every active row, not return the revoked ID
+  // as a cursor, and never require reading transcript fields.
+  const pageRefs=Array.from({length:34},(_,i)=>db.doc(owner+"/sessions/page-"+String(i).padStart(2,"0")));
+  refs.push(...pageRefs);
+  const pageBatch=db.batch();for(const ref of pageRefs)pageBatch.set(ref,{ownerUid:uid});await pageBatch.commit();
+  const firstPage=await directory.listReadableSessionIds({},{uid});
+  assert.equal(firstPage.ids.length,32);assert.equal(firstPage.nextAfter,"page-30");
+  const secondPage=await directory.listReadableSessionIds({after:firstPage.nextAfter},{uid});
+  assert.deepEqual(secondPage,{ids:["page-31","page-32","page-33"],nextAfter:null});
+  assert.deepEqual([...firstPage.ids,...secondPage.ids],["active",...pageRefs.map(ref=>ref.id)]);
+  assert.deepEqual((await session.get()).data(),{chatHistory:[{content:"REVOKED_FIXTURE"}]});
+  console.log("C1_S3_GUARDED_SESSION_DIRECTORY_PAGINATION_PASS");
   await marker.set({schemaVersion:1});
+  await assert.rejects(directory.listReadableSessionIds({},{uid}),/account-revoked/);
   const denied=await post(preview,{grantId,sourceId,scope:SCOPE});
   assert.equal(denied.status,403);assert.deepEqual(denied.body,{error:"permission-denied"});
   const listDenied=await post(consent,{action:"list"});
