@@ -830,3 +830,12 @@ Full historical evidence and superseded plans are preserved verbatim at immutabl
 - No user data was changed; no AI request, edit, delete, Hosting deploy, Railway deploy, Rules/Auth/provider change or production action was performed during this browser inspection.
 - **Remaining owner action:** in Diary, use the existing 12 Dec entry's `Открыть беседу` source action; verify the same four messages, reload once, and verify the same conversation remains. Capture the post-reload screenshot. This is the only remaining browser acceptance for this frontend slice.
 
+
+
+## 2026-12-17 — A6/C1.4 owner browser gate recheck — NOT TESTED
+
+- Read-only connected-browser context at `https://reflect-ai-staging.web.app/?release=d2586a8&utm_source=chatgpt.com&view=sessions` still shows the existing 12 Dec personal-reflection session selected with four saved transcript entries.
+- This is the same Sessions view observation; there is no evidence that the Diary `Открыть беседу` source action was used or that the page was reloaded afterward. It does not upgrade the 2026-12-15 PARTIAL observation to PASS.
+- No browser interaction, AI request, edit, deletion, deployment or data mutation occurred. The connected Browser action available in this chat is read-only.
+- **Do not repeat passive browser inspection.** The only remaining owner acceptance is to navigate from Diary via the existing source action, verify the same four messages, reload once, and capture the post-reload screenshot. Until then A6/C1.4 remains the sole active item; do not advance CURRENT to C1-S3 or claim this gate closed.
+
