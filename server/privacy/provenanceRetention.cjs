@@ -21,7 +21,7 @@ function privateTurnProvenancePatch(data,deleteField){
   }
   return patch;
 }
-function createProvenanceRetention({ db, projectId, deleteField, workerAttempt = null, clock = Date.now, sweepClaim = null, requireDeletionFlag = false, accountFenceEnabled = false, demoMemoryCleanup = false, isolateDerivedMemory = false }) {
+function createProvenanceRetention({ db, projectId, deleteField, workerAttempt = null, workerMemoryCleanupRequired = false, clock = Date.now, sweepClaim = null, requireDeletionFlag = false, accountFenceEnabled = false, demoMemoryCleanup = false, isolateDerivedMemory = false }) {
   if (projectId !== "reflect-ai-staging" || !db ||
       typeof db.doc !== "function" || typeof db.collection !== "function" ||
       typeof db.runTransaction !== "function" || typeof deleteField !== "function") {
@@ -33,6 +33,8 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
       (typeof workerAttempt !== "string" || !/^[0-9a-f-]{36}$/.test(workerAttempt)))) {
     throw Error("invalid-retention-attempt");
   }
+  if(typeof workerMemoryCleanupRequired!=="boolean" || (workerMemoryCleanupRequired&&workerAttempt===null))
+    throw Error("invalid-retention-memory-scope");
   if(typeof requireDeletionFlag!=="boolean") throw Error("invalid-deletion-flag");
   if(typeof demoMemoryCleanup!=="boolean") throw Error("invalid-demo-memory-cleanup");
   // Hosted candidate isolation is NOT permission to execute demo cleanup.
@@ -53,7 +55,12 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
     const check = () => {
       checkSweep();
       const time = clock(), a = row?.attempt;
-      if (!Number.isSafeInteger(time) || time < 0 ||
+      // A lease binds the cleanup scope as well as the job identity. Do not
+      // scrub on an old claim after an Admin/maintenance scope mutation.
+      const scopeMatches = row && (workerMemoryCleanupRequired ?
+        Object.hasOwn(row,"memoryCleanupRequired")&&row.memoryCleanupRequired===true :
+        !Object.hasOwn(row,"memoryCleanupRequired"));
+      if (!scopeMatches || !Number.isSafeInteger(time) || time < 0 ||
           row?.schemaVersion !== 1 || row.uid !== uid || row.sessionId !== sessionId ||
           row.status !== "pending" || a?.owner !== workerAttempt ||
           !Number.isSafeInteger(a.untilMs) || a.untilMs <= time) {

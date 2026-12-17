@@ -635,3 +635,81 @@ test("A6 execution policy provenance is scrubbed with the source, preserving fin
   assert.deepEqual(docs.get(root+"/turns/u002"),{status:"persisted_reply",billedPossible:true});
   assert.equal(docs.get(foreign).executionIdentity.version,"reflect.execution-identity.v1");
 });
+
+
+test("C1 S3 leased legacy retention fails closed on cleanup scope drift before private scrub",async()=>{
+  for(const changedScope of [true,false,null]){
+    const {db,docs,service,worker}=fixture();
+    const path=JOB_ROOT+"/"+jobId("alice","s1");
+    docs.set(live,{chatHistory:[]});
+    docs.set(root+"/acceptances/a",{status:"accepted"});
+    await service.revokeAndDeleteSession({sessionId:"s1",confirmed:true},{uid:"alice"});
+    const run=db.runTransaction.bind(db);
+    let changed;
+    db.runTransaction=async fn=>{
+      const result=await run(fn);
+      if(!changed&&docs.get(path)?.attempt){
+        changed={...structuredClone(docs.get(path)),memoryCleanupRequired:changedScope};
+        docs.set(path,changed);
+      }
+      return result;
+    };
+    const result=await worker.runBatch({diagnostics:true});
+    assert.ok(changed);
+    assert.equal(result.completed,0);
+    assert.equal(result.health.stale,1);
+    assert.deepEqual(docs.get(path),changed);
+    assert.deepEqual(docs.get(root),{provenanceRevoked:true});
+    assert.ok(docs.get(root+"/turns/u000").provenance);
+    assert.ok(docs.has(root+"/acceptances/a"));
+  }
+});
+
+test("C1 S3 retention rechecks scope between scrub streams and before completion",async()=>{
+  for(const afterAcceptances of [false,true]){
+    const {db,docs,service,worker}=fixture();
+    const path=JOB_ROOT+"/"+jobId("alice","s1");
+    docs.set(live,{chatHistory:[]});
+    docs.set(root+"/acceptances/a",{status:"accepted"});
+    await service.revokeAndDeleteSession({sessionId:"s1",confirmed:true},{uid:"alice"});
+    const run=db.runTransaction.bind(db);
+    let changed;
+    db.runTransaction=async fn=>{
+      const result=await run(fn);
+      const guard=docs.get(root);
+      if(!changed&&guard?.turnCleanup?.done===true&&
+         (!afterAcceptances||guard?.acceptanceCleanup?.done===true)){
+        changed={...structuredClone(docs.get(path)),memoryCleanupRequired:false};
+        docs.set(path,changed);
+      }
+      return result;
+    };
+    const result=await worker.runBatch({diagnostics:true});
+    assert.ok(changed);
+    assert.equal(result.completed,0);
+    assert.equal(result.health.stale,1);
+    assert.deepEqual(docs.get(path),changed);
+    assert.equal(docs.get(root+"/turns/u000").provenance,undefined);
+    assert.equal(docs.has(root+"/acceptances/a"),!afterAcceptances);
+  }
+});
+
+test("C1 S3 worker-bound required scope cannot be removed or downgraded",async()=>{
+  const {db,docs}=fixture();
+  const owner=require("node:crypto").randomUUID(),path=JOB_ROOT+"/"+jobId("alice","s1");
+  docs.set(root,{provenanceRevoked:true});
+  docs.set(root+"/acceptances/a",{status:"accepted"});
+  const base={schemaVersion:1,uid:"alice",sessionId:"s1",status:"pending",attempt:{owner,untilMs:9000}};
+  const args=[{sessionId:"s1"},{uid:"alice"}];
+  const service=createProvenanceRetention({db,projectId:"reflect-ai-staging",deleteField:()=>DELETE,clock:()=>1000,workerAttempt:owner,workerMemoryCleanupRequired:true});
+  for(const scope of [{},{memoryCleanupRequired:false},{memoryCleanupRequired:null}]){
+    docs.set(path,{...base,...scope});
+    await assert.rejects(service.scrubDeletedSession(...args),/stale-retention-attempt/);
+    await assert.rejects(service.scrubDeletedSessionAcceptances(...args),/stale-retention-attempt/);
+    assert.ok(docs.get(root+"/turns/u000").provenance);
+    assert.ok(docs.has(root+"/acceptances/a"));
+  }
+  docs.set(path,{...base,memoryCleanupRequired:true});
+  assert.equal((await service.scrubDeletedSession(...args)).done,true);
+  assert.equal((await service.scrubDeletedSessionAcceptances(...args)).done,true);
+});

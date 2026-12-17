@@ -146,7 +146,7 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
         });
         if(claimed.skip){health[claimed.skip]++;pending++;continue;}
         const {uid,sessionId,memoryRequired}=claimed;
-        const retention = createProvenanceRetention({db,projectId,deleteField,clock,workerAttempt:owner,sweepClaim:sweep,accountFenceEnabled});
+        const retention = createProvenanceRetention({db,projectId,deleteField,clock,workerAttempt:owner,workerMemoryCleanupRequired:memoryRequired,sweepClaim:sweep,accountFenceEnabled});
         let ok=false, finished=false, memoryObservation=null, memoryAttention=null;
         // Every derived transaction must still own the same job and sweep.
         const requireLease=async(tx,ownerId,sid)=>{
@@ -207,7 +207,9 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
           if(row.status!=="pending"||row.uid!==uid||row.sessionId!==sessionId||
              !a||a.owner!==owner||a.untilMs<=t) return "stale";
           if(!await active(tx,uid))return "stale";
-          if((row.memoryCleanupRequired===true)!==memoryRequired)return "stale";
+          // A malformed present flag is not an unflagged legacy job.
+          if(memoryRequired ? !Object.hasOwn(row,"memoryCleanupRequired")||row.memoryCleanupRequired!==true :
+            Object.hasOwn(row,"memoryCleanupRequired"))return "stale";
           if(ok&&(finished||memoryAttention||memoryObservation)){
             const marker=await tx.get(db.doc(`_reflectAiPrivate/reflect-8fdc8/attemptOwners/${uid}/sessions/${sessionId}`));
             const state=marker.exists?marker.data():null;
