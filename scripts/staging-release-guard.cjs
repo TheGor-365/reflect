@@ -70,6 +70,13 @@ const SYNTHETIC_AI_FLAGS=Object.freeze({...PROTOTYPE_FLAGS,
   VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW:'true',
   VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY:'true'
 });
+// CI-only coordinated artifact. Never accepted by owner-preparation or
+// Railway's existing launch manifest verifier. No Rules deploy config.
+const SESSION_DIRECTORY_PROFILE='session-directory-ci-v1';
+const SESSION_DIRECTORY_FLAGS=Object.freeze({...SYNTHETIC_AI_FLAGS,
+  VITE_ENABLE_REFLECT_SESSION_DIRECTORY:'true'
+});
+const SESSION_DIRECTORY_RULES='tests/staging/firestore.session-directory.candidate.rules';
 const PROTOTYPE_RULES='tests/staging/firestore.prototype-isolation.candidate.rules';
 const PROTOTYPE_RULES_CONFIG='firebase.prototype-rules.json';
 // A separate Rules-only config prevents implicit Functions, index, Storage,
@@ -81,11 +88,12 @@ function checkPrototypeRulesConfig(config){
   return true;
 }
 function checkConfig(env,config,{profile='hosting-only'}={}){
-  if(!['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_PREPARE_PROFILE].includes(profile))return ['Unknown release profile.'];
+  if(!['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_PREPARE_PROFILE,SESSION_DIRECTORY_PROFILE].includes(profile))return ['Unknown release profile.'];
   const ownerPreparation=profile===PROTOTYPE_PREPARE_PROFILE||profile===SYNTHETIC_AI_PREPARE_PROFILE;
-  const syntheticAI=profile===SYNTHETIC_AI_PROFILE||profile===SYNTHETIC_AI_PREPARE_PROFILE;
+  const directory=profile===SESSION_DIRECTORY_PROFILE;
+  const syntheticAI=profile===SYNTHETIC_AI_PROFILE||profile===SYNTHETIC_AI_PREPARE_PROFILE||directory;
   const prototype=profile===PROTOTYPE_PROFILE||ownerPreparation||syntheticAI;
-  const flags=syntheticAI?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS;
+  const flags=directory?SESSION_DIRECTORY_FLAGS:syntheticAI?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS;
   const errors=[];
   const push=(condition,message)=>{if(!condition)errors.push(message);};
   push(config&&typeof config==='object'&&config.hosting?.site===SITE,
@@ -138,7 +146,9 @@ function checkConfig(env,config,{profile='hosting-only'}={}){
     'Secure session deletion must remain OFF in Hosting-only preflight pending coordinated API/Rules approval.');
   // The directory client is not yet coordinated with live subscriptions/Rules.
   // No existing release profile may publish an enabled migration candidate.
-  push(env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY===undefined || env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY==='false',
+  push(directory?env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY==='true':
+    (env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY===undefined || env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY==='false'),
+    directory?'Directory CI candidate requires exact VITE_ENABLE_REFLECT_SESSION_DIRECTORY=true.':
     'Session directory migration must remain OFF pending coordinated client/Rules/API acceptance.');
   // M3d uses independent gates, not the older AI-01K Context Preview flag.
   // A Hosting-only release cannot authorize either new history route.
@@ -240,7 +250,9 @@ function checkPrototypeToolchain(nodeVersion=process.version,npmVersion){
   return {node:nodeVersion,npm:npmVersion};
 }
 function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind='synthetic-ci',publicConfigDigest=null,profile=PROTOTYPE_PROFILE}={}){
-  assert(profile===PROTOTYPE_PROFILE||(profile===SYNTHETIC_AI_PROFILE&&((publicConfigKind==='synthetic-ci'&&publicConfigDigest===null)||(publicConfigKind==='owner-public-config'&&/^[a-f0-9]{64}$/.test(publicConfigDigest||'')))),'Unsupported artifact profile.');
+  const directory=profile===SESSION_DIRECTORY_PROFILE;
+  assert(profile===PROTOTYPE_PROFILE||(profile===SYNTHETIC_AI_PROFILE&&((publicConfigKind==='synthetic-ci'&&publicConfigDigest===null)||(publicConfigKind==='owner-public-config'&&/^[a-f0-9]{64}$/.test(publicConfigDigest||''))))||
+    (directory&&publicConfigKind==='synthetic-ci'&&publicConfigDigest===null),'Unsupported artifact profile.');
   const toolchain=checkPrototypeToolchain();
   checkPrototypeRulesConfig(JSON.parse(fs.readFileSync(path.join(ROOT,PROTOTYPE_RULES_CONFIG),'utf8')));
   const hash=data=>crypto.createHash('sha256').update(data).digest('hex');
@@ -263,8 +275,16 @@ function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind=
   assert(entries.some(([name])=>name==='index.html'),'Candidate dist/index.html missing.');
   return {profile,deployable:false,sourceHead:actual,publicConfigKind,
     ...(publicConfigDigest?{publicConfigSha256:publicConfigDigest}:{}),
-    rulesPath:PROTOTYPE_RULES,rulesSha256:hash(read(PROTOTYPE_RULES)),
-    rulesConfigPath:PROTOTYPE_RULES_CONFIG,rulesConfigSha256:hash(read(PROTOTYPE_RULES_CONFIG)),
+    rulesPath:directory?SESSION_DIRECTORY_RULES:PROTOTYPE_RULES,
+    rulesSha256:hash(read(directory?SESSION_DIRECTORY_RULES:PROTOTYPE_RULES)),
+    ...(directory?{rulesConfigPath:null,rulesConfigSha256:null,
+      directoryClientSha256:hash(read('src/api/sessionDirectoryService.js')),
+      directorySubscriptionSha256:hash(read('src/hooks/sessionDirectorySubscription.js')),
+      directoryExportSha256:hash(read('src/security/ownerDataExport.js')),
+      directoryTransportSha256:hash(read('server/privacy/provenanceRetentionDeletionHttp.cjs')),
+      directoryRetentionSha256:hash(read('server/privacy/provenanceRetention.cjs')),
+      directoryQuotaSha256:hash(read('server/privacy/contextPreviewQuota.cjs'))}:
+      {rulesConfigPath:PROTOTYPE_RULES_CONFIG,rulesConfigSha256:hash(read(PROTOTYPE_RULES_CONFIG))}),
     hostingConfigSha256:hash(read('firebase.staging.json')),
     railwayEntrySha256:hash(read('server/railway/index.cjs')),
     railwayCandidateSha256:hash(read('server/railway/accountRuntimeCandidate.cjs')),
@@ -272,7 +292,7 @@ function prototypeManifest(actual,{dist=path.join(ROOT,'dist'),publicConfigKind=
     serverPackageSha256:hash(read('server/package.json')),
     serverLockSha256:hash(read('server/package-lock.json')),
     toolchain,
-    flags:profile===SYNTHETIC_AI_PROFILE?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS,distFiles:entries.length,distSha256:hash(JSON.stringify(entries))};
+    flags:directory?SESSION_DIRECTORY_FLAGS:profile===SYNTHETIC_AI_PROFILE?SYNTHETIC_AI_FLAGS:PROTOTYPE_FLAGS,distFiles:entries.length,distSha256:hash(JSON.stringify(entries))};
 }
 // Prepare a real-public-config artifact locally without replacing dist or
 // editing dotenv files. One build invocation binds exact effective flags to
@@ -335,6 +355,35 @@ async function prepareOwnerArtifact(profile){
     fail('Prototype preparation failed; no deployment performed. Review local configuration and dependencies.');
   }
 }
+// Build the new CI candidate from the checked flags in one invocation.
+// No independently supplied/stale dist, no deploy, no owner credentials,
+// no Rules deployment configuration. Existing release profiles unchanged.
+async function buildSessionDirectoryCandidate(){
+  assert(process.env.CI==='true','Session directory candidate is CI-only.');
+  const actual=checkGit(process.env.REFLECT_STAGING_EXPECTED_SHA);
+  checkPrototypeToolchain();
+  const config=JSON.parse(fs.readFileSync(path.join(ROOT,'firebase.staging.json'),'utf8'));
+  const publicEnv=Object.fromEntries(Object.entries(process.env).filter(([key])=>key.startsWith('VITE_')));
+  const errors=checkConfig({...publicEnv,CI:'true'},config,{profile:SESSION_DIRECTORY_PROFILE});
+  if(errors.length)fail('STOP: Session directory candidate rejected configuration:\n'+errors.map(e=>' - '+e).join('\n'));
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'reflect-directory-ci-'));
+  const envDir=path.join(temp,'empty-env'),dist=path.join(temp,'dist');
+  fs.mkdirSync(envDir,{mode:0o700});
+  try{
+    cp.execFileSync(process.execPath,['--input-type=module','-e',
+      'import {build} from "vite"; await build({mode:"staging",envDir:process.argv[1],build:{outDir:process.argv[2],emptyOutDir:true}});',
+      envDir,dist],{cwd:ROOT,env:{PATH:process.env.PATH||'',HOME:process.env.HOME||'',
+        NODE_ENV:'production',...publicEnv},stdio:'pipe',maxBuffer:8*1024*1024});
+    checkBundle(dist);
+    checkGit(actual);
+    const manifest=prototypeManifest(actual,{dist,profile:SESSION_DIRECTORY_PROFILE});
+    process.stdout.write('C1_S3_SESSION_DIRECTORY_CI_ARTIFACT_MANIFEST='+JSON.stringify(manifest)+'\n');
+    return manifest;
+  }finally{
+    // Only this function's newly created synthetic temp tree is removed.
+    fs.rmSync(temp,{recursive:true,force:true});
+  }
+}
 function main(args=process.argv.slice(2)){
   const env=loadEffectiveEnv();
   const config=JSON.parse(fs.readFileSync(path.join(ROOT,'firebase.staging.json'),'utf8'));
@@ -372,10 +421,11 @@ if(require.main===module){
   (async()=>{
     if(process.argv.length===3&&process.argv[2]==='--prepare-prototype')await preparePrototype();
     else if(process.argv.length===3&&process.argv[2]==='--prepare-synthetic-ai')await prepareSyntheticAi();
+    else if(process.argv.length===3&&process.argv[2]==='--session-directory-candidate')await buildSessionDirectoryCandidate();
     else main();
   })().catch(error=>{
     process.stderr.write('[STAGING GUARD FAIL] '+error.message+'\n');
     process.exitCode=1;
   });
 }
-module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,preparePrototype,checkPrototypeToolchain,checkPrototypeRulesConfig,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_FLAGS,SYNTHETIC_AI_PREPARE_PROFILE,prepareSyntheticAi};
+module.exports={checkConfig,checkBundle,loadEffectiveEnv,checkGit,main,preparePrototype,checkPrototypeToolchain,checkPrototypeRulesConfig,PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,PROTOTYPE_FLAGS,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_FLAGS,SYNTHETIC_AI_PREPARE_PROFILE,prepareSyntheticAi,SESSION_DIRECTORY_PROFILE,SESSION_DIRECTORY_FLAGS,SESSION_DIRECTORY_RULES,buildSessionDirectoryCandidate};

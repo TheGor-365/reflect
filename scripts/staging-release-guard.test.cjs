@@ -248,3 +248,23 @@ test('synthetic AI owner preparation requires real-shaped public config and neve
   assert.notEqual(checkConfig(bad,hosting,{profile:SYNTHETIC_AI_PREPARE_PROFILE}).length,0);
  assert.deepEqual(checkConfig({...env,...PROTOTYPE_FLAGS},hosting,{profile:PROTOTYPE_PREPARE_PROFILE}),[]);
 });
+
+test('session directory candidate is CI-only and cannot enter any old preparation profile',()=>{
+ const {SESSION_DIRECTORY_PROFILE,SESSION_DIRECTORY_FLAGS,SESSION_DIRECTORY_RULES,
+  SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_PREPARE_PROFILE}=require('./staging-release-guard.cjs');
+ const env={...prototypeFixture(),...SESSION_DIRECTORY_FLAGS};
+ assert.deepEqual(checkConfig(env,hosting,{profile:SESSION_DIRECTORY_PROFILE}),[]);
+ for(const profile of ['hosting-only',PROTOTYPE_PROFILE,PROTOTYPE_PREPARE_PROFILE,SYNTHETIC_AI_PROFILE,SYNTHETIC_AI_PREPARE_PROFILE])
+  assert.notEqual(checkConfig(env,hosting,{profile}).length,0);
+ for(const [key,value] of Object.entries(SESSION_DIRECTORY_FLAGS)){
+  for(const invalid of [undefined,value==='true'?'false':'true','YES']){
+   const bad={...env};if(invalid===undefined)delete bad[key];else bad[key]=invalid;
+   assert.match(checkConfig(bad,hosting,{profile:SESSION_DIRECTORY_PROFILE}).join('\n'),new RegExp(key));
+  }
+ }
+ for(const bad of [{...env,CI:'false'},{...env,VITE_UNKNOWN_FEATURE:'true'},
+  {...env,VITE_APP_CHECK_SITE_KEY:'owner-public-site-key-000000'},
+  {...env,VITE_FIREBASE_CONFIG:JSON.stringify({...JSON.parse(env.VITE_FIREBASE_CONFIG),apiKey:'AIza'+'A'.repeat(35)})}])
+  assert.notEqual(checkConfig(bad,hosting,{profile:SESSION_DIRECTORY_PROFILE}).length,0);
+ assert.throws(()=>checkPrototypeRulesConfig({firestore:{rules:SESSION_DIRECTORY_RULES}}),/Prototype Rules config/);
+});
