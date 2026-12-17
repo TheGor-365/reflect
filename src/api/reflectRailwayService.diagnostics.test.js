@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   appCheckToken: vi.fn(async () => ({ token: 'single-use-signed-appcheck-token' }))
 }));
 vi.mock('../firebase/config', () => ({
-  auth: { currentUser: { getIdToken: mocks.idToken } },
+  auth: { currentUser: { uid: 'synthetic-owner', getIdToken: mocks.idToken } },
   appCheckClient: { provider: 'isolated-staging' },
   stagingAppCheckEnabled: true,
   hostedAiEnabled: false

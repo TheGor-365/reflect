@@ -31,12 +31,13 @@ export function recommendationKey(messageId, index) {
 export async function applyRecommendationDecision({
   userId, sessionId, assistantMessageId, candidateIndex, action,
   goalId, goalTitle, goalPurpose = '', goalStep = '',
-  goalDueDay = '', goalCriteria = ''
+  goalDueDay = '', goalCriteria = '', assertCurrent = () => {}
 }) {
-  if (!db || !idOk(userId) || !idOk(sessionId) ||
+  if (!db || !idOk(appId) || !idOk(userId) || !idOk(sessionId) ||
       !['goal', ...STATUSES].includes(action)) {
     throw new Error('Нет безопасного контекста для сохранения решения.');
   }
+  assertCurrent();
   const key = recommendationKey(assistantMessageId, candidateIndex);
   const memoryEventId = memoryLedgerEnabled() ? createMemoryEventId() : null;
   if (action === 'goal' &&
@@ -49,8 +50,11 @@ export async function applyRecommendationDecision({
   const root = `artifacts/${appId}/users/${userId}`;
   const sessionRef = doc(db, root, 'sessions', sessionId);
   const goalRef = action === 'goal' ? doc(db, root, 'goals', goalId) : null;
+  assertCurrent();
   return runTransaction(db, async transaction => {
+    assertCurrent();
     const snapshot = await transaction.get(sessionRef);
+    assertCurrent();
     if (!snapshot.exists()) {
       throw new Error('Сначала сохраните сеанс. Несохранённые ответы не становятся целями.');
     }
@@ -64,7 +68,9 @@ export async function applyRecommendationDecision({
     const assistant = history[assistantIndex];
     const candidate = isSupportedInteraction(assistant?.interaction)
       ? assistant.interaction.recommendationCandidates?.[candidateIndex] : null;
-    if (assistantIndex < 1 || !candidate ||
+    if (assistantIndex < 1 || history.filter(turn => turn?.id === assistantMessageId).length !== 1 ||
+        !candidate || !Array.isArray(candidate.sourceRefs) ||
+        candidate.sourceRefs.length !== 1 || candidate.sourceRefs[0] !== 'current-message' ||
         !textOk(candidate.title, 120) || !textOk(candidate.rationale, 350)) {
       throw new Error('Эта рекомендация отсутствует в сохранённом ответе Reflect.');
     }
@@ -72,7 +78,10 @@ export async function applyRecommendationDecision({
     // saved history, never to an inferred/third-party memory.
     const preceding = history.slice(0, assistantIndex).reverse().find(message =>
       message?.role === 'user' && idOk(message.id));
-    if (!preceding) throw new Error('Не найден исходный текст сеанса.');
+    if (!preceding || typeof preceding.content !== 'string' || !preceding.content.trim() ||
+        history.filter(turn => turn?.id === preceding.id).length !== 1) {
+      throw new Error('Не найден однозначный исходный текст сеанса.');
+    }
     const existing = session.recommendationDecisions &&
       typeof session.recommendationDecisions === 'object' &&
       !Array.isArray(session.recommendationDecisions)
@@ -107,11 +116,16 @@ export async function applyRecommendationDecision({
     };
     let newGoal = null;
     if (action === 'goal') {
+      assertCurrent();
       const goalSnapshot = await transaction.get(goalRef);
+      assertCurrent();
       if (goalSnapshot.exists()) {
         const previousGoal = goalSnapshot.data();
         if (previousGoal.sessionId !== sessionId ||
-            previousGoal.sourceRecommendationKey !== key) {
+            previousGoal.sourceRecommendationKey !== key ||
+            previousGoal.sourceMessageId !== preceding.id ||
+            previousGoal.sourceAssistantMessageId !== assistantMessageId ||
+            previousGoal.sourceType !== 'user-accepted-ai-recommendation') {
           throw new Error('ID цели занят другой записью. Повторная запись отменена.');
         }
       } else {
@@ -136,9 +150,10 @@ export async function applyRecommendationDecision({
       }
       result = { ...result, goalId };
     }
+    assertCurrent();
     const recorded = memoryEventId ? await appendOwnerEvidenceInTransaction({
       tx: transaction, database: db, appId, ownerId: userId, sessionId,
-      session, eventId: memoryEventId, kind: 'owner.recommendation.decision',
+      session, eventId: memoryEventId, kind: 'owner.recommendation.decision', assertCurrent,
       // Long legacy message IDs can produce a key longer than the R10.0
       // 128-character source reference. The assistant turn plus payload index
       // still identifies the exact hypothesis/recommendation without loss.
@@ -148,6 +163,7 @@ export async function applyRecommendationDecision({
         assistantMessageId, sourceMessageId: preceding.id, candidateIndex,
         ...(result.goalId ? { goalId: result.goalId } : {}) }
     }) : null;
+    assertCurrent();
     if (newGoal) transaction.set(goalRef, newGoal);
     if (recorded?.eventId) result = { ...result, memoryEventId: recorded.eventId };
     if (recorded?.suppressed) result = { ...result, memorySuppressed: true };

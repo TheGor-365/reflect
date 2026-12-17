@@ -1,5 +1,5 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import AuthActionPage from './AuthActionPage';
 import { completeEmailVerification, completePasswordReset } from '../../hooks/accountAccess';
 import { checkActionCode, getIdToken, reload } from 'firebase/auth';
@@ -101,9 +101,12 @@ test.each([
   completeEmailVerification.mockResolvedValue(undefined);
   show(mode);
   fireEvent.click(screen.getByRole('button', { name: button }));
-  await waitFor(() => expect(completeEmailVerification).toHaveBeenCalledWith(code));
+  const status = await screen.findByRole('status');
+  expect(status).toHaveTextContent(mode === 'recoverEmail'
+    ? 'Восстановление адреса подтверждено.'
+    : 'Новый email подтверждён.');
+  expect(completeEmailVerification).toHaveBeenCalledWith(code);
   expect(completeEmailVerification).toHaveBeenCalledTimes(1);
-  expect(screen.getByRole('status')).toBeInTheDocument();
   expect(screen.queryByRole('button', { name: button })).not.toBeInTheDocument();
   expect(completePasswordReset).not.toHaveBeenCalled();
 });
@@ -127,11 +130,12 @@ test('password reset never transmits mismatched passwords or a raw error to UI',
     target: { value: 'correct-synthetic-password' }
   });
   fireEvent.submit(screen.getByRole('button', { name: 'Сохранить новый пароль' }).closest('form'));
-  await waitFor(() => expect(completePasswordReset).toHaveBeenCalledWith(
+  const alert = await screen.findByRole('alert');
+  expect(alert).toHaveTextContent('Ссылка недействительна');
+  expect(alert.textContent).not.toContain(code);
+  expect(completePasswordReset).toHaveBeenCalledExactlyOnceWith(
     code, 'correct-synthetic-password'
-  ));
-  expect(screen.getByRole('alert')).toHaveTextContent('Ссылка недействительна');
-  expect(screen.getByRole('alert').textContent).not.toContain(code);
+  );
   expect(screen.getByLabelText('Новый пароль', { selector: 'input' })).toHaveValue('');
 });
 
@@ -148,4 +152,97 @@ test('success never signs in, and the return link stays same-origin', async () =
   expect(await screen.findByRole('status')).toHaveTextContent('Пароль изменён');
   expect(screen.getByRole('link', { name: 'На главную Reflect' }).getAttribute('href'))
     .toBe('/');
+});
+
+
+const guardedAdmission = () => {
+  let open=true;
+  const check=()=>{if(!open)throw Error('account-admission-blocked');};
+  return {gate:{recheck:()=>open,run:vi.fn(async operation=>{
+    check();const value=await operation(check);check();return value;
+  })},close:()=>{open=false;}};
+};
+test('C1 closed recovery prevents automatic verification before code check',async()=>{
+  const f=guardedAdmission();f.close();
+  show('verifyEmail',{authAdmission:f.gate});
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  expect(checkActionCode).not.toHaveBeenCalled();
+  expect(completeEmailVerification).not.toHaveBeenCalled();
+});
+test('C1 closure while validating code prevents code consumption',async()=>{
+  const f=guardedAdmission();
+  checkActionCode.mockImplementationOnce(async()=>{f.close();return {data:{email:'qa@example.test'}};});
+  show('verifyEmail',{authAdmission:f.gate});
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  expect(f.gate.run).toHaveBeenCalledOnce();
+  expect(completeEmailVerification).not.toHaveBeenCalled();
+});
+test('C1 closure during code settlement suppresses success, reload and navigation',async()=>{
+  const f=guardedAdmission(),navigate=vi.fn();
+  auth.currentUser={uid:'stable',email:'qa@example.test',isAnonymous:false};
+  completeEmailVerification.mockImplementationOnce(async()=>{f.close();});
+  show('verifyEmail',{authAdmission:f.gate,onReturnToActiveAccount:navigate});
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  expect(completeEmailVerification).toHaveBeenCalledOnce();
+  expect(reload).not.toHaveBeenCalled();
+  expect(navigate).not.toHaveBeenCalled();
+  expect(screen.queryByRole('status')).not.toBeInTheDocument();
+});
+test('C1 signed-out one-time verification uses global gate once under StrictMode',async()=>{
+  const f=guardedAdmission(),navigate=vi.fn();
+  render(<React.StrictMode><AuthActionPage intent={{valid:true,mode:'verifyEmail',code}}
+    authAdmission={f.gate} onReturnToActiveAccount={navigate}/></React.StrictMode>);
+  await waitFor(()=>expect(screen.getByRole('status')).toHaveTextContent('Email подтверждён'));
+  expect(f.gate.run).toHaveBeenCalledOnce();
+  expect(completeEmailVerification).toHaveBeenCalledExactlyOnceWith(code,{assertCurrent:expect.any(Function)});
+  expect(navigate).not.toHaveBeenCalled();
+});
+test('C1 ambiguous password reset does not replay after SDK settlement failure',async()=>{
+  const f=guardedAdmission();
+  completePasswordReset.mockRejectedValueOnce(Error('synthetic ambiguous'));
+  show('resetPassword',{authAdmission:f.gate});
+  fireEvent.change(screen.getByLabelText('Новый пароль',{selector:'input'}),{target:{value:'synthetic-new-password'}});
+  fireEvent.change(screen.getByLabelText('Повторите пароль'),{target:{value:'synthetic-new-password'}});
+  const button=screen.getByRole('button',{name:'Сохранить новый пароль'});
+  fireEvent.submit(button.closest('form'));
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  expect(button).toBeDisabled();
+  fireEvent.submit(button.closest('form'));
+  expect(completePasswordReset).toHaveBeenCalledExactlyOnceWith(code,'synthetic-new-password',{assertCurrent:expect.any(Function)});
+});
+test('C1 replacement of same UID during verification reload prevents token refresh and navigation',async()=>{
+  const f=guardedAdmission(),navigate=vi.fn();
+  const linked={uid:'stable',email:'qa@example.test',isAnonymous:false,emailVerified:false};
+  auth.currentUser=linked;
+  reload.mockImplementationOnce(async()=>{linked.emailVerified=true;auth.currentUser={...linked};});
+  show('verifyEmail',{authAdmission:f.gate,onReturnToActiveAccount:navigate});
+  await waitFor(()=>expect(screen.getByRole('status')).toHaveTextContent('Email подтверждён'));
+  expect(getIdToken).not.toHaveBeenCalled();
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+
+test('C1 replacing admission while code validation is pending fails closed',async()=>{
+  const f=guardedAdmission(),next=guardedAdmission();
+  let finish;
+  checkActionCode.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  const view=show('verifyEmail',{authAdmission:f.gate});
+  await waitFor(()=>expect(checkActionCode).toHaveBeenCalledOnce());
+  view.rerender(<AuthActionPage intent={{valid:true,mode:'verifyEmail',code}} authAdmission={next.gate}/>);
+  await act(async()=>{finish({data:{email:'qa@example.test'}});});
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  expect(completeEmailVerification).not.toHaveBeenCalled();
+  expect(next.gate.run).not.toHaveBeenCalled();
+});
+test('C1 injecting admission during legacy code validation cannot reopen the pending action',async()=>{
+  const f=guardedAdmission();
+  let finish;
+  checkActionCode.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  const view=show('verifyEmail');
+  await waitFor(()=>expect(checkActionCode).toHaveBeenCalledOnce());
+  view.rerender(<AuthActionPage intent={{valid:true,mode:'verifyEmail',code}} authAdmission={f.gate}/>);
+  await act(async()=>{finish({data:{email:'qa@example.test'}});});
+  expect(await screen.findByRole('alert')).toBeInTheDocument();
+  expect(completeEmailVerification).not.toHaveBeenCalled();
+  expect(f.gate.run).not.toHaveBeenCalled();
 });

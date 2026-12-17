@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import { auditStagingAuthAppCheck } from '../../api/stagingSecurityAudit';
 import StagingSecurityAuditPanel from './StagingSecurityAuditPanel';
 
@@ -32,7 +34,7 @@ test('three checks are shown only after verified server response', async () => {
   expect(await screen.findByText(/PASS 3\/3/)).toBeInTheDocument();
   expect(screen.getByText(/PASS 3\/3/)).toHaveTextContent('ready');
   expect(auditStagingAuthAppCheck).toHaveBeenCalledTimes(1);
-  expect(auditStagingAuthAppCheck).toHaveBeenCalledWith();
+  expect(auditStagingAuthAppCheck).toHaveBeenCalledWith({expectedOwner:'synthetic-owner',assertCurrent:expect.any(Function)});
 });
 
 test('rejected replay or denied account never emits false pass', async () => {
@@ -61,4 +63,25 @@ test('switching accounts clears prior successful result', async () => {
   view.rerender(<StagingSecurityAuditPanel userId="owner-B"/>);
   await waitFor(() => expect(screen.queryByText(/PASS 3\/3/)).not.toBeInTheDocument());
   expect(auditStagingAuthAppCheck).toHaveBeenCalledTimes(1);
+});
+
+
+test('C1 security audit holds owner fence and suppresses stale PASS',async()=>{
+  const owner='synthetic-owner',scope=createOwnerDeletionScope(owner);
+  let finish,check,drain,drained=false;
+  auditStagingAuthAppCheck.mockImplementationOnce(options=>{
+    check=options.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}>
+    <StagingSecurityAuditPanel userId={owner}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('button',{name:'Проверить Auth и App Check'}));
+  await waitFor(()=>expect(auditStagingAuthAppCheck).toHaveBeenCalledOnce());
+  await act(async()=>{drain=scope.sealAndDrain(owner).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({status:'verified',checks:3,readiness:'ready'});await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByText(/PASS 3\/3/)).not.toBeInTheDocument();
 });

@@ -72,6 +72,12 @@ test("M7c: v2 inherits explicit ty/vy natural-person rules, not implicit diary m
     assert.equal(req.body.input.length,2);
     assert.equal(req.body.store,false);
     assert.equal(req.body.text.format.name,"reflect_interaction_v2");
+    assert.match(system,/Не обрывай слово/);
+    assert.match(system,/желательно не более 180 символов/);
+    assert.deepEqual(req.body.input.map(x=>x.role),["system","user"]);
+    assert.equal(req.body.max_output_tokens,1024);
+    assert.equal(req.body.text.format.schema.properties.insights.items.maxLength,240);
+    assert.equal(req.body.text.format.schema.properties.answer.maxLength,1150);
   }
 });
 
@@ -185,4 +191,40 @@ test("UX R5: v2 inherits complete-sentence instruction without more provider tok
   assert.equal(req.body.max_output_tokens,1024);
   assert.equal(req.body.text.format.schema.properties.insights.items.maxLength,240);
   assert.equal(req.body.text.format.schema.properties.answer.maxLength,1150);
+});
+
+
+test("A6 evidence V2 inherits explicit planning without adding evidence or automatic goal authority",()=>{
+  const req=v2.buildRequest("Составь конкретный план действий на оставшиеся 2,5 часа.",settings);
+  assert.equal(req.classification.intent,"plan");
+  assert.equal(req.classification.explicitPlan,true);
+  assert.match(req.body.input[0].content,/в answer дай конкретные приоритетные действия/);
+  assert.match(req.body.input[0].content,/не выдумывай данные и не обещай результат/);
+  assert.equal(req.body.text.format.schema.properties.goalCandidates.maxItems,0);
+  assert.equal(req.body.text.format.schema.properties.evidenceClaims.maxItems,2);
+  assert.deepEqual(req.body.input.map(x=>x.role),["system","user"]);
+});
+
+
+test("A6 V2 explicit plan keeps evidence and material unknowns distinct",()=>{
+  const req=v2.buildRequest("Составь конкретный план действий на оставшиеся 130 минут. Перевод согласован, но денег пока нет.",settings);
+  assert.match(req.body.input[0].content,/не путай неизвестный будущий результат/);
+  assert.match(req.body.input[0].content,/дословность evidenceClaims текущего сообщения/);
+  assert.equal(req.body.text.format.schema.properties.goalCandidates.maxItems,0);
+  assert.equal(req.body.text.format.schema.properties.evidenceClaims.maxItems,2);
+  assert.equal(req.body.store,false);
+});
+
+test("A6 V2 inherits eligible goal draft schema and source-bound parsed output",()=>{
+  const prefs={...settings,recommendationsEnabled:true};
+  const given="Составь конкретный план действий на оставшиеся 45 минут.";
+  const req=v2.buildRequest(given,prefs);
+  assert.equal(req.body.text.format.schema.properties.goalCandidates.maxItems,1);
+  const goal={title:"Уточнить условия за 45 минут",purpose:"",step:"Отправить запрос",
+    criteria:"Ответ или отсутствие ответа зафиксированы",dueDay:"",sourceRefs:["current-message"]};
+  const result=v2.parseInteraction(payload({stage:"synthesize",clarifyingQuestion:"",
+    clarificationSlot:"none",unknowns:[],safetyFlags:[],evidenceClaims:[],
+    recommendationCandidates:[{title:"Уточнить условия",rationale:"Запрошен план",sourceRefs:["current-message"]}],
+    goalCandidates:[goal]}),req.settings,req.classification,{...attempt(),message:given});
+  assert.deepEqual(result.goalCandidates,[goal]);
 });

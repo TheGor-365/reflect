@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import { doc, getDoc, getDocFromServer, setDoc, serverTimestamp } from 'firebase/firestore';
 import AISettings from './AISettings';
 import { AI_SETTINGS_DEFAULTS } from './aiSettingsModel';
@@ -46,7 +48,8 @@ test('defaults closed: never creates a doc or recommendation without an explicit
   });
   expect(privacy).toHaveAttribute('aria-expanded','false');
   fireEvent.click(privacy);
-  expect(screen.getByText(/не дают автоматического доступа/)).toBeInTheDocument();
+  expect(screen.getByText(/Другие сеансы, дневник, профиль и цели/)).toBeInTheDocument();
+  expect(screen.getByRole('checkbox',{name:/Контекст текущего сеанса/})).toBeChecked();
   expect(doc).toHaveBeenCalledWith(
     expect.anything(), 'artifacts/reflect-8fdc8/users/synthetic-owner/aiSettings/preferences'
   );
@@ -247,3 +250,109 @@ test('M4: chosen interaction mode persists after explicit save and reload', asyn
     .toHaveTextContent('Аналитика');
   expect(setDoc).toHaveBeenCalledTimes(1);
 });
+
+
+test('C1 AI preferences hold owner fence across write and block readback after seal', async () => {
+  const owner='synthetic-owner';
+  const scope=createOwnerDeletionScope(owner);
+  let finish,drain,drained=false;
+  setDoc.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}>
+    <AISettings userId={owner}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(await screen.findByRole('checkbox',{name:/Предлагать рекомендации/}));
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить настройки'}));
+  await waitFor(()=>expect(setDoc).toHaveBeenCalledOnce());
+  await act(async()=>{drain=scope.sealAndDrain(owner).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  await act(async()=>{finish();await drain;});
+  expect(drained).toBe(true);
+  expect(getDocFromServer).toHaveBeenCalledOnce();
+  expect(screen.queryByText(/Настройки сохранены и подтверждены Firebase/)).not.toBeInTheDocument();
+});
+
+test('C1 AI preference server readback remains admitted until settled; no stale confirmation', async () => {
+  const owner='synthetic-owner';
+  const scope=createOwnerDeletionScope(owner);
+  let finish,drain,drained=false;
+  getDocFromServer.mockResolvedValueOnce({exists:()=>false})
+    .mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve;}));
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}>
+    <AISettings userId={owner}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(await screen.findByRole('checkbox',{name:/Предлагать рекомендации/}));
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить настройки'}));
+  await waitFor(()=>expect(getDocFromServer).toHaveBeenCalledTimes(2));
+  await act(async()=>{drain=scope.sealAndDrain(owner).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  await act(async()=>{finish({exists:()=>true,data:()=>setDoc.mock.lastCall[1]});await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByText(/Настройки сохранены и подтверждены Firebase/)).not.toBeInTheDocument();
+  expect(setDoc).toHaveBeenCalledOnce();
+});
+
+test('context application help is reversible and redundant mode description is removed',async()=>{
+ render(<AISettings userId="synthetic-owner"/>);
+ const mode=await screen.findByRole('combobox',{name:'Режим Reflect AI'});
+ expect(mode).not.toHaveAttribute('aria-describedby');
+ expect(screen.queryByText('Определяет назначение диалога, но не предоставляет доступ к личным данным.')).not.toBeInTheDocument();
+ const trigger=screen.getByRole('button',{name:'Как применяются настройки контекста'});
+ const panel=document.getElementById(trigger.getAttribute('aria-controls'));
+ expect(panel).toHaveAttribute('aria-hidden','true');
+ fireEvent.click(trigger);
+ expect(panel).toHaveAttribute('aria-hidden','false');
+ expect(panel).toHaveTextContent('Другие сеансы, дневник и профиль остаются закрытыми');
+ fireEvent.click(trigger);
+ expect(panel).toHaveAttribute('aria-hidden','true');
+ expect(setDoc).not.toHaveBeenCalled();
+});
+
+test('A6 account Auto requires explicit save, readback and can be switched off',async()=>{
+ const view=render(<AISettings userId="synthetic-owner" autoAvailable/>);
+ await choosePreference('Режим Reflect AI','Авто — выбрать метод по намерению');
+ expect(setDoc).not.toHaveBeenCalled();
+ fireEvent.click(screen.getByRole('button',{name:'Сохранить настройки'}));
+ await screen.findByText(/Настройки сохранены и подтверждены Firebase/);
+ expect(setDoc.mock.calls[0][1].interactionMode).toBe('auto');
+ view.unmount();
+ render(<AISettings userId="synthetic-owner" autoAvailable/>);
+ expect(await screen.findByRole('combobox',{name:/Режим Reflect AI/})).toHaveTextContent('Авто');
+ await choosePreference('Режим Reflect AI','Поддержка — быть услышанным');
+ fireEvent.click(screen.getByRole('button',{name:'Сохранить настройки'}));
+ await waitFor(()=>expect(setDoc.mock.calls[1][1].interactionMode).toBe('support'));
+});
+
+test('A6 account Auto is not offered by an unsupported runtime; existing value is labeled unavailable',async()=>{
+ const view=render(<AISettings userId="synthetic-owner"/>);
+ fireEvent.click(await screen.findByRole('combobox',{name:/Режим Reflect AI/}));
+ expect(screen.queryByRole('option',{name:/Авто/})).not.toBeInTheDocument();
+ view.unmount();
+ getDocFromServer.mockResolvedValue({exists:()=>true,data:()=>({...AI_SETTINGS_DEFAULTS,interactionMode:'auto'})});
+ render(<AISettings userId="synthetic-owner"/>);
+ expect(await screen.findByRole('combobox',{name:/Режим Reflect AI/})).toHaveTextContent('Авто — недоступен в этом подключении');
+ expect(setDoc).not.toHaveBeenCalled();
+});
+
+for(const acknowledged of [false,true]){
+ test('A6 cancel after '+(acknowledged?'ambiguous readback':'denied write')+' reloads server preferences without another write',async()=>{
+  let stored={...AI_SETTINGS_DEFAULTS};
+  getDocFromServer.mockImplementation(async()=>({exists:()=>true,data:()=>stored}));
+  if(acknowledged){
+   setDoc.mockImplementationOnce(async(_ref,value)=>{stored=value;});
+   getDocFromServer.mockResolvedValueOnce({exists:()=>true,data:()=>({...AI_SETTINGS_DEFAULTS})})
+     .mockRejectedValueOnce({code:'unavailable'});
+  }else setDoc.mockRejectedValueOnce({code:'permission-denied'});
+  render(<AISettings userId="synthetic-owner" autoAvailable/>);
+  await choosePreference('Режим Reflect AI','Авто — выбрать метод по намерению');
+  const save=screen.getByRole('button',{name:'Сохранить настройки'});
+  fireEvent.click(save);
+  await screen.findByRole('alert');
+  expect(screen.getByRole('combobox',{name:/Режим Reflect AI/})).toHaveTextContent('Авто');
+  fireEvent.click(screen.getByRole('button',{name:'Отменить изменения'}));
+  const loaded=await screen.findByRole('combobox',{name:/Режим Reflect AI/});
+  expect(loaded).toHaveTextContent(acknowledged?'Авто':'Рефлексия');
+  expect(screen.getByRole('button',{name:'Сохранить настройки'})).toBeDisabled();
+  expect(setDoc).toHaveBeenCalledOnce();
+  expect(getDocFromServer).toHaveBeenCalledTimes(acknowledged?3:2);
+ });
+}

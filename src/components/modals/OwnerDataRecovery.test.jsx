@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import OwnerDataRecovery from './OwnerDataRecovery';
 
 const mocks = vi.hoisted(() => ({
@@ -129,4 +131,32 @@ test('R10 v2 memory archive can be inspected but never offers demo restore', asy
     .toBeNull();
   expect(screen.queryByText('SECRET_SYNTHETIC_PRIVATE_MEMORY')).toBeNull();
   expect(mocks.restore).not.toHaveBeenCalled();
+});
+
+
+test('C1 confirmed restore holds the owner fence and suppresses stale completion after seal', async () => {
+  const owner='synthetic-owner';
+  const scope=createOwnerDeletionScope(owner);
+  let finish,check,drain,drained=false;
+  mocks.restore.mockImplementationOnce((_inspection,options)=>{
+    check=options.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}>
+    <OwnerDataRecovery userId={owner}/>
+  </OwnerDeletionBoundary>);
+  choose();
+  const button=await screen.findByRole('button',{name:/Восстановить отсутствующие записи/});
+  fireEvent.click(screen.getByRole('checkbox'));
+  fireEvent.change(screen.getByLabelText('Введите ВОССТАНОВИТЬ для подтверждения'),
+    {target:{value:'ВОССТАНОВИТЬ'}});
+  fireEvent.click(button);
+  await waitFor(()=>expect(mocks.restore).toHaveBeenCalledOnce());
+  expect(mocks.restore).toHaveBeenCalledWith(inspection,{uid:owner,assertCurrent:expect.any(Function)});
+  await act(async()=>{drain=scope.sealAndDrain(owner).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({created:1,alreadyPresent:2});await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByText(/Создано отсутствующих документов/)).not.toBeInTheDocument();
 });

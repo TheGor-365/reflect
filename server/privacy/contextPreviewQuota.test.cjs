@@ -1,7 +1,7 @@
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { createPreviewQuota, MAX_PREVIEWS_PER_UTC_HOUR, HOUR_MS } = require("./contextPreviewQuota.cjs");
+const { createPreviewQuota, MAX_PREVIEWS_PER_UTC_HOUR, MAX_DIRECTORY_PAGES_PER_UTC_HOUR, HOUR_MS } = require("./contextPreviewQuota.cjs");
 const { PROJECT_ID, NAMESPACE } = require("./contextConsent.cjs");
 
 const OWNER = "synthetic-owner";
@@ -31,6 +31,7 @@ function fakeDb() {
     }
   };
   const db = {
+    projectId: PROJECT_ID,
     doc(p) { paths.push(p); return { path: p }; },
     async runTransaction(callback) { return callback(tx); }
   };
@@ -87,4 +88,32 @@ test("untrusted or invalid clock fails closed", async () => {
     await assert.rejects(() => q.consume(OWNER), { code: "invalid-server-time" });
   }
   assert.deepEqual(f.paths, []);
+});
+
+test("directory quota stays in exact private owner tree; legacy row, future hour and account fence fail closed",async()=>{
+  const f=fakeDb(),hour=Math.floor(NOW/HOUR_MS);
+  const quota=createPreviewQuota({db:f.db,projectId:PROJECT_ID,clock:()=>NOW,accountFenceEnabled:true,purpose:"session-directory"});
+  const root="_reflectAiPrivate/"+NAMESPACE+"/";
+  const target=uid=>root+"attemptOwners/"+uid+"/directoryControl/quota";
+  const old=root+"sessionDirectoryQuotas/"+OWNER;
+  const legacy={uid:OWNER,hour,count:99};
+  f.docs.set(old,legacy);
+  await assert.rejects(quota.consume(OWNER),{code:"legacy-directory-quota-present"});
+  assert.equal(f.docs.has(target(OWNER)),false);
+  assert.deepEqual(f.docs.get(old),legacy);
+  f.docs.delete(old);
+  assert.equal(MAX_DIRECTORY_PAGES_PER_UTC_HOUR,120);
+  for(let i=0;i<MAX_DIRECTORY_PAGES_PER_UTC_HOUR;i++)await quota.consume(OWNER);
+  assert.deepEqual(f.docs.get(target(OWNER)),{uid:OWNER,hour,count:120});
+  await assert.rejects(quota.consume(OWNER),{code:"resource-exhausted"});
+  await quota.consume(OTHER);
+  assert.equal(f.docs.get(target(OTHER)).count,1);
+  assert.equal(f.docs.has(path(OWNER)),false);
+  f.docs.set(target(OWNER),{uid:OWNER,hour:hour+1,count:1});
+  await assert.rejects(quota.consume(OWNER),{code:"invalid-preview-quota"});
+  f.docs.set(target(OWNER),{uid:OWNER,hour,count:1,extra:true});
+  await assert.rejects(quota.consume(OWNER),{code:"invalid-preview-quota"});
+  f.docs.set(root+"accountRevocations/"+OWNER,{synthetic:true});
+  await assert.rejects(quota.consume(OWNER),/account-revoked/);
+  assert.deepEqual(f.docs.get(target(OWNER)),{uid:OWNER,hour,count:1,extra:true});
 });

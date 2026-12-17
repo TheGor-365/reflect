@@ -1,0 +1,50 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import useSessionReplyIdentities from './useSessionReplyIdentities';
+const mocks=vi.hoisted(()=>({read:vi.fn()}));
+vi.mock('../../api/reflectRailwayService',()=>({readRailwayReplyIdentity:mocks.read}));
+const source=(suffix)=>({id:'user-source-'+suffix,role:'user',content:'Question '+suffix});
+const answer=(suffix)=>({id:'assistant-source-'+suffix,role:'assistant',sourceTurnId:source(suffix).id,
+ content:'Answer '+suffix,interaction:{version:'reflect.interaction.v1'}});
+const old=answer('1234567890'),latest=answer('9876543210');
+const history=[source('1234567890'),old,source('9876543210'),latest];
+const identity={taskRole:'conversation',method:'support'};
+const props={userId:'owner',sessionId:'session-a',history,enabled:true};
+beforeEach(()=>{vi.clearAllMocks();mocks.read.mockResolvedValue(identity);});
+test('only latest saved reply is read automatically; older verification is explicit and deduplicated',async()=>{
+ const {result,rerender}=renderHook(useSessionReplyIdentities,{initialProps:props});
+ await waitFor(()=>expect(result.current.forReply(latest.id).state).toBe('verified'));
+ expect(mocks.read).toHaveBeenCalledOnce();
+ expect(result.current.forReply(old.id).state).toBe('unchecked');
+ act(()=>{result.current.request(old.id);result.current.request(old.id);});
+ await waitFor(()=>expect(result.current.forReply(old.id).state).toBe('verified'));
+ expect(mocks.read).toHaveBeenCalledTimes(2);
+ rerender({...props,history:structuredClone(history)});
+ expect(result.current.forReply(latest.id).identity).toEqual(identity);
+ expect(mocks.read).toHaveBeenCalledTimes(2);
+});
+test('changed source/answer or switched owner cannot display obsolete verified data',async()=>{
+ let release;
+ mocks.read.mockImplementationOnce(()=>new Promise(resolve=>{release=resolve;}));
+ const {result,rerender}=renderHook(useSessionReplyIdentities,{initialProps:props});
+ await waitFor(()=>expect(mocks.read).toHaveBeenCalledOnce());
+ rerender({...props,userId:'other',enabled:false});
+ await act(async()=>release(identity));
+ expect(result.current.forReply(latest.id).identity).toBeNull();
+ rerender(props);
+ await waitFor(()=>expect(result.current.forReply(latest.id).state).toBe('verified'));
+ rerender({...props,history:[...history.slice(0,3),{...latest,content:'Changed'}]});
+ expect(result.current.forReply(latest.id).identity).toBeNull();
+ await waitFor(()=>expect(mocks.read).toHaveBeenCalledTimes(3));
+});
+test('unknown/legacy answers do not guess or loop on read failures',async()=>{
+ mocks.read.mockRejectedValueOnce(Error('private-error'));
+ const {result,rerender}=renderHook(useSessionReplyIdentities,{initialProps:props});
+ await waitFor(()=>expect(result.current.forReply(latest.id).state).toBe('error'));
+ rerender({...props,history:structuredClone(history)});
+ expect(mocks.read).toHaveBeenCalledOnce();
+ act(()=>result.current.request(latest.id));
+ await waitFor(()=>expect(result.current.forReply(latest.id).state).toBe('verified'));
+ rerender({...props,history:[...history,{id:'legacy',role:'assistant',content:'Legacy'}]});
+ expect(result.current.forReply('legacy').state).toBe('unavailable');
+ expect(mocks.read).toHaveBeenCalledTimes(2);
+});

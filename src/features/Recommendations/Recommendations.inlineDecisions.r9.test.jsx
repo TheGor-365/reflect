@@ -1,6 +1,8 @@
 import React from 'react';
 import { beforeEach, expect, test, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import Recommendations from './Recommendations';
 import { applyRecommendationDecision } from '../Sessions/recommendationDecisions';
 
@@ -75,4 +77,26 @@ test('R9.2.1 no owner means no Firestore writes', () => {
   expect(screen.getByRole('button', { name: 'Отложить' })).toBeDisabled();
   expect(screen.getByRole('button', { name: 'Не подходит' })).toBeDisabled();
   expect(applyRecommendationDecision).not.toHaveBeenCalled();
+});
+
+test('C1 inbox decision holds owner fence and cannot report success after seal', async () => {
+  const scope = createOwnerDeletionScope('owner-a');
+  let finish, check, drained = false, drain;
+  vi.mocked(applyRecommendationDecision).mockImplementationOnce(args=>{
+    check = args.assertCurrent;
+    check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid="owner-a">
+    <Recommendations sessions={sessions} userId="owner-a"/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('button',{name:'Сохранить идею'}));
+  await waitFor(()=>expect(applyRecommendationDecision).toHaveBeenCalledOnce());
+  expect(check).toEqual(expect.any(Function));
+  await act(async()=>{drain=scope.sealAndDrain('owner-a').then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({status:'saved'});await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByText(/Идея сохранена\. Обновляем список/)).not.toBeInTheDocument();
 });

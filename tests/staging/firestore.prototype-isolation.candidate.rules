@@ -1,0 +1,57 @@
+// C1 prototype isolation candidate: AD3/R139 fences retained, all derived collections denied.
+// Separate coordinated release candidate; never deploy directly from this test path.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function own(uid) {
+      return request.auth != null && request.auth.uid == uid
+        && !exists(/databases/$(database)/documents/_reflectAiPrivate/reflect-8fdc8/accountRevocations/$(uid));
+    }
+    function notRevoked(uid, sid) {
+      let guard = /databases/$(database)/documents/_reflectAiPrivate/reflect-8fdc8/attemptOwners/$(uid)/sessions/$(sid);
+      return !exists(guard) || get(guard).data.get('provenanceRevoked', true) == false;
+    }
+    match /_reflectAiPrivate/{document=**} {
+      allow read, write: if false;
+    }
+    match /artifacts/reflect-8fdc8/users/{uid} {
+      allow read, write: if own(uid);
+      // Exclude protected kinds from the recursive allow: an overlapping
+      // allow would bypass the more specific account/session/memory rules.
+      match /{kind}/{document=**} {
+        allow read, write: if !(kind in ['sessions','memoryControl','memoryTopics','memoryEvents','memoryProjections']) && own(uid);
+      }
+      // Preserve control marker access; derived records are quarantined even if both markers are absent.
+      match /memoryControl/erasure {
+        allow get: if own(uid);
+      }
+      match /memoryControl/sourceCleanup {
+        allow get: if own(uid);
+      }
+      match /memoryTopics/{topicId} {
+        allow read, write: if false;
+      }
+      match /memoryEvents/{eventId} {
+        allow read, write: if false;
+      }
+      match /memoryProjections/{projectionId} {
+        allow read, write: if false;
+      }
+      match /sessions/{sid} {
+        allow read: if own(uid);
+        allow create, update: if own(uid) && notRevoked(uid, sid);
+        allow delete: if false;
+      }
+      // Parent deletion is not recursive. Fence historical descendants
+      // using the same durable source tombstone, even if the parent is absent.
+      // Preserve active-source reads; writes still require separate inventory.
+      match /sessions/{sid}/{child}/{document=**} {
+        allow read: if own(uid) && notRevoked(uid, sid);
+        allow write: if false;
+      }
+    }
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

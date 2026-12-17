@@ -5,7 +5,10 @@ const { createHash } = require("node:crypto");
 const admin = require("firebase-admin");
 const { createHostedHandler } = require("./hostedHandler.cjs");
 const { PolicyError, CONSENT_VERSION } = require("./policy.cjs");
-const { ROOT, NAMESPACE, LIMITS_TICKS, STAGING_ID } = require("./hostedBudget.cjs");
+const { ROOT, NAMESPACE, LIMITS_TICKS, STAGING_ID, ORDINARY_ACCOUNTING_VERSION } = require("./hostedBudget.cjs");
+const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+const {estimateReservationTicks}=require("./xaiCost.cjs");
+const expectedFootprint=()=>prepareXaiRequest(MESSAGE).footprint;
 
 const PROJECT = "reflect-ai-stage-fixture01";
 const APP_ID = "1:12345:web:stagingfixture";
@@ -143,7 +146,20 @@ test("one approved request produces signed-context provider call and a receipt",
   ).get();
   assert.equal(document.data().status, "completed");
   assert.equal(document.data().actualUsdTicks, 195000);
-  assert.equal(document.data().reservedUsdTicks, LIMITS_TICKS.maxPerRequestTicks);
+  const fp=expectedFootprint();
+  assert.deepEqual(document.data().assembledRequestFootprint,fp);
+  assert.equal(document.data().reservedUsdTicks,estimateReservationTicks(fp.estimatedInputTokens,fp.maxOutputTokens));
+  assert.equal(document.data().accountingVersion,ORDINARY_ACCOUNTING_VERSION);
+  assert.equal(document.data().contextMode,"single-message");
+  assert.equal(document.data().settlementState,"actual-settled");
+  assert.deepEqual(document.data().actualUsage,{inputTokens:120,outputTokens:28});
+  const day=document.data().day;
+  const owner=await root.collection("ownerDays").doc(hash("owner\0"+UID+"\0"+day)).get();
+  const global=await root.collection("globalDays").doc(day).get();
+  for(const snap of [owner,global]){
+    assert.equal(snap.data().moneyTicks,195000);
+    assert.equal(snap.data().reservedTokens,148);
+  }
   assert.equal(JSON.stringify(document.data()).includes(MESSAGE), false);
   assert.equal(JSON.stringify(document.data()).includes(UID), false);
   await assert.rejects(handler(ctx(id)), denied("already-exists"));
@@ -164,7 +180,9 @@ test("provider failure retains budget reservation and immutable ID", async () =>
     hash("request\0" + UID + "\0" + id)
   ).get();
   assert.equal(doc.data().status, "failed");
-  assert.equal(doc.data().reservedUsdTicks, LIMITS_TICKS.maxPerRequestTicks);
+  const fp=expectedFootprint();
+  assert.equal(doc.data().reservedUsdTicks,estimateReservationTicks(fp.estimatedInputTokens,fp.maxOutputTokens));
+  assert.equal(doc.data().settlementState,"unknown-hold");
   assert.equal(doc.data().actualUsdTicks, null);
   assert.equal(JSON.stringify(doc.data()).includes("SENSITIVE_"), false);
 });
@@ -178,7 +196,7 @@ test("same request ID remains blocked on following UTC day", async () => {
   await assert.rejects(handler(ctx(id)), denied("already-exists"));
 });
 
-test("financial overspend receipt disables further new reservations", async () => {
+test("financial overspend reconciles actual amount and blocks owner capacity without global shutdown", async () => {
   const handler = create({
     clock: () => NOW + 2 * 86400000,
     transport: async () => new Response(JSON.stringify({
@@ -187,14 +205,18 @@ test("financial overspend receipt disables further new reservations", async () =
         content: [{ type: "output_text", text: "Тест." }] }],
       usage: {
         input_tokens: 100, output_tokens: 15,
-        cost_in_usd_ticks: LIMITS_TICKS.maxPerRequestTicks + 1
+        cost_in_usd_ticks: LIMITS_TICKS.maxOwnerDayTicks + 1
       }
     }), { status: 200, headers: { "content-type": "application/json" } })
   });
-  const result = await handler(ctx(unique()));
+  const id=unique();
+  const result = await handler(ctx(id));
   assert.equal(result.model, "grok-4.3");
-  assert.equal((await flag.get()).data().enabled, false);
-  await assert.rejects(handler(ctx(unique())), denied("unavailable"));
+  assert.equal((await flag.get()).data().enabled, true);
+  const entry=(await root.collection("requestLedger").doc(hash("request\0"+UID+"\0"+id)).get()).data();
+  assert.equal(entry.settlementState,"actual-exceeds-reserve");
+  assert.equal(entry.actualUsdTicks,LIMITS_TICKS.maxOwnerDayTicks+1);
+  await assert.rejects(handler(ctx(unique())), denied("resource-exhausted"));
 });
 
 test("owner-created staging project is allowed, production and unrelated projects remain denied", () => {
@@ -211,6 +233,24 @@ test("wrong project fails closed before contacting Firestore", () => {
     appId: APP_ID, readSecret: () => KEY,
     transport: async () => validReply()
   }), denied("unsafe-environment"));
+});
+
+test("A4 single-message pre-dispatch refusal and rejected terminal answer reconcile on exact day",async()=>{
+ const time=NOW+3*86400000;
+ for(const mode of ["no-dispatch","rejected"]){
+  let calls=0;const id=unique();
+  const handler=create({clock:()=>time,secret:()=>mode==="no-dispatch"?"invalid":KEY,
+   transport:async()=>{calls++;return new Response(JSON.stringify({model:"grok-4.3",status:"completed",output:[],
+    usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:195000}}),{status:200,headers:{"content-type":"application/json"}});}});
+  await assert.rejects(handler(ctx(id)),denied(mode==="no-dispatch"?"unavailable":"invalid-provider-response"));
+  const entry=(await root.collection("requestLedger").doc(hash("request\0"+UID+"\0"+id)).get()).data();
+  assert.equal(entry.status,"failed");assert.equal(entry.actualUsdTicks,mode==="no-dispatch"?0:195000);
+  assert.equal(entry.settlementState,mode==="no-dispatch"?"not-dispatched":"actual-settled");
+  assert.equal(calls,mode==="no-dispatch"?0:1);
+  const owner=(await root.collection("ownerDays").doc(hash("owner\0"+UID+"\0"+entry.day)).get()).data();
+  assert.equal(owner.moneyTicks,mode==="no-dispatch"?0:195000);
+  assert.equal(owner.reservedTokens,mode==="no-dispatch"?0:148);
+ }
 });
 
 // M3d.1: signed owner-only preview, explicit grant and no-provider fixtures.

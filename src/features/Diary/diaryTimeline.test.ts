@@ -232,3 +232,17 @@ describe('schema-preserving diary event timeline', () => {
   });
 
 });
+
+it('projects exactly one saved linked AI analysis, never an unanswered or foreign command',()=>{
+  const goal={id:'g1',sessionId:'s1',text:'Проверка оплаты',sourceType:'user-accepted-ai-recommendation',sourceRecommendationKey:'r',sourceAssistantMessageId:'a0'};
+  const command={role:'user',id:'u1',content:'Запрос анализа',goalReview:{version:'reflect.goal-review.v1',goalId:'g1',sourceAssistantMessageId:'a0'}};
+  const answer={role:'assistant',id:'a1',sourceTurnId:'u1',content:'Перевод не подтверждён',timestamp:ts('2026-12-11T10:00:00Z')};
+  const session={id:'s1',recommendationDecisions:{r:{status:'accepted',goalId:'g1',assistantMessageId:'a0'}},chatHistory:[command,answer]};
+  const events=buildDiaryTimeline({sessions:[session],goals:[goal]});
+  expect(events.filter(e=>e.eventKey==='session:s1:goal-review:a1')).toHaveLength(1);
+  expect(filterDiaryTimeline(events,{query:'перевод не подтверждён'}).some(e=>e.eventKey==='session:s1:goal-review:a1')).toBe(true);
+  for(const chatHistory of [[command],[command,answer,answer],[command,{...answer,sourceTurnId:'foreign'}]]){
+    expect(buildDiaryTimeline({sessions:[{...session,chatHistory}],goals:[goal]}).some(e=>e.eventKey.includes(':goal-review:'))).toBe(false);
+  }
+  expect(buildDiaryTimeline({sessions:[session],goals:[]}).some(e=>e.eventKey.includes(':goal-review:'))).toBe(false);
+});

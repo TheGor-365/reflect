@@ -47,10 +47,14 @@ beforeEach(() => {
 
 test('paid Sessions have an explicit send disclosure but no debug widgets or checkbox', () => {
   const { container } = render(<Harness />);
-  const privacy = screen.getByText('Приватность и сохранение');
-  expect(privacy.closest('details')).not.toHaveAttribute('open');
+  const privacy = screen.getByRole('button',{name:'Приватность и сохранение'});
+  const panel = document.getElementById(privacy.getAttribute('aria-controls'));
+  expect(privacy).toHaveAttribute('aria-expanded','false');
+  expect(panel).toHaveAttribute('aria-hidden','true');
   fireEvent.click(privacy);
-  expect(screen.getByText(/История, профиль и дневник не добавляются автоматически/))
+  expect(privacy).toHaveAttribute('aria-expanded','true');
+  expect(panel).toHaveAttribute('aria-hidden','false');
+  expect(screen.getByText(/Другие сеансы, профиль и дневник не добавляются автоматически/))
     .toBeInTheDocument();
   expect(screen.getByRole('textbox', { name: 'Сообщение для сеанса' }))
     .toHaveAttribute('aria-describedby',
@@ -61,6 +65,9 @@ test('paid Sessions have an explicit send disclosure but no debug widgets or che
   expect(screen.queryByText(/Railway staging · проверка доступа/)).toBeNull();
   expect(screen.queryByText(/Проверить доступ к Grok без генерации/)).toBeNull();
   expect(screen.queryByText(/Пока ИИ недоступен/)).toBeNull();
+  fireEvent.click(privacy);
+  expect(privacy).toHaveAttribute('aria-expanded','false');
+  expect(panel).toHaveAttribute('aria-hidden','true');
   expect(mocks.ai).not.toHaveBeenCalled();
 });
 

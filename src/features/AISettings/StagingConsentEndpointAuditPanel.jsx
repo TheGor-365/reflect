@@ -1,4 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 import { ShieldCheck } from 'lucide-react';
 import { railwayAiEnabled } from '../../api/reflectRailwayService';
 import { auditStagingConsentEndpoint } from '../../api/stagingConsentEndpointAudit';
@@ -16,33 +18,46 @@ const ERROR_CODES = [
 export default function StagingConsentEndpointAuditPanel({ userId }) {
   const [state, setState] = useState('idle');
   const [code, setCode] = useState(null);
-  const generation = useRef(0);
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, ownerScope}), [userId, ownerScope]);
+  const activeBinding = useRef(binding);
+  activeBinding.current = binding;
+  const pending = useRef(null);
+  const current = () => activeBinding.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => { if (!current()) throw Error('account-admission-blocked'); };
   useEffect(() => {
-    generation.current += 1;
+    activeBinding.current = binding;
+    pending.current = null;
     setState('idle');
     setCode(null);
-  }, [userId]);
+    return () => { if (activeBinding.current === binding) activeBinding.current = null; };
+  }, [binding]);
 
   if (!railwayAiEnabled) return null;
 
   const run = async () => {
-    if (!userId || state === 'checking') return;
-    const requestGeneration = generation.current;
+    if (!current() || pending.current === binding || state === 'checking') return;
+    pending.current = binding;
     setState('checking');
     setCode(null);
     try {
-      const result = await auditStagingConsentEndpoint();
-      if (generation.current !== requestGeneration) return;
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertCurrent();
+        return auditStagingConsentEndpoint({expectedOwner:userId,assertCurrent});
+      });
+      if (!current()) return;
       setState(result?.status === 'verified' && result.checks === 4
         ? 'passed' : 'failed');
       if (result?.status !== 'verified' || result.checks !== 4) {
         setCode('consent-audit-unavailable');
       }
     } catch (error) {
-      if (generation.current !== requestGeneration) return;
+      if (!current()) return;
       setState('failed');
       setCode(ERROR_CODES.includes(error?.message)
         ? error.message : 'consent-audit-unavailable');
+    } finally {
+      if (pending.current === binding) pending.current = null;
     }
   };
 

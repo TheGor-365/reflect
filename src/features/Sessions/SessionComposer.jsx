@@ -1,6 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowUp, BookOpenCheck, LockKeyhole, Mic, MicOff } from 'lucide-react';
 import SaveFeedback from '../../components/common/SaveFeedback';
+import AnimatedRegion from '../../components/common/AnimatedRegion';
+import ReflectContentIcon, { MODE_CAPTIONS } from '../../components/common/ReflectContentIcon';
 
 /**
  * A bottom-of-chat multiline composer. All content remains controlled by the
@@ -20,7 +22,9 @@ const SessionComposer = ({
   aiAvailable = false,
   sendDisabled = false,
   privacyNoticeId,
-  draftControls = null
+  draftControls = null,
+  modeSuggestion = null,
+  onSuggestedSend
 }) => {
   const textareaRef = useRef(null);
   const sendButtonRef = useRef(null);
@@ -28,6 +32,10 @@ const SessionComposer = ({
   const supportsSpeech = typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
   const canSend = aiAvailable && !isLoading && !sendDisabled &&
     diarySaveStatus !== 'saving' && Boolean(value.trim());
+  const visibleSuggestion=canSend&&modeSuggestion&&onSuggestedSend?modeSuggestion:null;
+  const lastSuggestion=useRef(null);
+  if(visibleSuggestion)lastSuggestion.current=visibleSuggestion;
+  const suggestion=lastSuggestion.current;
   const canSave = Boolean(onSaveToDiary) && Boolean(value.trim()) && diarySaveStatus !== 'saving' && !isLoading;
 
   // Reply is visibly actionable: focus and a brief non-blocking highlight.
@@ -86,6 +94,23 @@ const SessionComposer = ({
             ? 'Enter — новая строка. Ctrl+Enter — отправить.'
             : 'ИИ пока недоступен. Отправка отключена; сохранить запись можно кнопкой В дневник.'}
         </span>
+        <AnimatedRegion open={Boolean(visibleSuggestion)} className="reflect-mode-suggestion-region">
+          {suggestion&&<div className="reflect-mode-suggestion">
+            <ReflectContentIcon kind={suggestion.method} size={17}/>
+            <div className="reflect-mode-suggestion-content">
+              <p>{suggestion.reason} Возможно, лучше подойдёт «{MODE_CAPTIONS[suggestion.method]}».</p>
+              <div className="reflect-mode-suggestion-actions">
+                <button type="button" className="reflect-detail-source-link" disabled={!visibleSuggestion}
+                  onClick={()=>visibleSuggestion&&onSuggestedSend(suggestion.method)}>
+                  <ReflectContentIcon kind={suggestion.method} size={16}/><span>Сменить для ответа и отправить</span>
+                </button>
+                <button type="submit" className="reflect-detail-source-link" disabled={!visibleSuggestion}>
+                  <ReflectContentIcon kind={suggestion.configuredMode} size={16}/><span>Оставить режим и отправить</span>
+                </button>
+              </div>
+            </div>
+          </div>}
+        </AnimatedRegion>
         <div className="reflect-session-composer-footer">
           <div className="reflect-session-composer-controls">
             {draftControls && (

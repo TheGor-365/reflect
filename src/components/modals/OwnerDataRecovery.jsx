@@ -1,9 +1,11 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArchiveRestore, FileCheck2, LockKeyhole, ShieldAlert } from 'lucide-react';
 import {
   demoRecoveryAllowed, inspectOwnerArchive, restoreMissingOwnerDocsInDemo
 } from '../../security/ownerDataRecovery';
 import { auditOwnerSchema } from '../../security/schemaAudit';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 
 /**
  * File is inspected entirely in the browser. Only a local demo emulator can
@@ -18,12 +20,19 @@ export default function OwnerDataRecovery({ userId }) {
   const [acknowledged, setAcknowledged] = useState(false);
   const [typedConfirmation, setTypedConfirmation] = useState('');
   const inputRef = useRef(null);
-  const uidRef = useRef(userId);
-  const busyRef = useRef(false);
-  uidRef.current = userId;
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, ownerScope}), [userId, ownerScope]);
+  const activeBinding = useRef(binding);
+  activeBinding.current = binding;
+  const busyRef = useRef(null);
+  const current = () => activeBinding.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
   const isDemo = demoRecoveryAllowed();
 
   useEffect(() => {
+    activeBinding.current = binding;
     setInspection(null);
     setSchemaAudit(null);
     setBusy(false);
@@ -31,11 +40,13 @@ export default function OwnerDataRecovery({ userId }) {
     setResult('');
     setAcknowledged(false);
     setTypedConfirmation('');
-    busyRef.current = false;
+    busyRef.current = null;
     if (inputRef.current) inputRef.current.value = '';
-  }, [userId]);
+    return () => { if (activeBinding.current === binding) activeBinding.current = null; };
+  }, [binding]);
 
   const chooseFile = async event => {
+    if (!current() || busyRef.current === binding) return;
     const file = event.target.files?.[0];
     const owner = userId;
     setInspection(null);
@@ -53,10 +64,11 @@ export default function OwnerDataRecovery({ userId }) {
       setError('Файл больше 25 МБ.');
       return;
     }
+    busyRef.current = binding;
     setBusy(true);
     try {
       const raw = await file.text();
-      if (uidRef.current !== owner) return;
+      if (!current()) return;
       const verified = inspectOwnerArchive(raw, { uid: owner });
       // Local in-memory read only; the report includes numeric counts, never
       // personal text, field names, document IDs or the user UID.
@@ -66,29 +78,35 @@ export default function OwnerDataRecovery({ userId }) {
       setInspection(verified);
       setSchemaAudit(report);
     } catch (failure) {
-      if (uidRef.current === owner) {
+      if (current()) {
         setError(failure?.message || 'Проверка файла не удалась.');
       }
     } finally {
-      if (uidRef.current === owner) setBusy(false);
+      if (busyRef.current === binding) busyRef.current = null;
+      if (current()) setBusy(false);
     }
   };
 
   const recover = async () => {
-    if (!isDemo || busyRef.current || !inspection || !acknowledged ||
+    if (!current() || !isDemo || busyRef.current === binding || !inspection || !acknowledged ||
         typedConfirmation !== 'ВОССТАНОВИТЬ') return;
     const owner = userId;
     if (!window.confirm(
       'Только локальный Firebase Emulator. Создать отсутствующие документы из ' +
       'этого файла без перезаписи существующих? Любой конфликт отменит операцию.'
     )) return;
-    busyRef.current = true;
+    if (!current()) return;
+    busyRef.current = binding;
     setBusy(true);
     setError('');
     setResult('');
     try {
-      const summary = await restoreMissingOwnerDocsInDemo(inspection, { uid: owner });
-      if (uidRef.current !== owner) return;
+      const summary = await runOwnerMutation(ownerScope, owner, () => {
+        assertCurrent();
+        return restoreMissingOwnerDocsInDemo(inspection, ownerScope === undefined
+          ? {uid: owner} : {uid: owner, assertCurrent});
+      });
+      if (!current()) return;
       setResult(
         'Проверено: ' + (summary.created + summary.alreadyPresent) +
         '. Создано отсутствующих документов: ' + summary.created +
@@ -97,12 +115,12 @@ export default function OwnerDataRecovery({ userId }) {
       setAcknowledged(false);
       setTypedConfirmation('');
     } catch (failure) {
-      if (uidRef.current === owner) {
+      if (current()) {
         setError(failure?.message || 'Восстановление не выполнено.');
       }
     } finally {
-      busyRef.current = false;
-      if (uidRef.current === owner) setBusy(false);
+      if (busyRef.current === binding) busyRef.current = null;
+      if (current()) setBusy(false);
     }
   };
 

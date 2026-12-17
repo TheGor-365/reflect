@@ -8,7 +8,7 @@ import {
 
 /** Reflect-wide semantic icon contract — stable across every surface. */
 const ICONS = Object.freeze({
-  account: SlidersHorizontal, reflection: BrainCircuit,
+  account: SlidersHorizontal, auto: Sparkles, reflection: BrainCircuit,
   support: HeartHandshake, coach: Compass,
   companion: MessagesSquare, analytic: BarChart3,
   recommendation: Lightbulb, goal: Target, session: MessageSquareText,
@@ -18,7 +18,7 @@ const ICONS = Object.freeze({
 });
 
 export const MODE_CAPTIONS = Object.freeze({
-  account: 'Как в настройках AI', reflection: 'Рефлексия',
+  account: 'Как в настройках AI', auto: 'Авто', reflection: 'Рефлексия',
   support: 'Поддержка', coach: 'Коучинг',
   companion: 'Собеседник', analytic: 'Аналитика'
 });

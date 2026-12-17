@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { LockKeyhole, ShieldCheck } from 'lucide-react';
 import { requestContextConsent, CONTEXT_SCOPE } from '../../api/contextConsentService';
 import {
@@ -6,6 +6,11 @@ import {
 } from '../../api/sessionMemoryPreviewService';
 import { sessionMemoryReplyUiEnabled } from '../../api/sessionMemoryReplyService';
 import { contextLevelPolicy } from '../../api/contextLevels';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
+import { useConsentInvalidation } from '../../security/consentInvalidation';
+import ReflectContentIcon,{MODE_CAPTIONS} from '../../components/common/ReflectContentIcon';
+import AnimatedRegion from '../../components/common/AnimatedRegion';
 
 /**
  * M3d.2a: owner-driven, preview-only inspector. Never sends any transcript
@@ -14,7 +19,7 @@ import { contextLevelPolicy } from '../../api/contextLevels';
  */
 export default function SessionMemoryReview({
   sessionId, userId, draftMessage = '', disabled = false,
-  onConfirmHistory = null, contextLevel, expanded = false
+  onConfirmHistory = null, contextLevel, expanded = false, ordinaryContextEnabled = false, modeSuggestion = null
 }) {
   const [grant, setGrant] = useState(null);
   const [preview, setPreview] = useState(null);
@@ -24,13 +29,32 @@ export default function SessionMemoryReview({
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const generation = useRef(0);
+  const ownerScope = useOwnerDeletionScope();
+  const {epoch,online}=useConsentInvalidation();
+  const binding = useMemo(() => ({userId, sessionId, draftMessage, contextLevel, ownerScope, epoch, online}),
+    [userId, sessionId, draftMessage, contextLevel, ownerScope, epoch, online]);
+  const activeBinding = useRef(binding);
+  activeBinding.current = binding;
+  const pendingLookup = useRef(null);
+  const submittedBinding = useRef(null);
+  const lastSuggestion=useRef(null);
+  if(modeSuggestion)lastSuggestion.current=modeSuggestion;
+  const suggestion=lastSuggestion.current;
+  const current = () => activeBinding.current === binding && online && navigator.onLine !== false && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
 
   useEffect(() => {
     generation.current++;
+    activeBinding.current = binding;
+    pendingLookup.current = null;
+    submittedBinding.current = null;
     setGrant(null); setPreview(null); setAcknowledged(false);
     setExternalApproved(false); setSubmitted(false);
     setBusy(false); setNotice('');
-  }, [userId, sessionId, draftMessage, contextLevel]);
+    return () => { if (activeBinding.current === binding) activeBinding.current = null; };
+  }, [binding]);
 
   if (!sessionMemoryPreviewUiEnabled || !userId || !sessionId) return null;
 
@@ -41,19 +65,23 @@ export default function SessionMemoryReview({
   const draftReady = bytes > 0 && bytes <= 2000;
   const safeGrant = grant && grant.sourceId === sessionId &&
     grant.scope === CONTEXT_SCOPE && grant.expiresAtMs > Date.now();
-  const canInteract = !disabled && !busy && !submitted;
+  const canInteract = current() && !disabled && !busy && !submitted;
   const failMessage = 'Просмотр не подтверждён. Разрешение могло истечь или быть отозвано. ' +
     'Проверьте его заново; история не отправлялась в Grok.';
 
   const refreshGrant = async () => {
-    if (!canInteract) return;
+    if (!canInteract || !current() || pendingLookup.current === binding) return;
+    pendingLookup.current = binding;
     const marker = generation.current;
     setGrant(null); setPreview(null); setAcknowledged(false);
     setExternalApproved(false);
     setBusy(true); setNotice('');
     try {
-      const result = await requestContextConsent({ action: 'list' });
-      if (marker !== generation.current) return;
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertCurrent();
+        return requestContextConsent({ action: 'list' }, {expectedOwner:userId, assertCurrent});
+      });
+      if (!current() || marker !== generation.current) return;
       const valid = (result.grants || []).filter(item =>
         item.sourceId === sessionId && item.scope === CONTEXT_SCOPE &&
         Number.isSafeInteger(item.expiresAtMs) && item.expiresAtMs > Date.now()
@@ -65,46 +93,64 @@ export default function SessionMemoryReview({
         setGrant(valid[0]);
         setNotice('Разрешение найдено. Просмотр выбранных фрагментов требует отдельного нажатия.');
       }
-    } catch { if (marker === generation.current) setNotice(failMessage); }
-    finally { if (marker === generation.current) setBusy(false); }
+    } catch { if (current() && marker === generation.current) setNotice(failMessage); }
+    finally {
+      if (pendingLookup.current === binding) pendingLookup.current = null;
+      if (current() && marker === generation.current) setBusy(false);
+    }
   };
 
   const inspect = async () => {
-    if (!canInteract || !draftReady || !safeGrant) return;
+    if (!current() || !canInteract || pendingLookup.current === binding || !draftReady || !safeGrant) return;
     const marker = generation.current;
     const requestId = globalThis.crypto?.randomUUID?.();
     if (!requestId) { setNotice('Предпросмотр на этом устройстве недоступен.'); return; }
+    pendingLookup.current = binding;
+    const assertPreviewCurrent = () => {
+      assertCurrent();
+      if (marker !== generation.current || grant.expiresAtMs <= Date.now()) throw Error('permission-denied');
+    };
     setBusy(true); setPreview(null); setAcknowledged(false);
     setExternalApproved(false); setNotice('');
     try {
-      const result = await requestSessionMemoryPreview({
+      const result = await runOwnerMutation(ownerScope, userId, () => {
+        assertPreviewCurrent();
+        return requestSessionMemoryPreview({
         grantId: grant.grantId, sourceId: sessionId, requestId,
         message: draftMessage.trim(),
-        ...(contextLevel === undefined ? {} : { contextLevel })
+          ...(contextLevel === undefined ? {} : { contextLevel })
+        }, {expectedOwner:userId, assertCurrent:assertPreviewCurrent});
       });
-      if (marker !== generation.current) return;
+      if (!current() || marker !== generation.current) return;
+      if (grant.expiresAtMs <= Date.now()) throw Error('permission-denied');
       if (contextLevel !== undefined && result.contextLevel !== contextLevel) {
         throw new Error('preview-tier-mismatch');
       }
       setPreview(result);
       setNotice('Выдержки получены только с сервера Reflect. В Grok они не отправлялись.');
-    } catch { if (marker === generation.current) setNotice(failMessage); }
-    finally { if (marker === generation.current) setBusy(false); }
+    } catch { if (current() && marker === generation.current) setNotice(failMessage); }
+    finally {
+      if (pendingLookup.current === binding) pendingLookup.current = null;
+      if (current() && marker === generation.current) setBusy(false);
+    }
   };
 
-  const sendWithHistory = async () => {
+  const sendWithHistory = async (suggestedMode = null) => {
     if (!sessionMemoryReplyUiEnabled || typeof onConfirmHistory !== 'function' ||
         !canInteract || !safeGrant || !preview || !acknowledged ||
-        !externalApproved || !draftReady || submitted ||
+        !externalApproved || !draftReady || submitted || submittedBinding.current===binding ||
+        (suggestedMode!==null&&suggestedMode!==modeSuggestion?.method) ||
         (contextLevel !== undefined && preview.contextLevel !== contextLevel)) return;
     const snapshot = Object.freeze({
       sourceId: sessionId, message: draftMessage.trim(),
       requestId: preview.requestId, approvedDigest: preview.approvalDigest,
       grantId: grant.grantId, confirmed: true,
+      ...(suggestedMode===null?{}:{suggestedMode}),
       ...(contextLevel === undefined ? {} : { contextLevel })
     });
     // One deliberate click consumes this UI authorization irreversibly.
     // A failed or ambiguous response cannot be sent again with this preview.
+    submittedBinding.current=binding;
     setSubmitted(true); setBusy(true);
     setPreview(null); setAcknowledged(false); setExternalApproved(false);
     setNotice('Отправка инициирована один раз. Если ответ не появится, ' +
@@ -120,18 +166,19 @@ export default function SessionMemoryReview({
     <details open={expanded} className="reflect-evidence-ledger reflect-memory-review"
       aria-label="Просмотр истории перед отправкой">
       <summary><ShieldCheck size={17} aria-hidden="true"/>
-        Контекст текущей беседы — отдельное разрешение</summary>
+        {ordinaryContextEnabled ? 'Контекст текущей беседы — включён' : 'Контекст текущей беседы — отдельное разрешение'}</summary>
       <div className="reflect-evidence-ledger-content">
         <p>Для просмотра выдержек нужно выдать разрешение на конкретный сеанс
           в настройках AI. Сначала мы проверим его на сервере. Текст текущего
           черновика при просмотре передаётся только на сервер Reflect, не в Grok.</p>
         <p><LockKeyhole size={15} aria-hidden="true"/>
           <strong>Это предварительный просмотр, не разрешение передать историю в xAI.</strong>
-          Обычная кнопка «Отправить» передаёт Grok только текст поля.
-          Для контекста потребуется отдельное подтверждение ниже;
-          никаких автоматических отправок или повторов.</p>
+          {ordinaryContextEnabled
+            ? 'Обычная отправка уже использует выдержки текущего сеанса. Этот точный предпросмотр и отдельная отправка необязательны. Контекст можно отключить в настройках AI.'
+            : 'Обычная кнопка «Отправить» передаёт Grok только текст поля. Для отдельной отправки с историей потребуется подтверждение ниже.'}
+          Никаких автоматических отправок или повторов.</p>
         <p><strong>Выбранный уровень: {policy.label}.</strong>
-          Максимум {policy.maxTurns} реплик, {policy.maxBytes} байт
+          Для отдельного точного предпросмотра: максимум {policy.maxTurns} реплик, {policy.maxBytes} байт
           только из текущего сеанса. Изменить уровень можно в «Настройках AI»,
           затем сделать новый предпросмотр.</p>
         <div className="reflect-memory-review-actions">
@@ -146,8 +193,9 @@ export default function SessionMemoryReview({
         </div>
         {!draftReady && <p>Чтобы проверить контекст, сначала напишите
           сообщение в поле ввода (не больше 2000 байт).</p>}
+        {!online && <p role="status">Нет сети. После восстановления проверьте разрешение заново.</p>}
         {notice && <p role="status">{notice}</p>}
-        {preview && safeGrant && (
+        {online && preview && safeGrant && (
           <section aria-label="Просмотр разрешённой истории">
             <p>Источники: {preview.turns.length} ·
               объём {preview.totalBytes} байт.
@@ -187,10 +235,25 @@ export default function SessionMemoryReview({
                     Я отдельно разрешаю передать именно эти выдержки
                     и мой текущий вопрос в xAI для одного ответа.
                   </label>
-                  <button type="button" onClick={sendWithHistory}
+                  <AnimatedRegion open={Boolean(modeSuggestion)} className="reflect-mode-suggestion-region">
+                    {suggestion&&<div className="reflect-mode-suggestion">
+                      <ReflectContentIcon kind={suggestion.method} size={17}/>
+                      <div className="reflect-mode-suggestion-content">
+                        <p>{suggestion.reason} Возможно, лучше подойдёт «{MODE_CAPTIONS[suggestion.method]}».</p>
+                        <div className="reflect-mode-suggestion-actions">
+                          <button type="button" className="reflect-detail-source-link"
+                            disabled={!modeSuggestion||!canInteract||!safeGrant||!externalApproved||!acknowledged||!draftReady}
+                            onClick={()=>sendWithHistory(suggestion.method)}>
+                            <ReflectContentIcon kind={suggestion.method} size={16}/><span>Сменить для ответа и отправить с историей</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>}
+                  </AnimatedRegion>
+                  <button type="button" onClick={()=>sendWithHistory()}
                     disabled={!canInteract || !safeGrant || !externalApproved ||
                       !acknowledged || !draftReady}>
-                    Отправить в Grok с историей (один платный запрос)
+                    {modeSuggestion?'Оставить режим и отправить с историей':'Отправить в Grok с историей (один платный запрос)'}
                   </button>
                 </div>
               )}

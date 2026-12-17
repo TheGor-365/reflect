@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import { auditStagingConsentEndpoint } from '../../api/stagingConsentEndpointAudit';
 import StagingConsentEndpointAuditPanel from './StagingConsentEndpointAuditPanel';
 
@@ -60,4 +62,25 @@ test('unsigned/anonymous UI cannot run the probe', () => {
   expect(screen.getByRole('button', { name: 'Проверить API разрешений' }))
     .toBeDisabled();
   expect(auditStagingConsentEndpoint).not.toHaveBeenCalled();
+});
+
+
+test('C1 manual consent QA holds owner fence and suppresses stale PASS',async()=>{
+  const owner='synthetic-owner',scope=createOwnerDeletionScope(owner);
+  let finish,check,drain,drained=false;
+  auditStagingConsentEndpoint.mockImplementationOnce(options=>{
+    check=options.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}>
+    <StagingConsentEndpointAuditPanel userId={owner}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('button',{name:'Проверить API разрешений'}));
+  await waitFor(()=>expect(auditStagingConsentEndpoint).toHaveBeenCalledOnce());
+  await act(async()=>{drain=scope.sealAndDrain(owner).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({status:'verified',checks:4});await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByText(/PASS 4\/4/)).not.toBeInTheDocument();
 });

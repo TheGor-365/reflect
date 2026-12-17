@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import StagingPreviewGate5AuditPanel from './StagingPreviewGate5AuditPanel';
 import { runGate5PreviewAudit } from '../../api/stagingPreviewGate5Audit';
 
@@ -110,4 +112,31 @@ test('failed revoke releases refresh lock but never silently certifies permissio
   expect(onRevokeAttempt).toHaveBeenCalledTimes(1);
   expect(onRevokeFinished).toHaveBeenCalledTimes(1);
   expect(screen.queryByText(/revoke-deny: PASS/)).not.toBeInTheDocument();
+});
+
+
+test('C1 confirmed Gate5 revoke holds owner fence and suppresses stale PASS',async()=>{
+  const owner='synthetic-owner',scope=createOwnerDeletionScope(owner);
+  let finish,check,drain,drained=false;
+  const onRevokeAttempt=vi.fn(),onRevokeFinished=vi.fn();
+  runGate5PreviewAudit.mockImplementationOnce(options=>{
+    check=options.assertCurrent;check();
+    return new Promise(resolve=>{finish=resolve;});
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}>
+    <StagingPreviewGate5AuditPanel userId={owner} loaded grants={[grant]} choices={choices}
+      onRevokeAttempt={onRevokeAttempt} onRevokeFinished={onRevokeFinished}/>
+  </OwnerDeletionBoundary>);
+  fireEvent.click(screen.getByRole('checkbox',{name:/Я выбираю ручную проверку/}));
+  fireEvent.click(screen.getByRole('checkbox',{name:/Я отдельно подтверждаю отзыв/}));
+  fireEvent.click(screen.getByRole('button',{name:'Отозвать и проверить прямой отказ 403'}));
+  await waitFor(()=>expect(runGate5PreviewAudit).toHaveBeenCalledOnce());
+  expect(onRevokeAttempt).toHaveBeenCalledOnce();
+  await act(async()=>{drain=scope.sealAndDrain(owner).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({kind:'revoke-deny',passed:true,statuses:[200,200,200,403]});await drain;});
+  expect(drained).toBe(true);
+  expect(screen.queryByText(/revoke-deny: PASS/)).not.toBeInTheDocument();
+  expect(onRevokeFinished).not.toHaveBeenCalled();
 });

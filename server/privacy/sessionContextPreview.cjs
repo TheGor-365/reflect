@@ -1,4 +1,5 @@
 "use strict";
+const {createAccountRevocationFence}=require("./accountRevocationFence.cjs");
 
 /**
  * AI-01J: in-process ONLY, server-owned historical session context preview.
@@ -95,11 +96,13 @@ function boundedSessionTurns(chatHistory) {
   });
 }
 
-function createSessionContextPreview({ db, consentStore, projectId }) {
+function createSessionContextPreview({ db, consentStore, projectId, accountFenceEnabled = false }) {
   if (!db || typeof db.doc !== "function" ||
       !consentStore || typeof consentStore.check !== "function" ||
       projectId !== PROJECT_ID) fail("unsafe-environment");
 
+  const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
+  if(accountFence && typeof db.runTransaction!=="function") fail("unsafe-environment");
   async function preview({ principal, grantId, sourceId, scope }) {
     // 'principal' must have been created server-side ONLY after verification
     // of revoked Auth ID token + consumed, signed App Check and account rights.
@@ -126,7 +129,10 @@ function createSessionContextPreview({ db, consentStore, projectId }) {
       `artifacts/${NAMESPACE}/users/${principal.uid}/sessions/${sourceId}`
     );
     let snap;
-    try { snap = await ref.get(); }
+    try { snap = accountFence ? await db.runTransaction(async tx=>{
+      await accountFence.requireActive(tx,principal.uid);
+      return tx.get(ref);
+    }) : await ref.get(); }
     catch { fail("unavailable"); }
     if (!snap?.exists) fail("not-found");
     const session = snap.data();
@@ -145,6 +151,7 @@ function createSessionContextPreview({ db, consentStore, projectId }) {
     try { checked = await consentStore.check(target); }
     catch { fail("permission-denied"); }
     if (checked !== true) fail("permission-denied");
+    if(accountFence) await db.runTransaction(tx=>accountFence.requireActive(tx,principal.uid)).catch(()=>fail("permission-denied"));
 
     return Object.freeze({
       sourceId,

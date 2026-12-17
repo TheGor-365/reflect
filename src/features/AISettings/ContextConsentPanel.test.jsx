@@ -1,5 +1,7 @@
 import React from 'react';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { OwnerDeletionBoundary } from '../../security/OwnerDeletionContext';
+import { createOwnerDeletionScope } from '../../security/accountDeletionOwnerScope';
 import ContextConsentPanel from './ContextConsentPanel';
 import { requestContextConsent } from '../../api/contextConsentService';
 
@@ -27,6 +29,11 @@ const sessions = [
   { id: '../../forbidden', title: 'Invalid path' }
 ];
 
+function chooseSource() {
+  fireEvent.click(screen.getByRole('combobox', {name: 'Выберите сохранённый сеанс'}));
+  fireEvent.click(screen.getByRole('option', {name: 'Synthetic personal topic'}));
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   requestContextConsent.mockResolvedValue({ grants: [] });
@@ -34,10 +41,24 @@ beforeEach(() => {
 
 test('list-only action does not issue permission on mount', () => {
   render(<ContextConsentPanel userId="ownerA" sessions={sessions}/>);
-  expect(screen.getByText(/По умолчанию доступ закрыт/)).toBeInTheDocument();
+  const help=screen.getByRole('button',{name:'Как работает отдельное разрешение на историю'});
+  const panel=document.getElementById(help.getAttribute('aria-controls'));
+  expect(panel).toHaveAttribute('aria-hidden','true');
+  fireEvent.click(help);
+  expect(panel).toHaveTextContent(/По умолчанию доступ закрыт/);
+  expect(panel).toHaveAttribute('aria-hidden','false');
+  fireEvent.click(help);
+  expect(panel).toHaveAttribute('aria-hidden','true');
   expect(screen.getByRole('button', { name: 'Разрешить на 15 минут' })).toBeDisabled();
   expect(requestContextConsent).not.toHaveBeenCalled();
+  expect(document.querySelector('select')).toBeNull();
+  const trigger = screen.getByRole('combobox', {name: 'Выберите сохранённый сеанс'});
+  fireEvent.keyDown(trigger, {key: 'ArrowDown'});
+  expect(screen.getByRole('listbox')).toBeInTheDocument();
   expect(screen.queryByRole('option', { name: 'Invalid path' })).not.toBeInTheDocument();
+  fireEvent.keyDown(trigger, {key: 'Escape'});
+  expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+  expect(requestContextConsent).not.toHaveBeenCalled();
 });
 
 test('grant requires selecting a specific session and a separate confirmation', async () => {
@@ -51,9 +72,7 @@ test('grant requires selecting a specific session and a separate confirmation', 
   ));
   try {
     render(<ContextConsentPanel userId="ownerA" sessions={sessions}/>);
-    fireEvent.change(screen.getByRole('combobox', { name: /Выберите сохранённый сеанс/ }), {
-      target: { value: 'session-001' }
-    });
+    chooseSource();
     expect(screen.getByRole('button', { name: 'Разрешить на 15 минут' })).toBeDisabled();
     fireEvent.click(screen.getByRole('checkbox', { name: /Я разрешаю доступ/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Разрешить на 15 минут' }));
@@ -61,7 +80,7 @@ test('grant requires selecting a specific session and a separate confirmation', 
     expect(requestContextConsent).toHaveBeenNthCalledWith(1, {
       action: 'grant', grantId: id, scope: 'session-turns',
       sourceId: 'session-001', consentVersion: '2026-11-10-01'
-    });
+    }, expect.objectContaining({expectedOwner:'ownerA',assertCurrent:expect.any(Function)}));
     expect(screen.getByRole('button', { name: 'Отозвать' })).toBeInTheDocument();
     expect(screen.getByText(/Передача в Grok требует отдельного просмотра/)).toBeInTheDocument();
   } finally {
@@ -86,7 +105,7 @@ test('revoke is explicit and refreshes owner grants; no message text is transfer
   fireEvent.click(screen.getByRole('button', { name: 'Отозвать' }));
   await waitFor(() => expect(requestContextConsent).toHaveBeenCalledTimes(3));
   expect(requestContextConsent).toHaveBeenNthCalledWith(2,
-    { action: 'revoke', grantId: id });
+    { action: 'revoke', grantId: id }, expect.objectContaining({expectedOwner:'ownerA',assertCurrent:expect.any(Function)}));
   expect(await screen.findByText(/Действующих разрешений нет/)).toBeInTheDocument();
   expect(requestContextConsent.mock.calls.flat().map(v => JSON.stringify(v)).join(''))
     .not.toContain('Synthetic second topic');
@@ -95,7 +114,7 @@ test('revoke is explicit and refreshes owner grants; no message text is transfer
 test('failed consent write never claims access was issued', async () => {
   requestContextConsent.mockRejectedValue(new Error('permission-denied'));
   render(<ContextConsentPanel userId="ownerA" sessions={sessions}/>);
-  fireEvent.change(screen.getByRole('combobox'), { target: { value: 'session-001' } });
+  chooseSource();
   fireEvent.click(screen.getByRole('checkbox', { name: /Я разрешаю доступ/ }));
   fireEvent.click(screen.getByRole('button', { name: 'Разрешить на 15 минут' }));
   expect(await screen.findByText(/permission-denied/)).toBeInTheDocument();
@@ -122,7 +141,7 @@ test('grant response without matching server grant fails closed instead of repor
     : { grants: [] });
   try {
     render(<ContextConsentPanel userId="ownerA" sessions={sessions}/>);
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'session-001' } });
+    chooseSource();
     fireEvent.click(screen.getByRole('checkbox', { name: /Я разрешаю доступ/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Разрешить на 15 минут' }));
     expect(await screen.findByText(/grant-readback-mismatch/)).toBeInTheDocument();
@@ -142,7 +161,7 @@ test('grant readback must match the exact source and a future expiry', async () 
       scope: 'session-turns', expiresAtMs: 1800000000000 }] });
   try {
     render(<ContextConsentPanel userId="ownerA" sessions={sessions}/>);
-    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'session-001' } });
+    chooseSource();
     fireEvent.click(screen.getByRole('checkbox', { name: /Я разрешаю доступ/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Разрешить на 15 минут' }));
     expect(await screen.findByText(/grant-readback-mismatch/)).toBeInTheDocument();
@@ -192,4 +211,49 @@ test('QA revoke attempt hides stale cached grants and locks writes until signed 
   expect(await screen.findByText(/Действующих разрешений нет/)).toBeInTheDocument();
   expect(screen.queryByText(/После запуска QA-отзыва/)).not.toBeInTheDocument();
   expect(requestContextConsent).toHaveBeenCalledTimes(2);
+});
+
+
+test.each(['grant','readback'])('C1 consent fence tracks %s and suppresses stale completion after seal', async phase => {
+  const owner='ownerA';
+  const scope=createOwnerDeletionScope(owner);
+  let finish,check,drain,drained=false;
+  requestContextConsent.mockImplementation(async (cmd,options)=>{
+    check=options.assertCurrent;check();
+    if ((phase==='grant' && cmd.action==='grant') ||
+        (phase==='readback' && cmd.action==='list')) {
+      return new Promise(resolve=>{finish=resolve;});
+    }
+    return {status:'active',expiresAtMs:Date.now()+600000};
+  });
+  render(<OwnerDeletionBoundary scope={scope} ownerUid={owner}>
+    <ContextConsentPanel userId={owner} sessions={sessions}/>
+  </OwnerDeletionBoundary>);
+  chooseSource();
+  fireEvent.click(screen.getByRole('checkbox',{name:/Я разрешаю доступ/}));
+  fireEvent.click(screen.getByRole('button',{name:'Разрешить на 15 минут'}));
+  const count=phase==='grant'?1:2;
+  await waitFor(()=>expect(requestContextConsent).toHaveBeenCalledTimes(count));
+  expect(finish).toEqual(expect.any(Function));
+  await act(async()=>{drain=scope.sealAndDrain(owner).then(()=>{drained=true;});});
+  expect(drained).toBe(false);
+  expect(check).toThrow('account-admission-blocked');
+  await act(async()=>{finish({grants:[],status:'active'});await drain;});
+  expect(drained).toBe(true);
+  expect(requestContextConsent).toHaveBeenCalledTimes(count);
+  expect(screen.queryByText(/Разрешение подтверждено сервером/)).not.toBeInTheDocument();
+});
+
+
+test('changing styled session selection clears prior explicit consent', () => {
+  render(<ContextConsentPanel userId="ownerA" sessions={sessions}/>);
+  chooseSource();
+  const check = screen.getByRole('checkbox', {name: /Я разрешаю доступ/});
+  fireEvent.click(check);
+  expect(check).toBeChecked();
+  fireEvent.click(screen.getByRole('combobox'));
+  fireEvent.click(screen.getByRole('option', {name:'Synthetic second topic'}));
+  expect(check).not.toBeChecked();
+  expect(screen.getByRole('button', {name:'Разрешить на 15 минут'})).toBeDisabled();
+  expect(requestContextConsent).not.toHaveBeenCalled();
 });

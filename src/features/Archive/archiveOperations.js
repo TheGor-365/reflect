@@ -16,15 +16,18 @@ const root = userId => `artifacts/${appId}/users/${userId}`;
  * `archived` must be an explicit boolean; there are no implicit toggles.
  */
 export async function setOwnerDocumentArchived({
-  userId, kind, recordId, archived
+  userId, kind, recordId, archived, assertCurrent = () => {}
 }) {
   if (!validOwner(userId) || !['sessions', 'goals'].includes(kind) ||
       !idOk(recordId) || typeof archived !== 'boolean') {
     throw new Error('Некорректные данные для архива. Изменений нет.');
   }
+  assertCurrent();
   const ref = doc(db, root(userId), kind, recordId);
   return runTransaction(db, async tx => {
+    assertCurrent();
     const snapshot = await tx.get(ref);
+    assertCurrent();
     if (!snapshot.exists()) throw new Error('Запись больше не существует.');
     const record = snapshot.data();
     if (!record || typeof record !== 'object') {
@@ -43,7 +46,7 @@ export async function setOwnerDocumentArchived({
  * that pending slot removes it if it contains no other fields.
  */
 export async function setOwnerRecommendationArchived({
-  userId, sessionId, assistantMessageId, candidateIndex, archived
+  userId, sessionId, assistantMessageId, candidateIndex, archived, assertCurrent = () => {}
 }) {
   if (!validOwner(userId) || !idOk(sessionId) || !idOk(assistantMessageId) ||
       !Number.isInteger(candidateIndex) || candidateIndex < 0 ||
@@ -51,9 +54,12 @@ export async function setOwnerRecommendationArchived({
     throw new Error('Некорректная ссылка на рекомендацию.');
   }
   const key = recommendationKey(assistantMessageId, candidateIndex);
+  assertCurrent();
   const ref = doc(db, root(userId), 'sessions', sessionId);
   return runTransaction(db, async tx => {
+    assertCurrent();
     const snapshot = await tx.get(ref);
+    assertCurrent();
     if (!snapshot.exists()) throw new Error('Исходный сеанс больше не существует.');
     const session = snapshot.data();
     if (isArchivedRecord(session)) {

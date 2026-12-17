@@ -302,3 +302,146 @@ describe('email verification and password recovery boundaries', () => {
       auth, 'local-test-code', 'synthetic-new-strong-password');
   });
 });
+
+
+describe('C1 bound same-owner Auth SDK admission',()=>{
+  const options=assertCurrent=>({expectedOwner:'synthetic-legacy-uid',assertCurrent});
+  it('rejects closed link before SDK mutation',async()=>{
+    await expect(registerCurrentAnonymous('qa@example.test','synthetic-password!',options(()=>{
+      throw Error('account-admission-blocked');
+    }))).rejects.toThrow('account-admission-blocked');
+    expect(linkWithCredential).not.toHaveBeenCalled();
+    expect(sendEmailVerification).not.toHaveBeenCalled();
+  });
+  it('late link completion cannot send verification or report success after seal',async()=>{
+    let open=true;
+    const delivery=vi.fn();
+    linkWithCredential.mockImplementationOnce(async()=>{
+      open=false;
+      return {user:{uid:'synthetic-legacy-uid',isAnonymous:false,email:'qa@example.test'}};
+    });
+    await expect(registerCurrentAnonymous('qa@example.test','synthetic-password!',{
+      ...options(()=>{if(!open)throw Error('account-admission-blocked');}),
+      onVerificationDelivery:delivery
+    })).rejects.toThrow('account-admission-blocked');
+    expect(linkWithCredential).toHaveBeenCalledOnce();
+    expect(sendEmailVerification).not.toHaveBeenCalled();
+    expect(delivery).not.toHaveBeenCalled();
+  });
+  it('closing during email-change reauth prevents subsequent SDK email update',async()=>{
+    auth.currentUser={uid:'synthetic-legacy-uid',isAnonymous:false,email:'qa@example.test'};
+    let open=true;
+    reauthenticateWithCredential.mockImplementationOnce(async()=>{open=false;});
+    await expect(reauthenticateAndRequestEmailChange('new@example.test','synthetic-password!',options(()=>{
+      if(!open)throw Error('account-admission-blocked');
+    }))).rejects.toThrow('account-admission-blocked');
+    expect(reauthenticateWithCredential).toHaveBeenCalledOnce();
+    expect(verifyBeforeUpdateEmail).not.toHaveBeenCalled();
+  });
+  it('same UID principal replacement during reauth blocks email update',async()=>{
+    auth.currentUser={uid:'synthetic-legacy-uid',isAnonymous:false,email:'qa@example.test'};
+    reauthenticateWithCredential.mockImplementationOnce(async()=>{auth.currentUser={...auth.currentUser};});
+    await expect(reauthenticateAndRequestEmailChange('new@example.test','synthetic-password!',options(()=>{})))
+      .rejects.toThrow('account-admission-blocked');
+    expect(verifyBeforeUpdateEmail).not.toHaveBeenCalled();
+  });
+  it('closed admission prevents verification mail and reload',async()=>{
+    auth.currentUser={uid:'synthetic-legacy-uid',isAnonymous:false,email:'qa@example.test'};
+    const guard=options(()=>{throw Error('account-admission-blocked');});
+    await expect(requestEmailVerification(guard)).rejects.toThrow('account-admission-blocked');
+    await expect(refreshVerificationStatus(guard)).rejects.toThrow('account-admission-blocked');
+    expect(sendEmailVerification).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('C1 bound owner-initiated Auth transitions',()=>{
+  const options=assertCurrent=>({expectedOwner:'synthetic-legacy-uid',assertCurrent});
+  it('rejects closed admission before intentional sign-in',async()=>{
+    await expect(signInExisting('qa@example.test','synthetic-password',options(()=>{
+      throw Error('account-admission-blocked');
+    }))).rejects.toThrow('account-admission-blocked');
+    expect(signInWithEmailAndPassword).not.toHaveBeenCalled();
+  });
+  it('intentional sign-in allows new principal without clearing old marker itself',async()=>{
+    setExplicitlySignedOut();
+    const next={uid:'other-owner',isAnonymous:false};
+    signInWithEmailAndPassword.mockImplementationOnce(async()=>{auth.currentUser=next;return {user:next};});
+    await expect(signInExisting('qa@example.test','synthetic-password',options(()=>{}))).resolves.toBe(next);
+    expect(isExplicitlySignedOut()).toBe(true);
+  });
+  it('sign-in result mismatched to actual principal is not published',async()=>{
+    signInWithEmailAndPassword.mockResolvedValueOnce({user:{uid:'other-owner'}});
+    await expect(signInExisting('qa@example.test','synthetic-password',options(()=>{})))
+      .rejects.toThrow('account-admission-blocked');
+  });
+  it('closed owner prevents sign-out and reset delivery before SDK calls',async()=>{
+    auth.currentUser={uid:'synthetic-legacy-uid',isAnonymous:false};
+    const guard=options(()=>{throw Error('account-admission-blocked');});
+    await expect(signOutRegistered(guard)).rejects.toThrow('account-admission-blocked');
+    await expect(requestPasswordReset('qa@example.test',guard)).rejects.toThrow('account-admission-blocked');
+    expect(signOut).not.toHaveBeenCalled();
+    expect(sendPasswordResetEmail).not.toHaveBeenCalled();
+    expect(isExplicitlySignedOut()).toBe(false);
+  });
+  it('ambiguous sign-out failure after closure preserves explicit intent',async()=>{
+    auth.currentUser={uid:'synthetic-legacy-uid',isAnonymous:false};
+    let open=true;
+    signOut.mockImplementationOnce(async()=>{open=false;throw Error('synthetic-failure');});
+    await expect(signOutRegistered(options(()=>{if(!open)throw Error('account-admission-blocked');})))
+      .rejects.toThrow('synthetic-failure');
+    expect(isExplicitlySignedOut()).toBe(true);
+  });
+  it('reset delivery settlement after closure never reports success',async()=>{
+    let open=true;
+    sendPasswordResetEmail.mockImplementationOnce(async()=>{open=false;});
+    await expect(requestPasswordReset('qa@example.test',options(()=>{if(!open)throw Error('account-admission-blocked');})))
+      .rejects.toThrow('account-admission-blocked');
+    expect(sendPasswordResetEmail).toHaveBeenCalledOnce();
+  });
+});
+
+
+describe('C1 global signed-out Auth admission',()=>{
+  it('blocks signed-out SDK login before dispatch when recovery guard closes',async()=>{
+    auth.currentUser=null;
+    await expect(signInExisting('qa@example.test','synthetic-password',{assertGlobal:()=>{throw Error('account-admission-blocked');}})).rejects.toThrow('account-admission-blocked');
+    expect(signInWithEmailAndPassword).not.toHaveBeenCalled();
+  });
+  it('suppresses late signed-out result without clearing explicit signout marker',async()=>{
+    auth.currentUser=null;setExplicitlySignedOut();
+    let open=true;
+    const account={uid:'registered-owner'};
+    signInWithEmailAndPassword.mockImplementationOnce(async()=>{open=false;auth.currentUser=account;return {user:account};});
+    await expect(signInExisting('qa@example.test','synthetic-password',{assertGlobal:()=>{if(!open)throw Error('account-admission-blocked');}})).rejects.toThrow('account-admission-blocked');
+    expect(isExplicitlySignedOut()).toBe(true);
+  });
+  it('global reset guard cannot operate on a signed-in principal',async()=>{
+    await expect(requestPasswordReset('qa@example.test',{assertGlobal:()=>{}})).rejects.toThrow('account-admission-blocked');
+    expect(sendPasswordResetEmail).not.toHaveBeenCalled();
+  });
+});
+
+
+describe('C1 external action SDK admission boundaries',()=>{
+  it('closed action admission blocks code consumption and password reset before SDK',async()=>{
+    const guard={assertCurrent:()=>{throw Error('account-admission-blocked');}};
+    await expect(completeEmailVerification('synthetic-code',guard)).rejects.toThrow('account-admission-blocked');
+    await expect(completePasswordReset('synthetic-code','synthetic-password',guard)).rejects.toThrow('account-admission-blocked');
+    expect(applyActionCode).not.toHaveBeenCalled();
+    expect(confirmPasswordReset).not.toHaveBeenCalled();
+  });
+  it('late code settlement after closure is ambiguous and not replayed',async()=>{
+    let open=true;
+    applyActionCode.mockImplementationOnce(async()=>{open=false;});
+    await expect(completeEmailVerification('synthetic-code',{assertCurrent:()=>{if(!open)throw Error('account-admission-blocked');}})).rejects.toThrow('account-admission-blocked');
+    expect(applyActionCode).toHaveBeenCalledOnce();
+  });
+  it('late password reset settlement after closure does not report success',async()=>{
+    let open=true;
+    confirmPasswordReset.mockImplementationOnce(async()=>{open=false;});
+    await expect(completePasswordReset('synthetic-code','synthetic-password',{assertCurrent:()=>{if(!open)throw Error('account-admission-blocked');}})).rejects.toThrow('account-admission-blocked');
+    expect(confirmPasswordReset).toHaveBeenCalledOnce();
+  });
+});

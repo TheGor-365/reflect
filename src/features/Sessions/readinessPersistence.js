@@ -10,16 +10,19 @@ const STATES = ['confirmed','disputed'];
 /** Owner's voluntary and explicit statement; source is an existing saved user turn. */
 export async function saveReadinessEvidence({
   userId, sessionId, slot, sourceTurnId, quote,
-  status = 'confirmed', confirmed = false
+  status = 'confirmed', confirmed = false, assertCurrent = () => {}
 }) {
   if (!db || appId !== 'reflect-8fdc8' || !ID.test(userId || '') ||
       !ID.test(sessionId || '') || !SLOT_IDS.includes(slot) ||
       !STATES.includes(status) || confirmed !== true) {
     throw new Error('readiness-input-invalid');
   }
+  assertCurrent();
   const ref = doc(db, 'artifacts', appId, 'users', userId, 'sessions', sessionId);
   await runTransaction(db, async tx => {
+    assertCurrent();
     const snapshot = await tx.get(ref);
+    assertCurrent();
     if (!snapshot.exists() ||
         !exactOwnerSource(snapshot.data(), sourceTurnId, quote)) {
       throw new Error('readiness-source-unverified');
@@ -32,7 +35,9 @@ export async function saveReadinessEvidence({
       updatedAt: serverTimestamp()
     });
   });
+  assertCurrent();
   const observed = await getDocFromServer(ref);
+  assertCurrent();
   const stored = observed.exists() &&
     observed.data()?.readinessEvidence?.[slot];
   if (!stored || stored.sourceTurnId !== sourceTurnId ||
@@ -44,21 +49,26 @@ export async function saveReadinessEvidence({
   return Object.freeze({ sourceTurnId, quote, status });
 }
 
-export async function clearReadinessEvidence({ userId, sessionId, slot }) {
+export async function clearReadinessEvidence({ userId, sessionId, slot, assertCurrent = () => {} }) {
   if (!db || appId !== 'reflect-8fdc8' || !ID.test(userId || '') ||
       !ID.test(sessionId || '') || !SLOT_IDS.includes(slot)) {
     throw new Error('readiness-input-invalid');
   }
+  assertCurrent();
   const ref = doc(db, 'artifacts', appId, 'users', userId, 'sessions', sessionId);
   await runTransaction(db, async tx => {
+    assertCurrent();
     const snap = await tx.get(ref);
+    assertCurrent();
     if (!snap.exists()) throw new Error('readiness-source-unverified');
     tx.update(ref, {
       ['readinessEvidence.' + slot]: deleteField(),
       updatedAt: serverTimestamp()
     });
   });
+  assertCurrent();
   const observed = await getDocFromServer(ref);
+  assertCurrent();
   if (!observed.exists() || observed.data()?.readinessEvidence?.[slot] !== undefined) {
     throw new Error('readiness-readback-unconfirmed');
   }

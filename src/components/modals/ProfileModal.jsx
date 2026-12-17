@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import ReflectSelect from '../ReflectSelect';
+import useDialogFocus from './useDialogFocus';
 import { ArrowRight, Heart, Sparkles, UserRound, X } from 'lucide-react';
 
 const ProfileModal = ({
@@ -11,6 +12,8 @@ const ProfileModal = ({
     gender: existingProfile?.gender || 'не указан'
   });
   const [error, setError] = useState('');
+  const panelRef = useDialogFocus({onEscape: saving ? undefined : onCancel,
+    returnSelector: existingProfile ? '.reflect-profile-button, button[aria-label="Открыть меню"]' : undefined});
 
   const handleSave = event => {
     event.preventDefault();
@@ -32,7 +35,7 @@ const ProfileModal = ({
 
   return (
     <div className="reflect-auth-overlay">
-      <section className="reflect-auth-card" role="dialog" aria-modal="true"
+      <section className="reflect-auth-card" role="dialog" aria-modal="true" ref={panelRef} tabIndex={-1}
         aria-labelledby="reflect-profile-title" aria-describedby="reflect-profile-intro">
         {onCancel && <button type="button" className="reflect-auth-close"
           aria-label="Закрыть профиль" onClick={onCancel} disabled={saving}><X size={19} /></button>}

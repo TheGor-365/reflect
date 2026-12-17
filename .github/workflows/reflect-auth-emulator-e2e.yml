@@ -62,3 +62,12 @@ jobs:
             --only auth,firestore \
             --import "$SNAPSHOT" \
             "node restore-smoke.cjs"
+
+      - name: Retain synthetic S5 visual evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reflect-s5-visual
+          path: ${{ runner.temp }}/reflect-s5-visual/*.png
+          if-no-files-found: ignore
+          retention-days: 7

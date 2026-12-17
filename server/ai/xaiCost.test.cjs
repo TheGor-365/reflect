@@ -132,3 +132,40 @@ test("a reservation is never released by this pure planner on failure", () => {
     }
   }), denied("resource-exhausted"));
 });
+
+test("A4 integer estimate and replacement primitives keep exact ticks and reject corruption",()=>{
+ const {estimateReservationTicks,normalizeObservedUsage,replaceReservation}=require("./xaiCost.cjs");
+ assert.equal(estimateReservationTicks(1601,1024),45612500);
+ assert.equal(estimateReservationTicks(16976,1024),237800000);
+ assert.equal(replaceReservation(91225000,45612500,195000),45807500);
+ assert.equal(replaceReservation(45612500,45612500,600000000),600000000);
+ assert.equal(replaceReservation(45612500,45612500,0),0);
+ assert.deepEqual(normalizeObservedUsage({inputTokens:0,outputTokens:0}),{inputTokens:0,outputTokens:0});
+ assert.equal(normalizeObservedUsage(null),null);
+ for(const invalid of [()=>estimateReservationTicks(0,1024),()=>estimateReservationTicks(1.5,1024),
+  ()=>replaceReservation(0,1,0),()=>replaceReservation(1,1,-1),
+  ()=>normalizeObservedUsage({inputTokens:1,outputTokens:2,body:"private"}),
+  ()=>normalizeObservedUsage({inputTokens:Number.MAX_SAFE_INTEGER,outputTokens:1})])
+   assert.throws(invalid,denied("invalid-budget-state"));
+});
+
+test("A4 terminal numeric receipt is independent of semantic answer, never inferred",()=>{
+ const {readTerminalReceipt}=require("./xaiCost.cjs");
+ const payload={model:"grok-4.3",status:"completed",output:"invalid private answer",
+  usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:195000}};
+ const known={actualUsdTicks:195000,actualUsage:{inputTokens:120,outputTokens:28}};
+ assert.deepEqual(readTerminalReceipt(payload),known);
+ assert.deepEqual(readTerminalReceipt({...payload,status:"incomplete"}),known);
+ assert.deepEqual(readTerminalReceipt({...payload,usage:{...payload.usage,cost_in_usd_ticks:0}}),{...known,actualUsdTicks:0});
+ for(const cost of [undefined,null,-1,"195000",Infinity])
+  assert.deepEqual(readTerminalReceipt({...payload,usage:{...payload.usage,cost_in_usd_ticks:cost}}),{...known,actualUsdTicks:null});
+ assert.deepEqual(readTerminalReceipt({...payload,usage:{...payload.usage,output_tokens:-1}}),{...known,actualUsage:null});
+ for(const invalid of [null,{}, {...payload,status:"in_progress"},{...payload,model:"other"},{...payload,usage:null}])
+  assert.equal(readTerminalReceipt(invalid),null);
+});
+
+test("A4 money admission reports a redacted budget category only",()=>{
+ const {capacityCode}=require("./policy.cjs");
+ assert.throws(()=>plan({reserveTicks:limits.maxPerRequestTicks+1}),
+  e=>denied("resource-exhausted")(e)&&capacityCode(e)==="reflect-budget-limit"&&!Object.keys(e).includes("capacityCategory"));
+});

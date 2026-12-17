@@ -5,6 +5,9 @@ import { BookmarkPlus, CalendarClock, CheckCircle2, CircleX,
 import { HYPOTHESIS_GRADES } from './hypothesisReviewModel';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import AnimatedCollapse from '../../components/common/AnimatedCollapse';
+import AnimatedRegion from '../../components/common/AnimatedRegion';
+import ReflectDatePicker from '../../components/common/ReflectDatePicker';
+import { readGeneratedGoalDraft } from './generatedGoalDraft';
 import { recommendationGoalGate } from './recommendationGoalGate';
 import { isSupportedInteraction, INTERACTION_V2, EVIDENCE_SLOT_LABELS }
   from './interactionVersions';
@@ -42,6 +45,9 @@ export default function InteractionResult({
     ? interaction.evidenceSummary : null;
   const question = typeof interaction.clarifyingQuestion === 'string'
     ? interaction.clarifyingQuestion : '';
+  const unknowns = Array.isArray(interaction.unknowns)
+    ? interaction.unknowns.filter(value => typeof value === 'string' && value.trim()).slice(0, 2)
+    : [];
   const candidates = Array.isArray(interaction.recommendationCandidates)
     ? interaction.recommendationCandidates : [];
   const insights = Array.isArray(interaction.insights) ? interaction.insights : [];
@@ -219,9 +225,18 @@ export default function InteractionResult({
           </button>}
         </section>
       )}
+      {unknowns.length > 0 && (
+        <section className="reflect-interaction-section" aria-label="Неизвестные обстоятельства Reflect">
+          <strong>Что ещё неизвестно</strong>
+          <ul className="reflect-interaction-unknowns">
+            {unknowns.map((value, index) => <li key={index}>{value}</li>)}
+          </ul>
+        </section>
+      )}
       {candidates.map((item, index) => {
         const decision = messageId ? decisions[`r-${messageId}-${index}`] : null;
         const status = decision?.status;
+        const generatedGoal = readGeneratedGoalDraft(interaction,index);
         if (status === 'dismissed' && reconsiderIndex !== index) {
           return (
             <section className="reflect-interaction-section" key={index}
@@ -239,16 +254,39 @@ export default function InteractionResult({
             <strong>{item.title}</strong>
             <p>{item.rationale}</p>
             <small>Предложение Reflect</small>
+            {status !== 'accepted' && goalGate.allowed && generatedGoal &&
+              <p>Reflect AI подготовил цель. Просмотр и принятие — в разделе «Цели».</p>}
+            {status !== 'accepted' && goalGate.allowed && !generatedGoal &&
+              <p>В исходном ответе нет готовой AI-цели. Можно уточнить её в диалоге или создать вручную.</p>}
             {oldRecommendationWithOpenHypotheses && <p
               className="reflect-hypothesis-uncertainty" role="status">
               Цель пока недоступна: {goalGate.reason}
               Сохранить идею или отложить её можно независимо.
             </p>}
+            {oldRecommendationWithOpenHypotheses && status !== 'accepted' && (
+              <p>Уточните вопрос и неизвестные обстоятельства в новом сообщении,
+                исправьте неподтверждённые предпосылки и попросите Reflect
+                сформулировать новую рекомендацию. Исходное предложение
+                не станет доступным для создания цели автоматически.</p>
+            )}
             <div className="reflect-interaction-actions">
               {onCompose && <button type="button"
                 onClick={() => onCompose('Хочу обсудить предложение «' + item.title + '»: ')}>
                 <MessageCircle size={15} aria-hidden="true"/> Обсудить
               </button>}
+              {onCompose && isSaved && oldRecommendationWithOpenHypotheses &&
+                status !== 'accepted' && status !== 'dismissed' && (
+                <button type="button" onClick={() => onCompose([
+                  'Хочу уточнить предложение Reflect «' + item.title + '».',
+                  ...(question.trim() ? ['Вопрос Reflect: «' + question + '».'] : []),
+                  ...(unknowns.length ? ['Неизвестные обстоятельства по ответу Reflect:',
+                    ...unknowns.map(value => '«' + value + '»')] : []),
+                  'На основании моих уточнений предложи новую рекомендацию, если данных достаточно; иначе назови существенное неизвестное.',
+                  'Мой ответ и исправления: '
+                ].join('\n'))}>
+                  <MessageSquareReply size={15} aria-hidden="true"/> Подготовить уточнение
+                </button>
+              )}
               {onDecision && !isSaved && <small>Для решения сначала нужно сохранить сеанс.</small>}
               {onDecision && isSaved && (
                 <>
@@ -267,14 +305,19 @@ export default function InteractionResult({
                         onClick={() => decide(index, 'postponed')}><CalendarClock size={15} aria-hidden="true"/> Отложить</button>}
                       <button type="button" disabled={busyIndex !== null}
                         onClick={() => decide(index, 'dismissed')}><CircleX size={15} aria-hidden="true"/> Не подходит</button>
-                      <button type="button"
+                      {generatedGoal && goalGate.allowed && onOpenGoals && <button type="button"
+                        disabled={busyIndex !== null}
+                        onClick={() => onOpenGoals(null)}>
+                        <Target size={15} aria-hidden="true"/> Перейти в цели
+                      </button>}
+                      {(!generatedGoal || !goalGate.allowed) && <button type="button"
                         disabled={busyIndex !== null || oldRecommendationWithOpenHypotheses}
                         aria-expanded={editingGoal === index}
                         onClick={() => {
                           setEditingGoal(editingGoal === index ? null : index);
-                          setGoalDraft({ title: item.title, purpose: '', step: '', dueDay: '', criteria: '' });
+                          if (editingGoal !== index) setGoalDraft(generatedGoal || { title: item.title, purpose: '', step: '', dueDay: '', criteria: '' });
                           setError('');
-                        }}><Target size={15} aria-hidden="true"/> Превратить в цель</button>
+                        }}><Target size={15} aria-hidden="true"/> {generatedGoal ? 'Изменить цель вручную' : 'Превратить в цель'}</button>}
                     </>
                   )}
                   {status === 'accepted' && !decision?.goalRemovedAt && onOpenGoals && (
@@ -283,7 +326,8 @@ export default function InteractionResult({
                 </>
               )}
             </div>
-            {onDecision && isSaved && editingGoal === index && status !== 'accepted' && (
+            {onDecision && isSaved && goalGate.allowed && !generatedGoal && status !== 'accepted' && (
+              <AnimatedRegion open={editingGoal === index}>
               <form className="reflect-interaction-goal-form"
                 onSubmit={event => {
                   event.preventDefault();
@@ -305,11 +349,8 @@ export default function InteractionResult({
                     disabled={busyIndex !== null}
                     onChange={event => setGoalDraft(value => ({ ...value, step: event.target.value }))}/>
                 </label>
-                <label>Срок (необязательно)
-                  <input type="date" value={goalDraft.dueDay}
-                    disabled={busyIndex !== null}
-                    onChange={event => setGoalDraft(value => ({ ...value, dueDay: event.target.value }))}/>
-                </label>
+                <ReflectDatePicker label="Срок (необязательно)" value={goalDraft.dueDay}
+                  disabled={busyIndex !== null} onChange={dueDay => setGoalDraft(value => ({ ...value, dueDay }))}/>
                 <label>Как я пойму, что цель достигнута?
                   <textarea required maxLength={500} rows={2} value={goalDraft.criteria}
                     disabled={busyIndex !== null}
@@ -323,6 +364,7 @@ export default function InteractionResult({
                 <button type="button" disabled={busyIndex !== null}
                   onClick={() => setEditingGoal(null)}><Undo2 size={15} aria-hidden="true"/> Отмена</button>
               </form>
+              </AnimatedRegion>
             )}
           </section>
         );

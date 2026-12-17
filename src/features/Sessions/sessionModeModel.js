@@ -6,8 +6,10 @@
 import { AI_SETTINGS_OPTIONS } from '../AISettings/aiSettingsModel';
 
 export const ACCOUNT_MODE = 'account';
+export const AUTO_MODE = 'auto';
 export const MODE_OPTIONS = Object.freeze([
   Object.freeze([ACCOUNT_MODE, 'Как в настройках AI']),
+  Object.freeze([AUTO_MODE, 'Авто']),
   Object.freeze(['reflection', 'Рефлексия']),
   Object.freeze(['support', 'Поддержка']),
   Object.freeze(['coach', 'Коучинг']),
@@ -19,7 +21,7 @@ export function normalizedSessionMode(value) {
   if (value === undefined || value === null || value === ACCOUNT_MODE) {
     return ACCOUNT_MODE;
   }
-  return AI_SETTINGS_OPTIONS.interactionMode.includes(value) ? value : null;
+  return value === AUTO_MODE || AI_SETTINGS_OPTIONS.interactionMode.includes(value) ? value : null;
 }
 
 /** The server must resolve the same enum from the committed user turn. */

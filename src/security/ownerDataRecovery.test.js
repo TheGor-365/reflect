@@ -248,3 +248,65 @@ describe('R10 v2 archives are inspectable but cannot restore append-only memory'
     expect(check.canRestore).toBe(true);
   });
 });
+
+
+describe('C1 demo restore admission', () => {
+  it('closed admission prevents any transaction or document allocation', async () => {
+    await expect(restoreMissingOwnerDocsInDemo(inspect(),{uid:owner,assertCurrent:()=>{
+      throw Error('account-admission-blocked');
+    }})).rejects.toThrow('account-admission-blocked');
+    expect(doc).not.toHaveBeenCalled();
+    expect(runTransaction).not.toHaveBeenCalled();
+  });
+  it('closure during a document read aborts the entire restore before staging writes', async () => {
+    let open=true;
+    const tx={get:vi.fn(async()=>{open=false;return {exists:()=>false};}),set:vi.fn()};
+    runTransaction.mockImplementationOnce((_db,work)=>work(tx));
+    await expect(restoreMissingOwnerDocsInDemo(inspect(),{uid:owner,assertCurrent:()=>{
+      if(!open)throw Error('account-admission-blocked');
+    }})).rejects.toThrow('account-admission-blocked');
+    expect(tx.get).toHaveBeenCalledOnce();
+    expect(tx.set).not.toHaveBeenCalled();
+  });
+  it('SDK retry cannot restore after admission closes', async () => {
+    let open=true;
+    const first={get:vi.fn(async()=>({exists:()=>false})),set:vi.fn()};
+    const second={get:vi.fn(),set:vi.fn()};
+    runTransaction.mockImplementationOnce(async (_db,work)=>{
+      await work(first);open=false;return work(second);
+    });
+    await expect(restoreMissingOwnerDocsInDemo(inspect(),{uid:owner,assertCurrent:()=>{
+      if(!open)throw Error('account-admission-blocked');
+    }})).rejects.toThrow('account-admission-blocked');
+    expect(first.set).toHaveBeenCalledTimes(3);
+    expect(second.get).not.toHaveBeenCalled();
+    expect(second.set).not.toHaveBeenCalled();
+  });
+});
+
+describe('explicit primary copy is inspection-only and not a legacy restore', () => {
+  function primaryArchive() {
+    return {...archive(), format:'reflect-owner-primary-copy', schemaVersion:3};
+  }
+  it('inspects exact primary scope without enabling restore', () => {
+    const result = inspect(primaryArchive());
+    expect(result.schemaVersion).toBe(3);
+    expect(result.canRestore).toBe(false);
+    expect(result.total).toBe(3);
+    expect(result.counts).not.toHaveProperty('memoryEvents');
+  });
+  it('refuses mislabelled formats and unexpected memory collections', () => {
+    expect(() => inspect({...primaryArchive(), schemaVersion:1})).toThrow('поддерживаемой');
+    expect(() => inspect({...primaryArchive(), format:'reflect-owner-data-export'})).toThrow('поддерживаемой');
+    const bad = primaryArchive();
+    bad.collections.memoryEvents = [];
+    expect(() => inspect(bad)).toThrow('коллекции');
+    expect(() => inspect(primaryArchive(), {uid:'ownerB'})).toThrow('другому UID');
+  });
+  it('never restores primary copy even with a forged canRestore value', async () => {
+    const inspected = inspect(primaryArchive());
+    await expect(restoreMissingOwnerDocsInDemo({...inspected, canRestore:true}, {uid:owner}))
+      .rejects.toThrow('Восстановление запрещено');
+    expect(runTransaction).not.toHaveBeenCalled();
+  });
+});

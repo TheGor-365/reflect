@@ -165,3 +165,17 @@ it('R9.2.4C cannot change recommendation archive inside an archived session', as
     candidateIndex:0,archived:true})).rejects.toThrow(/Сначала восстановите/);
   expect(writes).toEqual([]);
 });
+
+it.each([
+  ['document',setOwnerDocumentArchived,{userId:'owner-one',kind:'goals',recordId:'goal-one',archived:true}],
+  ['recommendation',setOwnerRecommendationArchived,{userId:'owner-one',sessionId:'session-one',
+    assistantMessageId:'assistant-one',candidateIndex:0,archived:true}]
+])('C1 %s archive rejects changed owner after async read, before update',async(_label,operation,args)=>{
+  let current=true;
+  const assertCurrent=()=>{if(!current)throw Error('blocked');};
+  const tx={get:vi.fn(async()=>{current=false;return {exists:()=>true,data:()=>source};}),update:vi.fn()};
+  runTransaction.mockImplementationOnce(async(_db,cb)=>cb(tx));
+  await expect(operation({...args,assertCurrent})).rejects.toThrow('blocked');
+  expect(tx.get).toHaveBeenCalledOnce();
+  expect(tx.update).not.toHaveBeenCalled();
+});

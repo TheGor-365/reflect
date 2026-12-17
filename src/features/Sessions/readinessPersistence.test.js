@@ -110,3 +110,11 @@ test('M5a absent source or unreadable session cannot write evidence', async () =
   })).rejects.toThrow('readiness-source-unverified');
   expect(fixtures.writes).toHaveLength(0);
 });
+
+test.each([['save',saveReadinessEvidence,{...input,quote:'опубликовать MVP через десять дней.',confirmed:true}],
+  ['clear',clearReadinessEvidence,{userId:input.userId,sessionId:input.sessionId,slot:input.slot}]])(
+  'C1 readiness %s rechecks after transaction read before update',async(_name,operation,args)=>{
+    let checks=0;
+    await expect(operation({...args,assertCurrent:()=>{if(++checks===3)throw Error('blocked');}})).rejects.toThrow('blocked');
+    expect(checks).toBe(3);expect(fixtures.writes).toHaveLength(0);
+});

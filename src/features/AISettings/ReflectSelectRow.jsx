@@ -76,14 +76,14 @@ export default function ReflectSelectRow({
     <div className="reflect-ai-settings-row">
       <span className="reflect-ai-settings-row-text">
         <strong id={labelId}>{label}</strong>
-        <span id={descId}>{description}</span>
+        {description && <span id={descId}>{description}</span>}
       </span>
       <div className="reflect-preference-select" ref={root}>
         <button type="button" ref={trigger}
           className="reflect-preference-select-trigger"
           role="combobox" aria-haspopup="listbox"
           aria-expanded={open} aria-controls={listId}
-          aria-labelledby={labelId} aria-describedby={descId}
+          aria-labelledby={labelId} aria-describedby={description ? descId : undefined}
           aria-activedescendant={open ? unique + '-option-' + active : undefined}
           disabled={disabled}
           onClick={() => open ? setOpen(false) : expand()}

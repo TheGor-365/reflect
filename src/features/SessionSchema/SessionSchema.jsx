@@ -11,7 +11,7 @@ import { isArchivedRecord } from '../Archive/archiveSelectors';
  */
 export default function SessionSchema({
   sessions = [], goals = [], onViewContent, selectedSessionId,
-  onOpenSource
+  onOpenSource, userId, replyIdentityEnabled=false
 }) {
   const [view,setView]=useState('map');
   // null = honor an exact archived source request; explicit toggle overrides it.
@@ -64,13 +64,13 @@ export default function SessionSchema({
       ):view==='map'?(
         <JourneyMap sessions={visibleSessions} goals={visibleGoals}
           selectedSessionId={selectedVisibleId} includeArchived={showArchived}
-          onOpenSource={onOpenSource}/>
+          onOpenSource={onOpenSource} userId={userId} replyIdentityEnabled={replyIdentityEnabled}/>
       ):sorted.map(session=>(
         <section key={session.id} className="reflect-session-schema-group"
           aria-label={sessionDisplayTitle(session)}>
           <h3>{sessionDisplayTitle(session)}</h3>
           <SessionTable session={session} goals={visibleGoals} includeArchived={showArchived}
-            onViewContent={onViewContent}/>
+            onViewContent={onViewContent} sessions={sessions} userId={userId} replyIdentityEnabled={replyIdentityEnabled}/>
         </section>
       ))}
     </section>

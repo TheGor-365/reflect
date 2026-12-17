@@ -4,7 +4,7 @@
  * Never include profile, chat history, prior notes, UID or provider secrets.
  */
 import { httpsCallable } from 'firebase/functions';
-import { aiFunctions, hostedAiEnabled } from '../firebase/config';
+import { auth, aiFunctions, hostedAiEnabled } from '../firebase/config';
 import { isSupportedInteraction } from '../features/Sessions/interactionVersions';
 import { railwayAiEnabled, railwayAiRecoveryEnabled, getRailwayAnalysis } from './reflectRailwayService';
 
@@ -39,21 +39,32 @@ export function createRequestBody(message, requestId, turnRecovery = null) {
   return body;
 }
 
-export async function getAnalysisFromAI(message, requestId, turnRecovery = null) {
+export async function getAnalysisFromAI(message, requestId, turnRecovery = null, {expectedOwner, assertCurrent = () => {}} = {}) {
   if (!AI_SESSION_ENABLED) throw new Error('ai-disabled');
   const payload = createRequestBody(message, requestId, turnRecovery);
   // No automatic retries. The Railway path is isolated from Firebase Functions.
   let data;
   if (railwayAiEnabled) {
-    data = await getRailwayAnalysis(payload);
+    data = await getRailwayAnalysis(payload, {expectedOwner, assertCurrent});
   } else {
     if (!aiFunctions) throw new Error('ai-disabled');
+    const principal = auth?.currentUser;
+    const uid = expectedOwner === undefined ? principal?.uid : expectedOwner;
+    const check = () => {
+      assertCurrent();
+      if (!uid || principal?.uid !== uid || auth?.currentUser !== principal ||
+          auth.currentUser?.uid !== uid) throw Error('unauthenticated');
+    };
+    check();
     const callable = httpsCallable(aiFunctions, 'reflectAiReply', {
       timeout: 45000, limitedUseAppCheckTokens: true
     });
+    check();
     const result = await callable(payload);
+    check();
     data = result?.data;
   }
+  assertCurrent();
   if (!data || typeof data.text !== 'string' ||
       !data.text.trim() || data.text.length > 2400 ||
       data.model !== 'grok-4.3') {

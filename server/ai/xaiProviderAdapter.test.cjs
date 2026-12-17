@@ -423,3 +423,200 @@ test("M5b V2: one signed owner-stated quotation, strict schema and no automatic 
   assert.equal(result.model,MODEL);
   assert.equal(JSON.stringify(result).includes(FAKE_KEY),false);
 });
+
+test("A3 provider fence rejects revoked owner before credential resolution",async()=>{
+ let keys=0,calls=0;
+ const adapter=createXaiProviderAdapter({requireOwnerActive:async()=>false,readSecret:()=>{keys++;return FAKE_KEY;},transport:async()=>{calls++;return success();}});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("permission-denied"));
+ assert.equal(keys,0);assert.equal(calls,0);
+});
+test("A3 revocation during credential resolution blocks transport",async()=>{
+ let active=true,calls=0;
+ const adapter=createXaiProviderAdapter({requireOwnerActive:async()=>active,readSecret:async()=>{active=false;return FAKE_KEY;},transport:async()=>{calls++;return success();}});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("permission-denied"));
+ assert.equal(calls,0);
+});
+test("A3 revocation during transport discards response before reading body",async()=>{
+ let active=true,cancelled=0,reads=0;
+ const adapter=createXaiProviderAdapter({requireOwnerActive:async()=>active,readSecret:()=>FAKE_KEY,transport:async()=>{active=false;return {status:200,ok:true,redirected:false,body:{async cancel(){cancelled++;},getReader(){reads++;throw Error("unexpected");}}};}});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("permission-denied"));
+ assert.equal(cancelled,1);assert.equal(reads,0);
+});
+test("A3 revocation after response parsing discards parsed reply",async()=>{
+ let checks=0;
+ const adapter=createXaiProviderAdapter({requireOwnerActive:async()=>++checks<4,readSecret:()=>FAKE_KEY,transport:async()=>success()});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("permission-denied"));
+ assert.equal(checks,4);
+});
+test("A3 active owner passes all boundaries and storage outage fails closed",async()=>{
+ const seen=[];let calls=0;
+ const adapter=createXaiProviderAdapter({requireOwnerActive:async uid=>{seen.push(uid);return true;},readSecret:()=>FAKE_KEY,transport:async()=>{calls++;return success();}});
+ assert.equal((await adapter.invoke("Synthetic",null,null,null,"owner-fixture")).model,MODEL);
+ assert.deepEqual(seen,Array(4).fill("owner-fixture"));assert.equal(calls,1);
+ const unavailable=createXaiProviderAdapter({requireOwnerActive:async()=>{throw Error("PRIVATE_FIXTURE");},readSecret:()=>{throw Error("unexpected");},transport:async()=>{calls++;return success();}});
+ await assert.rejects(unavailable.invoke("Synthetic",null,null,null,"owner-fixture"),denied("unavailable"));
+ assert.equal(calls,1);
+});
+
+test("A3.3c observed revocation aborts pending transport without retry",async()=>{
+ let active=true,calls=0,aborted=false;
+ const adapter=createXaiProviderAdapter({ownerPollMs:10,requireOwnerActive:async()=>active,readSecret:()=>FAKE_KEY,transport:(_url,options)=>{
+  calls++;active=false;
+  return new Promise((resolve,reject)=>{
+   const watchdog=setTimeout(()=>reject(Error("fixture watchdog")),500);
+   options.signal.addEventListener("abort",()=>{aborted=true;clearTimeout(watchdog);reject(Error("private abort"));},{once:true});
+  });
+ }});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("permission-denied"));
+ assert.equal(calls,1);assert.equal(aborted,true);
+});
+test("A3.3c polling storage failure aborts transport and stays redacted",async()=>{
+ let calls=0;
+ const adapter=createXaiProviderAdapter({ownerPollMs:10,requireOwnerActive:async()=>{if(calls)throw Error("PRIVATE_STORAGE");return true;},readSecret:()=>FAKE_KEY,transport:(_url,options)=>{
+  calls++;return new Promise((resolve,reject)=>{
+   const watchdog=setTimeout(()=>reject(Error("fixture watchdog")),500);
+   options.signal.addEventListener("abort",()=>{clearTimeout(watchdog);reject(Error("private abort"));},{once:true});
+  });
+ }});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("unavailable"));
+ assert.equal(calls,1);
+});
+test("A3.3c fast response stops polling after completion",async()=>{
+ let checks=0;
+ const adapter=createXaiProviderAdapter({ownerPollMs:100,requireOwnerActive:async()=>{checks++;return true;},readSecret:()=>FAKE_KEY,transport:async()=>success()});
+ await adapter.invoke("Synthetic",null,null,null,"owner-fixture");
+ const settled=checks;await new Promise(resolve=>setTimeout(resolve,150));assert.equal(checks,settled);
+});
+
+test("A3.6 transport ignoring abort cannot hold caller or return late reply",async()=>{
+ let resolveLate,calls=0,cancelled=0;
+ const adapter=createXaiProviderAdapter({timeoutMs:30,requireOwnerActive:async()=>true,readSecret:()=>FAKE_KEY,transport:()=>{calls++;return new Promise(resolve=>{resolveLate=resolve;});}});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("unavailable"));
+ assert.equal(calls,1);
+ resolveLate({body:{cancel(){cancelled++;}}});
+ await new Promise(resolve=>setImmediate(resolve));
+ assert.equal(cancelled,1);
+});
+test("A3.6 stalled initial owner check or secret cannot dispatch",async()=>{
+ for(const stage of ["owner","secret"]){
+  let calls=0;
+  const adapter=createXaiProviderAdapter({timeoutMs:20,requireOwnerActive:()=>stage==="owner"?new Promise(()=>{}):true,readSecret:()=>stage==="secret"?new Promise(()=>{}):FAKE_KEY,transport:()=>{calls++;return success();}});
+  await assert.rejects(adapter.invoke("Synthetic",null,null,null,"owner-fixture"),denied("unavailable"));
+  assert.equal(calls,0);
+ }
+});
+test("A3.6 stalled response reader and cancel cannot hold caller",async()=>{
+ let cancelled=0;
+ const adapter=createXaiProviderAdapter({timeoutMs:30,readSecret:()=>FAKE_KEY,transport:async()=>({status:200,ok:true,redirected:false,headers:{get:k=>k==="content-type"?"application/json":null},body:{getReader:()=>({read:()=>new Promise(()=>{}),cancel(){cancelled++;return new Promise(()=>{});},releaseLock(){}})}})});
+ await assert.rejects(adapter.invoke("Synthetic"),denied("unavailable"));
+ assert.equal(cancelled,1);
+});
+
+
+test("synthetic QA egress binds exact provider bytes, UID and expiry before secret or transport",async()=>{
+ const {createHash}=require("node:crypto");
+ const {createSyntheticXaiRequest}=require("./xaiContract.cjs");
+ const message="Пилот: два бронирования, оплат пока нет.";
+ const uid="fixture-owner",now=Date.UTC(2026,11,8);
+ const body=JSON.stringify({...createSyntheticXaiRequest(message).body,reasoning:{effort:"none"}});
+ const digest=createHash("sha256").update(body).digest("hex");
+ let time=now,keys=0,calls=0;
+ const scope={uid,expiresAtMs:now+60000,bodySha256:[digest]};
+ const adapter=createXaiProviderAdapter({syntheticScope:scope,clock:()=>time,requireOwnerActive:async()=>true,
+  readSecret:()=>{keys++;return FAKE_KEY;},
+  transport:async(_url,options)=>{calls++;assert.equal(options.body,body);return success();}});
+ // Mutating caller-owned configuration cannot widen a constructed adapter.
+ scope.uid="fixture-other";scope.bodySha256.push("a".repeat(64));
+ await assert.rejects(adapter.invoke(message,null,null,null,"fixture-other"),denied("permission-denied"));
+ await assert.rejects(adapter.invoke(message+" Личные данные.",null,null,null,uid),denied("permission-denied"));
+ assert.equal(keys,0);assert.equal(calls,0);
+ assert.equal((await adapter.invoke(message,null,null,null,uid)).text,"Задайте себе один вопрос.");
+ assert.equal(keys,1);assert.equal(calls,1);
+ time=now+60000;
+ await assert.rejects(adapter.invoke(message,null,null,null,uid),denied("permission-denied"));
+ assert.equal(keys,1);assert.equal(calls,1);
+ const config={syntheticScope:{uid,expiresAtMs:now+60000,bodySha256:[digest]},clock:()=>now,
+  transport:async()=>success(),readSecret:()=>FAKE_KEY};
+ assert.throws(()=>createXaiProviderAdapter(config),denied("unsafe-environment"));
+ assert.throws(()=>createXaiProviderAdapter({...config,requireOwnerActive:async()=>true,
+  syntheticScope:{...config.syntheticScope,bodySha256:[digest,digest]}}),denied("unsafe-environment"));
+});
+
+test("synthetic QA expiry during secret read denies before transport start",async()=>{
+ const {createHash}=require("node:crypto");
+ const {createSyntheticXaiRequest}=require("./xaiContract.cjs");
+ const uid="fixture-owner",message="Пилот: бюджет 3000 рублей.",now=Date.UTC(2026,11,8);
+ let time=now,dispatches=0,calls=0;
+ const digest=createHash("sha256").update(JSON.stringify({...createSyntheticXaiRequest(message).body,reasoning:{effort:"none"}})).digest("hex");
+ const adapter=createXaiProviderAdapter({syntheticScope:{uid,expiresAtMs:now+60000,bodySha256:[digest]},
+  clock:()=>time,requireOwnerActive:async()=>true,readSecret:()=>{time=now+60000;return FAKE_KEY;},
+  transport:async()=>{calls++;return success();}});
+ await assert.rejects(adapter.invoke(message,null,null,null,uid,()=>dispatches++),denied("permission-denied"));
+ assert.equal(dispatches,0);assert.equal(calls,0);
+});
+
+test("adaptive A3 measures exact wire envelope including schema, Unicode, quotes and reserved output",()=>{
+ const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+ const {createHash}=require("node:crypto");
+ const {buildRequest}=require("./interactionContract.cjs");
+ const evidenceV2=require("./interactionEvidenceV2.cjs");
+ const {createSyntheticXaiRequest}=require("./xaiContract.cjs");
+ const message='Цель 🧠: "2"\n\\';
+ const contextText='Сначала было "3", теперь 2 🧠.';
+ const context={sourceId:"session-fixture",requestId:"request-fixture-0001",authorizedContext:{
+   sourceId:"session-fixture",requestId:"request-fixture-0001",approvalDigest:"a".repeat(64),
+   authorizedAt:"pre-egress",store:false,totalBytes:Buffer.byteLength(contextText),
+   selectionPolicy:"recent-user-v2",contextLevel:"optimal",coverage:{availableTurns:1,clippedTurns:0,omittedTurns:0},
+   turns:[{sourceTurnId:"prior-user",role:"user",content:contextText,untrustedSource:true,truncated:false}]
+ }};
+ for(const v2 of [false,true]){
+   const prepared=prepareXaiRequest(message,{},context,v2);
+   const original=(v2?evidenceV2.buildRequest:buildRequest)(message,{},context);
+   const wire=JSON.stringify({...original.body,reasoning:{effort:"none"}});
+   assert.equal(prepared.body,wire);
+   assert.equal(prepared.bodySha256,createHash("sha256").update(wire).digest("hex"));
+   assert.equal(prepared.footprint.serializedBytes,Buffer.byteLength(wire));
+   assert.equal(prepared.footprint.estimatedTotalTokens,Math.ceil(Buffer.byteLength(wire)/2)+1024);
+   assert.ok(prepared.footprint.serializedBytes>prepareXaiRequest(message,{},null,v2).footprint.serializedBytes);
+   assert.equal(prepared.footprint.estimator,"wire-utf8-div2-v1");
+   assert.equal(Object.isFrozen(prepared.footprint),true);
+ }
+ const legacy=prepareXaiRequest(message);
+ assert.equal(legacy.body,JSON.stringify({...createSyntheticXaiRequest(message).body,reasoning:{effort:"none"}}));
+ assert.equal(legacy.footprint.maxOutputTokens,512);
+});
+test("adaptive A3 different assembled request fails before credentials or transport",async()=>{
+ const {prepareXaiRequest}=require("./xaiProviderAdapter.cjs");
+ let keys=0,calls=0;
+ const adapter=createXaiProviderAdapter({readSecret:()=>{keys++;return FAKE_KEY;},
+   transport:async()=>{calls++;return success();}});
+ const digest=prepareXaiRequest("Синтетическая цель").bodySha256;
+ await assert.rejects(adapter.invoke("Изменённая цель",null,null,null,undefined,null,null,digest),
+   denied("permission-denied"));
+ assert.equal(keys,0);assert.equal(calls,0);
+ await adapter.invoke("Синтетическая цель",null,null,null,undefined,null,null,digest);
+ assert.equal(keys,1);assert.equal(calls,1);
+});
+
+test("A4 validated terminal receipt reaches trusted accounting before answer rejection",async()=>{
+ for(const mode of ["incomplete","invalid-envelope","invalid-interaction","invalid-cost","foreign-model"]){
+  const usage={input_tokens:120,output_tokens:28,cost_in_usd_ticks:mode==="invalid-cost"?"bad":195000};
+  const payload=reply({usage,...(mode==="incomplete"?{status:"incomplete"}:{}),
+   ...(mode==="invalid-envelope"?{output:[]}:{}),...(mode==="foreign-model"?{model:"other"}:{})});
+  const receipts=[];let dispatches=0;
+  const adapter=createXaiProviderAdapter({readSecret:()=>FAKE_KEY,transport:async()=>success(payload)});
+  await assert.rejects(adapter.invoke("Synthetic",mode==="invalid-interaction"?{schemaVersion:1}:null,
+   null,null,undefined,()=>dispatches++,null,null,x=>receipts.push(x)),denied("invalid-provider-response"));
+  assert.equal(dispatches,1);
+  assert.deepEqual(receipts,mode==="foreign-model"?[]:[{
+   actualUsdTicks:mode==="invalid-cost"?null:195000,actualUsage:{inputTokens:120,outputTokens:28}}]);
+ }
+});
+test("A4 late owner denial retains only already-read receipt, never exposes answer",async()=>{
+ let checks=0,calls=0;
+ const receipts=[];
+ const adapter=createXaiProviderAdapter({readSecret:()=>FAKE_KEY,requireOwnerActive:async()=>++checks<4,
+  transport:async()=>{calls++;return success(reply({usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:195000}}));}});
+ await assert.rejects(adapter.invoke("Synthetic",null,null,null,"fixture-owner",null,null,null,x=>receipts.push(x)),denied("permission-denied"));
+ assert.equal(calls,1);assert.deepEqual(receipts,[{actualUsdTicks:195000,actualUsage:{inputTokens:120,outputTokens:28}}]);
+});

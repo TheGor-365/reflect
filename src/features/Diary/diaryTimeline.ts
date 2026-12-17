@@ -4,6 +4,7 @@
  * visible in an undated group rather than being assigned an invented date.
  */
 import { isArchivedRecord } from '../Archive/archiveSelectors';
+import { savedGoalReviews } from '../Sessions/goalReview';
 
 export type DiarySource = 'session' | 'goal' | 'mood' | 'note';
 // Recommendations are an intentionally empty filter until a verified source exists.
@@ -119,6 +120,11 @@ export function buildDiaryTimeline({
     const id = sourceId(record, index, 'session');
     events.push(makeEvent('session', record, id, `session:${id}`,
       record.createdAt, id, false, null, isArchivedRecord(record)));
+    for (const review of savedGoalReviews(record, goals)) {
+      events.push(makeEvent('session', { title: review.title, goalReview: review }, id,
+        `session:${id}:goal-review:${review.id}`, review.timestamp, id, true, null,
+        isArchivedRecord(record) || review.goalArchived));
+    }
     // M8a: an owner-authored return is a DISTINCT read-only Diary event.
     // Never replay the whole conversation, infer completion, or invent a date.
     const seen = new Set<string>();
@@ -239,6 +245,7 @@ function searchableText(event: DiaryTimelineEvent): string {
   }
   if (event.type === 'session') {
     fragments.push(...asRecords(data.chatHistory).map(e => e.content));
+    fragments.push(asRecord(data.goalReview).text);
     if (asRecord(data.returnCheckIn).author === 'user') {
       const returnNote = asRecord(data.returnCheckIn);
       fragments.push(returnNote.text, returnNote.nextStep);

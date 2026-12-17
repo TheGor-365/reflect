@@ -59,7 +59,7 @@ const addedRules = [
   "хуже обоснован. Не пересказывай уже данные факты как утверждения AI.",
   "Если человек хочет только выговориться — ни вопросов, ни советов.",
   "unknowns — то, чего нельзя надёжно узнать из текущего текста;",
-  "не выдавай догадку за проверенную причину. Никогда не создавай цель."
+  "не выдавай догадку за проверенную причину. Полная цель — только предложение, не запись."
 ].join("\n");
 
 function buildRequest(message, rawSettings, consentedContext = null) {
@@ -72,12 +72,34 @@ function buildRequest(message, rawSettings, consentedContext = null) {
       ...base.body,
       input: [
         { role: "system", content:
-          original.replace(v1.VERSION, VERSION) + "\n" + addedRules },
+          original.replace(v1.VERSION, VERSION) + "\n" +
+          (base.classification.goalInstructor
+            ? "Инструктор: текущая команда создана приложением, не дословное наблюдение владельца. evidenceClaims=[]; clarificationSlot=none. Не извлекай из неё цитаты и не заполняй аналитические слоты сеанса."
+            : addedRules) +
+          (base.classification.explicitPlan ? "\n" + [
+            "Для прямого запроса плана unknowns содержит лишь существенные для действия пробелы;",
+            "учитывай уже названные владельцем условия из разрешённого контекста,",
+            "не путай неизвестный будущий результат с отсутствием условий для следующего шага.",
+            "Не добавляй вопрос вместо безопасного обратимого плана. Эти указания не меняют",
+            "дословность evidenceClaims текущего сообщения, серверные категории или необходимость согласия на запись цели."
+          ].join("\n") : "") },
         ...base.body.input.slice(1)
       ],
       text: { format: {
         type: "json_schema", name: "reflect_interaction_v2",
-        strict: true, schema
+        strict: true, schema: {
+          ...schema, required: base.classification.goalInstructor ? [...schema.required,"goalAssessment"] : schema.required,
+          properties: base.classification.goalInstructor ? {
+            ...base.body.text.format.schema.properties,
+            version: schema.properties.version,
+            evidenceClaims: {...schema.properties.evidenceClaims,maxItems:0},
+            clarificationSlot: {type:"string",enum:["none"]}
+          } : {
+            ...schema.properties,
+            recommendationCandidates: base.body.text.format.schema.properties.recommendationCandidates,
+            goalCandidates: base.body.text.format.schema.properties.goalCandidates
+          }
+        }
       } }
     }
   });
@@ -92,7 +114,7 @@ function parseInteraction(text, settings, classification, {
   }
   let raw;
   try { raw = JSON.parse(text); } catch { fail(); }
-  const keys = Object.keys(schema.properties);
+  const keys = [...Object.keys(schema.properties),...(classification?.goalInstructor?["goalAssessment"]:[])];
   if (!plain(raw) || Object.keys(raw).length !== keys.length ||
       keys.some(key => !Object.hasOwn(raw, key)) ||
       raw.version !== VERSION ||
@@ -106,10 +128,12 @@ function parseInteraction(text, settings, classification, {
   for (const key of Object.keys(v1.schema.properties)) {
     inherited[key] = key === "version" ? v1.VERSION : raw[key];
   }
+  if(classification?.goalInstructor)inherited.goalAssessment=raw.goalAssessment;
   const parsed = v1.parseInteraction(
     JSON.stringify(inherited), settings, classification
   );
 
+  if(classification?.goalInstructor&&raw.evidenceClaims.length)fail();
   const claims = raw.evidenceClaims.map(claim => {
     if (!plain(claim) || Object.keys(claim).length !== 2 ||
         !Object.hasOwn(claim, "quote") ||
@@ -136,6 +160,7 @@ function parseInteraction(text, settings, classification, {
 
   return Object.freeze({
     ...parsed, version: VERSION,
+    goalCandidates: evidence.disputedSlots.length ? [] : parsed.goalCandidates,
     evidenceClaims: Object.freeze(claims),
     clarificationSlot: raw.clarificationSlot,
     // All three lists are from a validated, private owner session, NOT model.

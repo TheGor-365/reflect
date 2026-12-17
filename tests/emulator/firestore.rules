@@ -10,12 +10,24 @@ service cloud.firestore {
         && request.auth.uid == userId;
     }
 
+    function memoryNotFenced(userId) {
+      return !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(userId)/memoryControl/erasure)
+        && !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(userId)/memoryControl/sourceCleanup);
+    }
+
     // Only the known v1 Reflect app namespace is present in this client.
     match /artifacts/reflect-8fdc8/users/{userId} {
       // A profile is a single document, not a listing or nested collection.
       match /profiles/userProfile {
         allow get, create, update: if ownsReflectSpace(userId);
         // The app has no intentional destructive profile delete workflow.
+      }
+
+      // S5 read-only AI preferences UI: the exact owner document may be
+      // absent (safe defaults). No list, create, update, delete or grant access.
+      // This local QA permission is not a hosted Rules deployment.
+      match /aiSettings/preferences {
+        allow get: if ownsReflectSpace(userId);
       }
 
       // Existing diary, mood, sessions and goals retain their current data
@@ -34,16 +46,23 @@ service cloud.firestore {
         allow get, list, create, update, delete: if ownsReflectSpace(userId);
       }
 
+      // Owner-readable exact Admin-only marker, never client-writable.
+      match /memoryControl/erasure {
+        allow get: if ownsReflectSpace(userId);
+      }
+      match /memoryControl/sourceCleanup {
+        allow get: if ownsReflectSpace(userId);
+      }
       // Synthetic QA only: owner may read client-visible memory.
       // No client writes, deletes or cross-owner access are granted.
       match /memoryTopics/{topicId} {
-        allow get, list: if ownsReflectSpace(userId);
+        allow get, list: if ownsReflectSpace(userId) && memoryNotFenced(userId);
       }
       match /memoryEvents/{eventId} {
-        allow get, list: if ownsReflectSpace(userId);
+        allow get, list: if ownsReflectSpace(userId) && memoryNotFenced(userId);
       }
       match /memoryProjections/{projectionId} {
-        allow get, list: if ownsReflectSpace(userId);
+        allow get, list: if ownsReflectSpace(userId) && memoryNotFenced(userId);
       }
     }
     // No rule grants access to other app IDs, user documents, arbitrary

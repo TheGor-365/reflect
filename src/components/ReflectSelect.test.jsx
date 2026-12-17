@@ -19,6 +19,9 @@ test('Journey controls use Reflect visual popup instead of native browser select
   fireEvent.click(within(menu).getByRole('option',{name:'Запуск приложения'}));
   expect(onChange).toHaveBeenCalledExactlyOnceWith('session-1');
   expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+  expect(menu).toHaveAttribute('aria-hidden', 'true');
+  expect(menu).toHaveAttribute('inert');
+  expect(menu).not.toHaveClass('is-open');
   rerender(<ReflectSelect label="Тема" ariaLabel="Тема карты"
     value="session-1" options={options} onChange={onChange}/>);
   expect(trigger).toHaveTextContent('Запуск приложения');

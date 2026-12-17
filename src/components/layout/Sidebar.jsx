@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { BookOpen, BrainCircuit, GitBranch, LayoutDashboard, Lightbulb, MessageSquare, Plus, Target, User, ShieldCheck, SlidersHorizontal, X, Search } from 'lucide-react';
+import { BookOpen, BrainCircuit, GitBranch, LayoutDashboard, Lightbulb, MessageSquare, Plus, Target, User, ShieldCheck, SlidersHorizontal, X, Search, List } from 'lucide-react';
 import NavItem from './NavItem';
 import SessionQuickSwitcher from './SessionQuickSwitcher';
 import { sessionDisplayTitle, sessionExcerpt } from '../../features/Diary/diaryPresentation';
@@ -60,9 +60,9 @@ const Sidebar = ({
         <div className="reflect-session-history-head">
             <p className="reflect-sidebar-section-title">История сеансов</p>
             <div className="reflect-session-history-actions">
-              <button type="button" className="reflect-session-library-link"
+              <button type="button" className="reflect-session-picker-trigger reflect-session-library-link"
                 aria-label="Все сеансы" title="Открыть библиотеку сеансов"
-                onClick={() => onOpenSessionLibrary?.()}>Все</button>
+                onClick={() => onOpenSessionLibrary?.()}><List size={14} aria-hidden="true"/><span>Все</span></button>
               <button type="button" className="reflect-session-picker-trigger reflect-session-picker-trigger--icon"
                 aria-label="Открыть полный список сеансов" title="Быстрый выбор сеанса" onClick={() => {
                   setQuickSwitcherOwner(userId);

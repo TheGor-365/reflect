@@ -58,3 +58,35 @@ export function searchSessionLibrary(items, query, filter = 'all') {
       value?.toLocaleLowerCase('ru').includes(needle));
   });
 }
+
+// Group the already authorized, sorted library by local calendar activity or
+// recorded answer presence. Never manufacture a date or infer an AI role.
+export function groupSessionLibrary(items, preset = 'month') {
+  const groups = new Map();
+  const dayKey = d => [d.getFullYear(), String(d.getMonth()+1).padStart(2,'0'), String(d.getDate()).padStart(2,'0')].join('-');
+  const fmt = (d,options) => d.toLocaleDateString('ru-RU',options);
+  for (const item of items) {
+    let key, title;
+    if (preset === 'answer') {
+      key = item.answerCount ? 'answered' : 'unanswered';
+      title = item.answerCount ? 'С ответом Reflect' : 'Без ответа Reflect';
+    } else if (!item.latest) {
+      key = 'undated'; title = 'Без даты';
+    } else if (preset === 'day') {
+      key = dayKey(item.latest);
+      title = fmt(item.latest,{day:'numeric',month:'long',year:'numeric'});
+    } else if (preset === 'week') {
+      const start = new Date(item.latest);
+      start.setDate(start.getDate()-(start.getDay()+6)%7);
+      const end = new Date(start); end.setDate(end.getDate()+6);
+      key = dayKey(start);
+      title = fmt(start,{day:'numeric',month:'short',year:'numeric'})+' — '+fmt(end,{day:'numeric',month:'short',year:'numeric'});
+    } else {
+      key = dayKey(item.latest).slice(0,7);
+      title = fmt(item.latest,{month:'long',year:'numeric'});
+    }
+    if (!groups.has(key)) groups.set(key,{key,title:title.charAt(0).toUpperCase()+title.slice(1),items:[]});
+    groups.get(key).items.push(item);
+  }
+  return [...groups.values()];
+}

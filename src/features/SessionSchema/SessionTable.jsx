@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react';
 import { isArchivedRecord } from '../Archive/archiveSelectors';
+import SourceReplyIdentity,{LinkedGoalReplyIdentity} from '../../components/common/SourceReplyIdentity';
 
 const dateFrom = value => {
   try {
@@ -24,13 +25,14 @@ const formatEventDate = timestamp => {
 /** Defensive, stable ordering: legacy events with missing dates stay visible last. */
 export const buildSessionChronology = (session, goals = [], {includeArchived=false}={}) => {
   const events = [];
-  const add = (timestamp, type, content, role) => {
-    events.push({ timestamp, type, content, role, order: events.length });
+  const add = (timestamp, type, content, role, source = {}) => {
+    events.push({ timestamp, type, content, role, order: events.length,...source });
   };
   (Array.isArray(session?.chatHistory) ? session.chatHistory : []).forEach(msg => {
     if (!msg || (msg.role !== 'user' && msg.role !== 'assistant')) return;
     add(msg.timestamp, msg.role === 'user' ? 'Вопрос' : 'Ответ',
-      typeof msg.content === 'string' ? msg.content : '', msg.role);
+      typeof msg.content === 'string' ? msg.content : '', msg.role,
+      msg.role==='assistant'?{answerId:msg.id}:{});
   });
   // A decision is a user-confirmed fact; an AI candidate alone is not.
   // Project from the same saved session record rather than fabricating a
@@ -41,11 +43,17 @@ export const buildSessionChronology = (session, goals = [], {includeArchived=fal
   };
   const decisions = session?.recommendationDecisions;
   if (decisions && typeof decisions === 'object' && !Array.isArray(decisions)) {
-    Object.values(decisions).forEach(decision => {
+    Object.entries(decisions).forEach(([key,decision]) => {
       if ((!includeArchived && isArchivedRecord(decision)) ||
           !decisionLabels[decision?.status] || typeof decision?.title !== 'string') return;
+      const id=decision.assistantMessageId,index=decision.candidateIndex;
+      const answers=(Array.isArray(session.chatHistory)?session.chatHistory:[])
+        .filter(turn=>turn?.id===id&&turn.role==='assistant');
+      const linked=typeof id==='string'&&Number.isInteger(index)&&index>=0&&index<=1&&
+        key===`r-${id}-${index}`&&answers.length===1&&
+        answers[0].interaction?.recommendationCandidates?.[index]?.title===decision.title;
       add(decision.decidedAt, decisionLabels[decision.status],
-        decision.title, 'decision');
+        decision.title, 'decision', linked?{answerId:id}:{});
     });
   }
   // Returns are user-authored observations, not evidence of automatic goal
@@ -58,7 +66,7 @@ export const buildSessionChronology = (session, goals = [], {includeArchived=fal
     });
   (Array.isArray(goals) ? goals : []).filter(goal => goal?.sessionId === session?.id)
     .forEach(goal => {
-      add(goal.createdAt, 'Цель', 'Поставлена цель: ' + (goal.text || ''), 'goal');
+      add(goal.createdAt, 'Цель', 'Поставлена цель: ' + (goal.text || ''), 'goal',{goalId:goal.id});
       const reflections = Array.isArray(goal.reflections) ? goal.reflections : [];
       reflections.forEach(ref => {
         add(ref?.createdAt, 'Проработка', ref?.text || '', 'reflection');
@@ -81,7 +89,8 @@ export const buildSessionChronology = (session, goals = [], {includeArchived=fal
   });
 };
 
-const SessionTable = React.memo(({ session, goals, onViewContent, includeArchived=false }) => {
+const SessionTable = React.memo(({ session, goals, onViewContent, includeArchived=false,sessions=[session],userId,replyIdentityEnabled=false }) => {
+  const identityContext={sessions,userId,enabled:replyIdentityEnabled};
   const events = useMemo(() => buildSessionChronology(session, goals,{includeArchived}),
     [session, goals,includeArchived]);
   const renderContent = content => {
@@ -119,7 +128,12 @@ const SessionTable = React.memo(({ session, goals, onViewContent, includeArchive
                   <td><span className="reflect-session-event-pill" data-role={event.role}>
                     {event.type}
                   </span></td>
-                  <td>{renderContent(event.content)}</td>
+                  <td>{renderContent(event.content)}
+                    {(event.role==='assistant'||event.role==='decision')&&<SourceReplyIdentity {...identityContext}
+                      sessionId={session.id} answerId={event.answerId}
+                      expectedText={event.role==='assistant'?event.content:undefined}/>}
+                    {event.role==='goal'&&<LinkedGoalReplyIdentity {...identityContext} goals={goals} goalId={event.goalId}/>}
+                  </td>
                 </tr>
               ))}
             </tbody>

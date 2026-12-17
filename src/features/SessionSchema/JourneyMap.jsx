@@ -2,6 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import ReflectSelect from '../../components/ReflectSelect';
 import SmoothDisclosure from '../../components/common/SmoothDisclosure';
 import ReflectContentIcon from '../../components/common/ReflectContentIcon';
+import SourceReplyIdentity,{LinkedGoalReplyIdentity,LastSavedSourceIdentity} from '../../components/common/SourceReplyIdentity';
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, GitBranch, Maximize2, Minus, Plus, RotateCcw, MessageSquareText,
   Bot, Clock3, CheckCircle2, RefreshCw, ListChecks, Lightbulb } from 'lucide-react';
 import {
@@ -52,7 +53,7 @@ const GRAPH_PAD=28; // Unscaled viewport-space padding on all sides.
 
 export default function JourneyMap({
   sessions = [], goals = [], selectedSessionId = null,
-  includeArchived = false, onOpenSource
+  includeArchived = false, onOpenSource, userId, replyIdentityEnabled=false
 }) {
   const archiveRequested = sessions.some(session => session.id === selectedSessionId &&
     isArchivedRecord(session));
@@ -253,6 +254,7 @@ export default function JourneyMap({
     }
     if(dragRef.current?.pointerId===event.pointerId)dragRef.current=null;
   };
+  const identityContext={sessions,userId,enabled:replyIdentityEnabled};
   const follow=node=>node?.sourceRef && onOpenSource?.(node.sourceRef);
   const setAndReset=setter=>value=>{
     setter(value);
@@ -490,6 +492,10 @@ export default function JourneyMap({
                 <p>Дата: {journeyDate(selected.timestampMs)}
                   {selected.timestampSource==='client-device'?' (время устройства)':''}</p>
                 {selected.rationale&&<p>Обоснование AI: {selected.rationale}. Это предложение, не проверенное событие.</p>}
+                {(selected.author==='ai'||selected.type==='decision')&&<SourceReplyIdentity {...identityContext}
+                  sessionId={selected.sourceRef?.sessionId} answerId={selected.sourceRef?.turnId}/>}
+                {selected.type==='goal'&&<LinkedGoalReplyIdentity {...identityContext} goals={goals} goalId={selected.goalId}/>}
+                {selected.type==='session'&&<LastSavedSourceIdentity {...identityContext} sessionId={selected.sessionId}/>}
               </div>
               <button type="button" onClick={()=>follow(selected)}>
                 <Maximize2 size={16} aria-hidden="true"/> Открыть источник

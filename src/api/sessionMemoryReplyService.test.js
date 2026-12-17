@@ -159,3 +159,109 @@ test('M5c v2 history response retains versioned evidence, no repeat or client so
   expect(value.interaction.evidenceSummary.completeCount).toBe(0);
   expect(fetchMock).toHaveBeenCalledOnce();
 });
+
+
+test('C1 history reply refuses wrong expected owner before tokens',async()=>{
+  const {sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+  const fetchMock=vi.fn();vi.stubGlobal('fetch',fetchMock);
+  await expect(sendSessionMemoryReply(input,{expectedOwner:'other-owner'})).rejects.toThrow('unauthenticated');
+  expect(mocks.id).not.toHaveBeenCalled();
+  expect(mocks.attestation).not.toHaveBeenCalled();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test('C1 history admission closes during token acquisition before paid dispatch',async()=>{
+  const {sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+  let open=true;
+  mocks.attestation.mockImplementationOnce(async()=>{open=false;return {token:'synthetic'};});
+  const fetchMock=vi.fn();vi.stubGlobal('fetch',fetchMock);
+  await expect(sendSessionMemoryReply(input,{expectedOwner:'synthetic-eric',assertCurrent:()=>{
+    if(!open)throw Error('account-admission-blocked');
+  }})).rejects.toThrow('account-admission-blocked');
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+test('C1 history closure after dispatch remains ambiguous and never replays',async()=>{
+  const {sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+  let open=true;
+  const fetchMock=vi.fn().mockResolvedValue({status:200,json:async()=>{
+    open=false;return {text:'synthetic',model:'grok-4.3'};
+  }});vi.stubGlobal('fetch',fetchMock);
+  await expect(sendSessionMemoryReply(input,{expectedOwner:'synthetic-eric',assertCurrent:()=>{
+    if(!open)throw Error('account-admission-blocked');
+  }})).rejects.toThrow('history-result-unknown');
+  expect(fetchMock).toHaveBeenCalledOnce();
+});
+
+test('ordinary continuation sends one signed intent without grant, digest or client transcript',async()=>{
+ const {buildSessionMemoryReplyPayload,sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+ const {grantId,approvedDigest,confirmed,...base}=input;
+ const ordinary={...base,currentSessionContext:true,contextLevel:'deep'};
+ const body=buildSessionMemoryReplyPayload(ordinary);
+ expect(Object.keys(body).sort()).toEqual(['consent','contextLevel','currentSessionContext','message','requestId','sessionId','sourceTurnId']);
+ for(const patch of [{grantId},{approvedDigest},{confirmed},{contextLevel:'all-history'}])
+   expect(()=>buildSessionMemoryReplyPayload({...ordinary,...patch})).toThrow();
+ const fetchMock=vi.fn().mockResolvedValue({status:200,json:async()=>({text:'Ответ',model:'grok-4.3',persistedByServer:true,sourceTurnId:'user-'+base.requestId,historyUsed:true,excerptCount:2,contextCoverage:{availableTurns:5,omittedTurns:3,clippedTurns:1}})});
+ vi.stubGlobal('fetch',fetchMock);
+ const reply=await sendSessionMemoryReply(ordinary);
+ expect(reply.historyUsed).toBe(true);
+ expect(reply.contextCoverage).toEqual({availableTurns:5,omittedTurns:3,clippedTurns:1});
+ expect(fetchMock).toHaveBeenCalledOnce();
+ expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual(body);
+});
+
+test('ordinary capacity rejection is explicit, safe and never retried', async()=>{
+ const {sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+ const {grantId,approvedDigest,confirmed,...base}=input;
+ const fetchMock=vi.fn().mockResolvedValue({status:413,json:async()=>({error:'context-capacity-exceeded'})});
+ vi.stubGlobal('fetch',fetchMock);
+ await expect(sendSessionMemoryReply({...base,currentSessionContext:true,contextLevel:'optimal'}))
+  .rejects.toThrow('context-capacity-exceeded');
+ expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+test('ordinary coverage must match the reported excerpts and cannot assert full history',async()=>{
+ const {sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+ const {grantId,approvedDigest,confirmed,...base}=input;
+ const payload={...base,currentSessionContext:true,contextLevel:'optimal'};
+ for(const coverage of [undefined,{availableTurns:5,omittedTurns:0,clippedTurns:0},
+  {availableTurns:2,omittedTurns:0,clippedTurns:3},{availableTurns:2,omittedTurns:0,clippedTurns:0,text:'not metadata'}]){
+  const fetchMock=vi.fn().mockResolvedValue({status:200,json:async()=>({text:'Ответ',model:'grok-4.3',
+   persistedByServer:true,sourceTurnId:'user-'+base.requestId,historyUsed:true,excerptCount:2,contextCoverage:coverage})});
+  vi.stubGlobal('fetch',fetchMock);
+  await expect(sendSessionMemoryReply(payload)).rejects.toThrow('history-result-unknown');
+  expect(fetchMock).toHaveBeenCalledOnce();
+ }
+});
+
+test('A4 contextual route preserves safe capacity category without retries',async()=>{
+ const {sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+ const {AI_CAPACITY_CODES}=await import('./aiCapacityErrors');
+ const {grantId,approvedDigest,confirmed,...base}=input;
+ for(const code of [...AI_CAPACITY_CODES,'PRIVATE_BALANCE']){
+  const fetchMock=vi.fn().mockResolvedValue({status:429,json:async()=>({error:code})});
+  vi.stubGlobal('fetch',fetchMock);
+  await expect(sendSessionMemoryReply({...base,currentSessionContext:true,contextLevel:'optimal'}))
+   .rejects.toThrow(code==='PRIVATE_BALANCE'?'history-result-unknown':code);
+  expect(fetchMock).toHaveBeenCalledOnce();
+ }
+});
+
+test('A5 ordinary recovery binds original source and fresh attempt, rejects mismatched response',async()=>{
+ const {buildSessionMemoryReplyPayload,sendSessionMemoryReply}=await import('./sessionMemoryReplyService');
+ const {grantId,approvedDigest,confirmed,...base}=input;
+ const retry={...base,requestId:'new-attempt-123456789',sourceTurnId:'user-'+base.requestId,
+   currentSessionContext:true,contextLevel:'optimal',retryConfirmed:true};
+ expect(buildSessionMemoryReplyPayload(retry)).toMatchObject({requestId:retry.requestId,sourceTurnId:retry.sourceTurnId,retryConfirmed:true,currentSessionContext:true});
+ for(const changed of [{retryConfirmed:false},{sourceTurnId:'user-'+retry.requestId},{sourceTurnId:undefined},{grantId},{approvedDigest},{currentSessionContext:false}]){
+  expect(()=>buildSessionMemoryReplyPayload({...retry,...changed})).toThrow();
+ }
+ const response={text:'Ответ',model:'grok-4.3',persistedByServer:true,sourceTurnId:retry.sourceTurnId,historyUsed:true,excerptCount:2,contextCoverage:{availableTurns:2,omittedTurns:0,clippedTurns:0}};
+ for(const id of [undefined,base.requestId,retry.requestId]){
+  const fetchMock=vi.fn().mockResolvedValue({status:200,json:async()=>({...response,requestId:id})});
+  vi.stubGlobal('fetch',fetchMock);
+  if(id===retry.requestId)expect((await sendSessionMemoryReply(retry)).sourceTurnId).toBe(retry.sourceTurnId);
+  else await expect(sendSessionMemoryReply(retry)).rejects.toThrow('history-result-unknown');
+  expect(fetchMock).toHaveBeenCalledOnce();
+ }
+});

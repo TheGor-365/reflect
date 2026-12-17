@@ -66,7 +66,7 @@ function validatePreview(result, requestedSource) {
   });
 }
 
-export async function requestContextPreview({ grantId, sourceId, scope }) {
+export async function requestContextPreview({ grantId, sourceId, scope }, {expectedOwner, assertCurrent = () => {}} = {}) {
   if (!contextPreviewUiEnabled || !appCheckClient || !auth.currentUser) {
     throw new Error('preview-disabled');
   }
@@ -75,6 +75,13 @@ export async function requestContextPreview({ grantId, sourceId, scope }) {
       scope !== CONTEXT_SCOPE) throw new Error('invalid-argument');
 
   const principal = auth.currentUser;
+  const owner = expectedOwner === undefined ? principal.uid : expectedOwner;
+  const check = () => {
+    assertCurrent();
+    if (!owner || principal.uid !== owner || auth.currentUser !== principal ||
+        auth.currentUser?.uid !== owner) throw Error('unauthenticated');
+  };
+  check();
   let token, attestation;
   try {
     [token, attestation] = await Promise.all([
@@ -82,12 +89,13 @@ export async function requestContextPreview({ grantId, sourceId, scope }) {
       getLimitedUseToken(appCheckClient)
     ]);
   } catch { throw new Error('unauthenticated'); }
-  if (!token || !attestation?.token ||
-      auth.currentUser?.uid !== principal.uid) throw new Error('unauthenticated');
+  check();
+  if (!token || !attestation?.token) throw new Error('unauthenticated');
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 15000);
   try {
+    check();
     const response = await fetch(origin + PREVIEW_PATH, {
       method: 'POST', mode: 'cors', credentials: 'omit', cache: 'no-store',
       headers: {
@@ -99,7 +107,7 @@ export async function requestContextPreview({ grantId, sourceId, scope }) {
       signal: controller.signal
     });
     const data = await response.json().catch(() => null);
-    if (auth.currentUser?.uid !== principal.uid) throw new Error('unauthenticated');
+    check();
     if (response.status !== 200) throw new Error(
       allowed.includes(data?.error) ? data.error : 'preview-unavailable'
     );

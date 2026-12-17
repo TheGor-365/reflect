@@ -16,7 +16,8 @@ const noteOk = value => typeof value === 'string' &&
  * Stable visit IDs make explicit retries safe after ambiguous network errors.
  */
 export async function saveSessionReturn({
-  userId, sessionId, visitId, note, goalId = null, nextStep = ''
+  userId, sessionId, visitId, note, goalId = null, nextStep = '',
+  assertCurrent = () => {}
 }) {
   const hasGoal = goalId !== null && goalId !== '';
   const stepValid = typeof nextStep === 'string' &&
@@ -26,10 +27,14 @@ export async function saveSessionReturn({
       !stepValid || (hasGoal && (!idOk(goalId) || !nextStep.trim()))) {
     throw new Error('Проверьте текст наблюдения, следующий шаг и выбранную цель.');
   }
+  assertCurrent();
   const memoryEventId = memoryLedgerEnabled() ? createMemoryEventId() : null;
   const ref = doc(db, `artifacts/${appId}/users/${userId}/sessions`, sessionId);
+  assertCurrent();
   return runTransaction(db, async tx => {
+    assertCurrent();
     const snapshot = await tx.get(ref);
+    assertCurrent();
     if (!snapshot.exists()) throw new Error('Сеанс больше не существует. Запись не выполнена.');
     const source = snapshot.data();
     const existing = Array.isArray(source.returnCheckIns) ? source.returnCheckIns : [];
@@ -43,7 +48,9 @@ export async function saveSessionReturn({
     }
     if (hasGoal) {
       const goalRef = doc(db, `artifacts/${appId}/users/${userId}/goals`, goalId);
+      assertCurrent();
       const goalSnapshot = await tx.get(goalRef);
+      assertCurrent();
       if (!goalSnapshot.exists()) {
         throw new Error('Связанная цель больше не существует. Запись не выполнена.');
       }
@@ -63,9 +70,10 @@ export async function saveSessionReturn({
         throw new Error('Связь цели с сохранённым решением не подтверждена.');
       }
     }
+    assertCurrent();
     const recorded = memoryEventId ? await appendOwnerEvidenceInTransaction({
       tx, database: db, appId, ownerId: userId, sessionId,
-      session: source, eventId: memoryEventId, kind: 'owner.topic.return',
+      session: source, eventId: memoryEventId, kind: 'owner.topic.return', assertCurrent,
       sourceRecordId: visitId, text: note.trim(),
       payload: { note: note.trim(),
         ...(nextStep.trim() ? { nextStep: nextStep.trim() } : {}),
@@ -79,6 +87,7 @@ export async function saveSessionReturn({
       ...(nextStep.trim() ? { nextStep: nextStep.trim() } : {}),
       ...(hasGoal ? { goalId } : {})
     };
+    assertCurrent();
     tx.update(ref, {
       returnCheckIns: [...existing, visit],
       lastReturnReceivedAt: serverTimestamp()

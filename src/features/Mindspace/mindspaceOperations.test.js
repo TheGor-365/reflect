@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { doc, runTransaction } from 'firebase/firestore';
-import { removeMindLink, saveMindLink, renameMindTopic } from './mindspaceOperations';
+import { removeMindLink, saveMindLink, renameMindTopic, saveMindZone } from './mindspaceOperations';
 
 vi.mock('../../firebase/config',()=>({db:{},appId:'reflect-8fdc8'}));
 vi.mock('firebase/firestore',()=>({
@@ -136,4 +136,22 @@ it('refuses private path injection and malformed semantic aliases',async()=>{
     userId:'synthetic-owner',sourceSessionId:'topic-one',title:'   '
   })).rejects.toThrow(/Название/);
   expect(writes).toHaveLength(0);
+});
+
+it.each([
+  ['save link',saveMindLink,params,2],
+  ['remove link',removeMindLink,params,2],
+  ['rename',renameMindTopic,{userId:params.userId,sourceSessionId:params.sourceSessionId,title:'Synthetic alias'},1],
+  ['zone',saveMindZone,{userId:params.userId,sourceSessionId:params.sourceSessionId,zoneId:'analysis'},1]
+])('C1 %s rechecks after final async read before any mutation',async(_label,operation,args,readCount)=>{
+  let current=true,reads=0;
+  const assertCurrent=()=>{if(!current)throw Error('blocked');};
+  const tx={get:vi.fn(async()=>{
+    if(++reads===readCount)current=false;
+    return {exists:()=>true,data:()=>({})};
+  }),update:vi.fn()};
+  runTransaction.mockImplementationOnce(async(_db,cb)=>cb(tx));
+  await expect(operation({...args,assertCurrent})).rejects.toThrow('blocked');
+  expect(tx.get).toHaveBeenCalledTimes(readCount);
+  expect(tx.update).not.toHaveBeenCalled();
 });

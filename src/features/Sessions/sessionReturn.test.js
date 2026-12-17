@@ -127,3 +127,42 @@ describe('PRODUCT-03 confirmed return visits', () => {
     expect(writes).toHaveLength(0);
   });
 });
+
+describe('C1 session return admission', () => {
+  it('rejects closed admission before a transaction begins', async () => {
+    await expect(saveSessionReturn({...input,assertCurrent:()=>{
+      throw Error('account-admission-blocked');
+    }})).rejects.toThrow('account-admission-blocked');
+    expect(runTransaction).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+  it.each(['session','goal'])('rejects closure during %s read before staging a write', async kind => {
+    let open=true;
+    const assertCurrent=()=>{if(!open)throw Error('account-admission-blocked');};
+    const tx={get:vi.fn(async ref=>{
+      const isGoal=ref.path.includes('/goals/');
+      if((isGoal?'goal':'session')===kind)open=false;
+      return {exists:()=>true,data:()=>isGoal?{}:session};
+    }),update:vi.fn()};
+    runTransaction.mockImplementationOnce(async (_db,callback)=>callback(tx));
+    await expect(saveSessionReturn({...input,goalId:'goal1',nextStep:'Проверить',
+      assertCurrent})).rejects.toThrow('account-admission-blocked');
+    expect(tx.update).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+  it('rechecks admission on SDK retry', async () => {
+    let open=true;
+    const assertCurrent=()=>{if(!open)throw Error('account-admission-blocked');};
+    const first={get:vi.fn(async()=>({exists:()=>true,data:()=>session})),update:vi.fn()};
+    const second={get:vi.fn(),update:vi.fn()};
+    runTransaction.mockImplementationOnce(async (_db,callback)=>{
+      await callback(first);open=false;return callback(second);
+    });
+    await expect(saveSessionReturn({...input,assertCurrent}))
+      .rejects.toThrow('account-admission-blocked');
+    expect(first.update).toHaveBeenCalledOnce();
+    expect(second.get).not.toHaveBeenCalled();
+    expect(second.update).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  });
+});

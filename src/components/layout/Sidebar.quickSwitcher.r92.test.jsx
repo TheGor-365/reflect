@@ -25,7 +25,10 @@ beforeEach(() => vi.clearAllMocks());
 test('compact sidebar has a direct link to the existing session library', () => {
   const openLibrary = vi.fn();
   render(<Sidebar {...baseProps} onOpenSessionLibrary={openLibrary}/>);
-  fireEvent.click(screen.getByRole('button', {name: 'Все сеансы'}));
+  const library=screen.getByRole('button', {name: 'Все сеансы'});
+  expect(library).toHaveClass('reflect-session-picker-trigger');
+  expect(library.querySelector('svg')).toHaveAttribute('aria-hidden','true');
+  fireEvent.click(library);
   expect(openLibrary).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole('dialog', {name: 'Выбрать сеанс'})).not.toBeInTheDocument();
 });

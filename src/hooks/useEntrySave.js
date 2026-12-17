@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { collection, doc, setDoc, serverTimestamp, Timestamp } from 'firebase/firestore';
 import { db, appId } from '../firebase/config';
+import { useOwnerDeletionScope } from '../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../security/ownerMutationAdmission';
 
 /**
  * Create-only UI workflow for a new journal/mood document.
@@ -18,60 +20,70 @@ export const useEntrySave = (collectionName, userId, onConfirmed) => {
   onConfirmedRef.current = onConfirmed;
   const [status, setStatus] = useState('idle');
   const pendingRef = useRef(null);
-  const busyRef = useRef(false);
-  const activeUidRef = useRef(userId);
+  const busyRef = useRef(null);
+  const scope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, collectionName, scope}), [userId, collectionName, scope]);
+  const activeRef = useRef(binding);
+  activeRef.current = binding;
 
   useEffect(() => {
-    // Never allow another anonymous account to inherit a pending write.
-    activeUidRef.current = userId;
+    // Never allow a new owner, collection or scope to inherit a pending write.
+    activeRef.current = binding;
     pendingRef.current = null;
-    busyRef.current = false;
+    busyRef.current = null;
     setStatus('idle');
-  }, [userId]);
+    return () => { if (activeRef.current === binding) activeRef.current = null; };
+  }, [binding]);
 
-  const save = useCallback(async (payload) => {
-    if (busyRef.current) return false;
-
-    if (!db || !userId || activeUidRef.current !== userId) {
-      if (activeUidRef.current === userId) setStatus('error');
+  const save = useCallback(async (payload, finalizeConfirmed) => {
+    const current = () => activeRef.current === binding && ownerMutationOpen(scope, userId);
+    if (busyRef.current === binding) return false;
+    if (!db || !current()) {
+      if (activeRef.current === binding && (!scope || scope.isOpen(userId))) setStatus('error');
       return false;
     }
-
-    busyRef.current = true;
+    busyRef.current = binding;
     setStatus('saving');
     try {
-      if (!pendingRef.current) {
-        const entryRef = doc(collection(db, `artifacts/${appId}/users/${userId}/${collectionName}`));
-        pendingRef.current = { userId, ref: entryRef };
-      }
-
-      // setDoc with a stable preallocated ID is safe against duplicate clicks
-      // and repeated attempts after an uncertain server acknowledgement.
-      await setDoc(
-        pendingRef.current.ref,
-        { ...payload, createdAt: serverTimestamp() },
-        { merge: true }
-      );
-
-      if (activeUidRef.current === userId) {
-        const committedId = pendingRef.current.ref.id;
+      const confirmed = await runOwnerMutation(scope, userId, async () => {
+        // The lock can have been queued during an owner/scope switch.
+        if (!current()) throw Error('account-admission-blocked');
+        if (pendingRef.current?.binding !== binding) {
+          const entryRef = doc(collection(db, `artifacts/${appId}/users/${userId}/${collectionName}`));
+          pendingRef.current = { binding, ref: entryRef };
+        }
+        const entryRef = pendingRef.current.ref;
+        // Retain the exact ID across uncertain acknowledgements. Hold the
+        // outer shared lock until the actual SDK promise settles.
+        await setDoc(entryRef, { ...payload, createdAt: serverTimestamp() }, { merge: true });
+        if (!current()) return false;
         pendingRef.current = null;
-        setStatus('saved');
-        // Firestore confirmed the write; show it immediately while the
-        // subscribed list catches up. Never treat a UI callback as a write error.
         try {
-          onConfirmedRef.current?.({ ...payload, id: committedId, createdAt: Timestamp.now() });
+          onConfirmedRef.current?.({ ...payload, id: entryRef.id, createdAt: Timestamp.now() });
         } catch { /* UI projection errors cannot undo a confirmed Firestore write. */ }
-      }
+        return true;
+      });
+      if (confirmed !== true || !current()) return false;
+      // The shared admission lock is released before finalizing the form.
+      // Local encrypted-draft discard may itself request a shared lock:
+      // never nest it behind a waiting exclusive deletion lock. Keep the
+      // submission busy until finalization, then publish "saved" together
+      // with the cleared form. A post-commit UI error cannot make an already
+      // confirmed write retryable or allocate a second document.
+      try {
+        await finalizeConfirmed?.(current);
+      } catch { /* The Firestore write has already been confirmed. */ }
+      if (!current()) return false;
+      setStatus('saved');
       return true;
     } catch (error) {
       console.error(`Firestore ${collectionName} write failed:`, error?.code || 'unknown');
-      if (activeUidRef.current === userId) setStatus('error');
+      if (current()) setStatus('error');
       return false;
     } finally {
-      if (activeUidRef.current === userId) busyRef.current = false;
+      if (busyRef.current === binding) busyRef.current = null;
     }
-  }, [collectionName, userId]);
+  }, [binding, collectionName, userId, scope]);
 
   const clearFeedback = useCallback(() => {
     // Editing the retained text must not allocate a second document ID.

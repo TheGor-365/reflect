@@ -1,7 +1,12 @@
+import GoalAssessmentDetails from '../../components/common/GoalAssessmentDetails';
 import React from 'react';
 import { Check, History, Pencil, Plus, Star, X, Sparkles, NotebookPen, Smile, Target, MessageSquareText, GitBranch } from 'lucide-react';
 import { entryTitle, entryVersion, entryVersions } from './noteVersions';
 import CollapsibleContent from '../../components/common/CollapsibleContent';
+import SmoothDisclosure from '../../components/common/SmoothDisclosure';
+import ReflectDetailRow from '../../components/common/ReflectDetailRow';
+import ReflectContentIcon from '../../components/common/ReflectContentIcon';
+import SourceReplyIdentity from '../../components/common/SourceReplyIdentity';
 import { formatDate } from '../../utils/formatDate';
 import { sessionDisplayTitle, sessionExcerpt } from './diaryPresentation';
 import { statusOf, progressOf, dueDayOf, dateLabel } from '../Goals/goalDomain';
@@ -102,7 +107,7 @@ function GoalDiaryDetails({ goal, onOpenSession }) {
   );
 }
 
-const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSession, onOpenSession, onOpenJourney }) => {
+const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSession, onOpenSession, onOpenJourney, identityContext }) => {
   const [editing, setEditing] = React.useState(false);
   const [versionsOpen, setVersionsOpen] = React.useState(false);
   const [editDraft, setEditDraft] = React.useState({ title: '', text: '' });
@@ -177,6 +182,25 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
   const renderContent = () => {
     switch (entry.type) {
       case 'session': {
+        const review = entry.data.goalReview;
+        if (review && typeof review.text === 'string') return (
+          <section className="reflect-journal-session-return" aria-label="Анализ цели Reflect">
+            <h3 className="reflect-journal-content-title">Анализ цели: {review.title}</h3>
+            <p className="reflect-journal-content-meta">{review.instructor ? 'Инструктор цели' : 'Ответ Reflect'} · оценка, не подтверждение результата</p>
+            <SmoothDisclosure label="Ответ Reflect" iconKind="analytic" className="reflect-journal-review-disclosure">
+              <ReflectDetailRow kind={review.instructor ? 'coach' : 'analytic'}>
+                <p className="reflect-journal-review-text">{review.text}</p>
+              </ReflectDetailRow>
+              <GoalAssessmentDetails assessment={review.assessment}/>
+            </SmoothDisclosure>
+            {identityContext&&<SourceReplyIdentity {...identityContext} sessionId={entry.sourceId}
+              answerId={review.id} expectedText={review.text}/>}
+            {onOpenSession && <button type="button" className="reflect-detail-source-link"
+              onClick={() => onOpenSession(entry.sourceId, review.id)}>
+              <ReflectContentIcon kind="session" size={15}/><span>Открыть ответ Reflect</span>
+            </button>}
+          </section>
+        );
         const checkIn = entry.data.returnCheckIn;
         if (checkIn && checkIn.author === 'user' &&
             typeof checkIn.text === 'string') {
@@ -201,10 +225,9 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
                 </p>
               )}
               {onOpenSession && (
-                <button type="button" className="reflect-journal-inline-action"
+                <button type="button" className="reflect-detail-source-link"
                   onClick={() => onOpenSession(entry.sourceId)}>
-                  <MessageSquareText size={15} aria-hidden="true"/>
-                  Открыть исходный сеанс
+                  <ReflectContentIcon kind="session" size={15}/><span>Открыть исходный сеанс</span>
                 </button>
               )}
             </section>
@@ -212,6 +235,7 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
         }
         const { reflection, question, count, history } = sessionExcerpt(entry.data);
         const headline = sessionDisplayTitle(entry.data);
+        const displayedAnswer=history.findLast(msg=>msg?.role==='assistant'&&typeof msg.content==='string'&&msg.content.trim());
         return (
           <div className="reflect-journal-session">
             <div className="reflect-journal-session-heading">
@@ -247,6 +271,8 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
             ) : (
               <p className="reflect-journal-ai-empty">{question || 'Сеанс пока не содержит размышления Reflect.'}</p>
             )}
+            {reflection&&identityContext&&<SourceReplyIdentity {...identityContext}
+              sessionId={entry.sourceId} answerId={displayedAnswer?.id} expectedText={displayedAnswer?.content}/>}
             {reflection && question && (
               <CollapsibleContent title="Исходный вопрос">
                 <p className="reflect-journal-speaker-text">{question}</p>
@@ -286,6 +312,10 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
             {entry.isAppend && <p className="reflect-journal-append-caption">Дополнение к цели</p>}
             <h4 className="reflect-journal-content-title">Цель: {entry.data.text}</h4>
             <GoalDiaryDetails goal={entry.data} onOpenSession={onOpenSession}/>
+            {identityContext&&entry.data.sourceType==='user-accepted-ai-recommendation'&&
+              <SourceReplyIdentity {...identityContext} sessionId={entry.data.sessionId}
+                answerId={entry.data.sourceAssistantMessageId} goal={entry.data}/>}
+
             {entry.data.type === 'reflection' && (
               <div className="mt-3 space-y-2">
                 <h5 className="font-semibold">Проработка:</h5>
@@ -409,11 +439,15 @@ const DiaryNarrativeCard = React.memo(({ entry, onAppend, onEditNote, onRenameSe
   };
 
   const kind = entry.sourceKind || entry.type;
+  const ownerReturn=kind==='session'&&entry.data.returnCheckIn?.author==='user';
+  const hasReply=kind==='session'&&(typeof entry.data.goalReview?.text==='string'||sessionExcerpt(entry.data).reflection);
   const category = {
-    note: 'Моя запись', mood: 'Настроение', goal: 'Цель', session: 'Мысль Reflect'
+    note: 'Моя запись', mood: 'Настроение', goal: 'Цель',
+    session: ownerReturn?'Моё возвращение':hasReply?'Мысль Reflect':'Сохранённый сеанс'
   }[kind] || 'Моя запись';
   const CategoryIcon = {
-    note: NotebookPen, mood: Smile, goal: Target, session: Sparkles
+    note: NotebookPen, mood: Smile, goal: Target,
+    session: ownerReturn?NotebookPen:hasReply?Sparkles:MessageSquareText
   }[kind] || NotebookPen;
 
   return (

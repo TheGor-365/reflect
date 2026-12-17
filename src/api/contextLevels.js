@@ -11,3 +11,18 @@ export function contextLevelPolicy(value) {
   }
   return CONTEXT_LEVELS[value];
 }
+
+// Ordinary reply coverage is a numerical server result, never a client
+// request parameter. Missing legacy metadata is unknown, not full history.
+export function normalizeContextCoverage(value, excerptCount) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      Object.getPrototypeOf(value) !== Object.prototype ||
+      Object.keys(value).sort().join(',') !== 'availableTurns,clippedTurns,omittedTurns' ||
+      !Number.isSafeInteger(excerptCount) || excerptCount < 1 || excerptCount > 6 ||
+      !Number.isSafeInteger(value.availableTurns) || value.availableTurns < excerptCount ||
+      value.availableTurns > 999 || value.omittedTurns !== value.availableTurns - excerptCount ||
+      !Number.isSafeInteger(value.clippedTurns) || value.clippedTurns < 0 ||
+      value.clippedTurns > excerptCount) return null;
+  return Object.freeze({availableTurns:value.availableTurns,
+    omittedTurns:value.omittedTurns, clippedTurns:value.clippedTurns});
+}

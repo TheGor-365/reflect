@@ -235,3 +235,24 @@ describe('transactional goal persistence', () => {
     expect(patches).toHaveLength(0);
   });
 });
+
+it('C1 goal mutation rechecks after asynchronous read before update',async()=>{
+  let current=true;
+  const check=()=>{if(!current)throw Error('blocked');};
+  const tx={get:vi.fn(async()=>{current=false;return {exists:()=>true,data:()=>({text:'Synthetic'})};}),update:vi.fn()};
+  runTransaction.mockImplementationOnce(async(_db,cb)=>cb(tx));
+  await expect(updateGoal('synthetic-uid','g',{kind:'status',status:'completed'},check)).rejects.toThrow('blocked');
+  expect(tx.update).not.toHaveBeenCalled();
+});
+it('C1 linked goal removal rechecks after linked session read before either write',async()=>{
+  let current=true;
+  const check=()=>{if(!current)throw Error('blocked');};
+  const linked={sourceType:'user-accepted-ai-recommendation',sessionId:'session1',sourceRecommendationKey:'r-a1-0',sourceAssistantMessageId:'a1'};
+  const tx={get:vi.fn().mockResolvedValueOnce({exists:()=>true,data:()=>linked}).mockImplementationOnce(async()=>{
+    current=false;return {exists:()=>true,data:()=>({recommendationDecisions:{'r-a1-0':{status:'accepted',goalId:'g',assistantMessageId:'a1'}}})};
+  }),update:vi.fn(),delete:vi.fn()};
+  runTransaction.mockImplementationOnce(async(_db,cb)=>cb(tx));
+  await expect(removeGoal('synthetic-uid','g',check)).rejects.toThrow('blocked');
+  expect(tx.get).toHaveBeenCalledTimes(2);
+  expect(tx.update).not.toHaveBeenCalled();expect(tx.delete).not.toHaveBeenCalled();
+});

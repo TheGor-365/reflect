@@ -1,8 +1,12 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import ProtectedDraftControls from '../../components/common/ProtectedDraftControls';
 import ReflectSelect from '../../components/ReflectSelect';
+import SmoothDisclosure from '../../components/common/SmoothDisclosure';
+import ReflectContentIcon from '../../components/common/ReflectContentIcon';
 import { saveSessionReturn } from './sessionReturn';
 import { isArchivedRecord } from '../Archive/archiveSelectors';
+import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
+import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutationAdmission';
 
 const formatDay = value => {
   try {
@@ -17,26 +21,39 @@ const formatDay = value => {
 /** Explicit return, never AI-synthesized or sent to the provider. */
 export default function SessionReturnCheckIn({
   session, userId, goals = [], requestedGoalId = null,
-  requestId = null, expanded = false
+  requestId = null, expanded = false, onAnalyzeGoal, analysisDisabled = false
 }) {
   const [note, setNote] = useState('');
+  const [analysisComment, setAnalysisComment] = useState('');
   const [nextStep, setNextStep] = useState('');
   const [goalId, setGoalId] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
-  const busyRef = useRef(false);
+  const busyRef = useRef(null);
   const pendingVisitId = useRef(null);
   const protectedDraft = useRef(null);
   const consumedRequestRef = useRef(null);
   const ownerContext = `${userId}:${session?.id || ''}`;
-  const contextRef = useRef(ownerContext);
-  contextRef.current = ownerContext;
+  const ownerScope = useOwnerDeletionScope();
+  const binding = useMemo(() => ({userId, sessionId: session?.id, ownerScope}),
+    [userId, session?.id, ownerScope]);
+  const active = useRef(binding);
+  active.current = binding;
   useEffect(() => {
+    active.current = binding;
+    busyRef.current = null;
     pendingVisitId.current = null;
-    setNote(''); setNextStep(''); setGoalId('');
+    consumedRequestRef.current = null;
+    setBusy(false);
+    setNote(''); setNextStep(''); setGoalId(''); setAnalysisComment('');
     setError(''); setNotice('');
-  }, [ownerContext]);
+    return () => { if (active.current === binding) active.current = null; };
+  }, [binding]);
+  const current = () => active.current === binding && ownerMutationOpen(ownerScope, userId);
+  const assertCurrent = () => {
+    if (!current()) throw Error('account-admission-blocked');
+  };
   // UI options are only owner-loaded, saved, explicitly accepted goals.
   // The Firestore transaction independently revalidates their provenance.
   const archivedSession = isArchivedRecord(session);
@@ -59,15 +76,16 @@ export default function SessionReturnCheckIn({
     consumedRequestRef.current = key;
     setGoalId(requestedGoalId);
     setError('');
-  }, [ownerContext, requestId, requestedGoalId, goals, session]);
+  }, [binding, ownerContext, requestId, requestedGoalId, goals, session]);
   if (!session?.id || !userId) return null;
   const chosenGoalId = acceptedGoals.some(goal => goal.id === goalId) ? goalId : '';
+  const aiPrimary = Boolean(onAnalyzeGoal && chosenGoalId && requestedGoalId === chosenGoalId && !archivedSession);
   const entries = Array.isArray(session.returnCheckIns)
     ? session.returnCheckIns.filter(entry => entry?.type === 'return-check-in' &&
       entry?.author === 'user' && typeof entry?.text === 'string') : [];
   const submit = async event => {
     event.preventDefault();
-    if (!note.trim() || busyRef.current || archivedSession) return;
+    if (!current() || !note.trim() || busyRef.current === binding || archivedSession) return;
     if (goalId && !chosenGoalId) {
       setError('Связанная цель недоступна. Выберите актуальную цель.');
       return;
@@ -76,44 +94,41 @@ export default function SessionReturnCheckIn({
       setError('Для связанной цели укажите собственный следующий шаг.');
       return;
     }
-    const before = ownerContext;
     pendingVisitId.current ||= crypto.randomUUID();
     const visitId = pendingVisitId.current;
-    busyRef.current = true;
+    busyRef.current = binding;
     setBusy(true); setError(''); setNotice('');
     try {
-      await saveSessionReturn({
+      const args = {
         userId, sessionId: session.id, visitId, note,
         goalId: chosenGoalId || null, nextStep
+      };
+      await runOwnerMutation(ownerScope, userId, () => {
+        assertCurrent();
+        return saveSessionReturn(ownerScope === undefined ? args : {...args, assertCurrent});
       });
-      if (contextRef.current !== before) return;
+      if (!current()) return;
       setNote(''); setNextStep(''); setGoalId('');
       pendingVisitId.current = null;
+      // Draft cleanup has its own admission; do not nest writer locks.
       await protectedDraft.current?.clearAfterCommit();
+      if (!current()) return;
       setNotice('Наблюдение записано. Оно не отправлялось Grok.');
     } catch (failure) {
-      if (contextRef.current === before) {
+      if (current()) {
         setError(failure?.message || 'Не удалось записать наблюдение. Текст сохранён.');
       }
       // Keep both the exact text and visit ID for an explicit safe retry.
     } finally {
-      busyRef.current = false;
-      if (contextRef.current === before) setBusy(false);
+      if (busyRef.current === binding) busyRef.current = null;
+      if (current()) setBusy(false);
     }
   };
-  return (
-    <section className="reflect-session-return" aria-label="Возвращение к теме">
-      <details open={expanded}>
-        <summary>Вернуться к теме и записать, что изменилось</summary>
-        <p className="reflect-session-return-disclosure">
-          Это ваша отдельная запись о результате или наблюдении. Она остаётся
-          в сеансе и не передаётся AI автоматически. Ничего не считается выполненным без вашей отметки.
-        </p>
-        {archivedSession && <p role="status">Сеанс в архиве · только просмотр ранее сохранённых наблюдений</p>}
-        {!archivedSession && <form onSubmit={submit}>
+  const renderManualForm = () => (<form onSubmit={submit}>
           {acceptedGoals.length > 0 && (
             <ReflectSelect
-              label="Связать наблюдение с принятой целью (необязательно)"
+              label=""
+              className="reflect-return-goal-select"
               ariaLabel="Связать наблюдение с принятой целью"
               value={chosenGoalId}
               options={[
@@ -138,9 +153,11 @@ export default function SessionReturnCheckIn({
                 setError(''); setNotice('');
               }}/>
           </label>
-          <label>Мой следующий шаг {chosenGoalId ? '(обязательно для связанной цели)' : '(необязательно)'}
-            <input type="text" maxLength={240} value={nextStep}
-              placeholder="Один ближайший шаг, который выберу сам"
+          <label className="reflect-return-next-step">
+            <span className="reflect-return-field-title"><ReflectContentIcon kind="goal" size={16}/> Мой следующий шаг</span>
+            <textarea rows={2} maxLength={240} value={nextStep}
+              placeholder="Что сделать дальше?"
+              required={Boolean(chosenGoalId)}
               disabled={busy}
               onChange={event => {
                 setNextStep(event.target.value);
@@ -148,11 +165,7 @@ export default function SessionReturnCheckIn({
                 setError(''); setNotice('');
               }}/>
           </label>
-          <p className="reflect-session-return-disclosure">
-            Результат записывается по вашим словам. Это не доказательство
-            выполнения цели: её статус и подзадачи остаются без изменений.
-          </p>
-          <button type="submit" disabled={busy || !note.trim() ||
+           <button type="submit" disabled={busy || !note.trim() ||
             (chosenGoalId && !nextStep.trim()) || (goalId && !chosenGoalId)}>
             {busy ? 'Записываем…' : 'Сохранить наблюдение'}
           </button>
@@ -164,7 +177,29 @@ export default function SessionReturnCheckIn({
               setNextStep(typeof draft?.nextStep === 'string' ? draft.nextStep : '');
               setGoalId(typeof draft?.goalId === 'string' ? draft.goalId : '');
             }}/>
-        </form>}
+    </form>);
+  return (
+    <section className="reflect-session-return" aria-label="Возвращение к теме">
+      <details open={expanded}>
+        <summary>Вернуться к теме и записать, что изменилось</summary>
+        {aiPrimary ? (
+          <div className="reflect-goal-review-primary">
+            <strong>{acceptedGoals.find(goal => goal.id === chosenGoalId)?.text}</strong>
+            <p className="reflect-session-return-disclosure">Reflect проанализирует сохранённую цель, шаги и связанные наблюдения. Отметка шага не подтверждает фактический результат.</p>
+            <label>Комментарий (необязательно)
+              <textarea rows={2} maxLength={1200} value={analysisComment} disabled={busy || analysisDisabled}
+                placeholder="Если появились новые сведения…"
+                onChange={event => setAnalysisComment(event.target.value)}/>
+            </label>
+            <button type="button" className="reflect-goal-primary" disabled={busy || analysisDisabled || !current()}
+              onClick={() => { if (current() && !analysisDisabled) onAnalyzeGoal(chosenGoalId, analysisComment); }}>
+              <ReflectContentIcon kind="analytic" size={17}/> Проанализировать цель
+            </button>
+            {analysisDisabled && <p role="status">AI-анализ сейчас недоступен. Можно сохранить наблюдение вручную.</p>}
+          </div>
+        ) : <p className="reflect-session-return-disclosure">Ручное наблюдение сохраняется в сеансе и дневнике без отправки AI.</p>}
+        {archivedSession && <p role="status">Сеанс в архиве · только просмотр ранее сохранённых наблюдений</p>}
+        {!archivedSession && (aiPrimary ? <SmoothDisclosure label="Записать вручную" iconKind="diary" className="reflect-goal-review-manual">{renderManualForm()}</SmoothDisclosure> : renderManualForm())}
         {error && <p role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
         {entries.length > 0 && (
