@@ -5,7 +5,7 @@ import SessionLibrary from './SessionLibrary';
 const sessions = [
   {
     id: 'session-b', title: 'Спокойствие и границы',
-    createdAt: { toDate: () => new Date('2026-11-10T12:00:00Z') },
+    createdAt: { toDate: () => new Date(2026, 10, 10, 12, 0, 0) },
     chatHistory: [
       { role: 'user', content: 'Как не терять спокойствие?' },
       { role: 'assistant', content: 'Назовите одну доступную границу.' }
@@ -13,7 +13,7 @@ const sessions = [
   },
   {
     id: 'session-a', title: 'Сеанс от 09.11.2026, 23:44:00',
-    createdAt: { toDate: () => new Date('2026-11-09T21:44:00Z') },
+    createdAt: { toDate: () => new Date(2026, 10, 9, 23, 44, 0) },
     chatHistory: [{ role: 'user', content: 'План на неделю' }]
   }
 ];
