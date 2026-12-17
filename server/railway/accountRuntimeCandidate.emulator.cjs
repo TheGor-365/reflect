@@ -105,7 +105,33 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   assert.deepEqual([...firstPage.ids,...secondPage.ids],["active",...pageRefs.map(ref=>ref.id)]);
   assert.deepEqual((await session.get()).data(),{chatHistory:[{content:"REVOKED_FIXTURE"}]});
   console.log("C1_S3_GUARDED_SESSION_DIRECTORY_PAGINATION_PASS");
+  // Verify the new exact signed transport, independent of AI entitlement
+  // and deletion gate. Use the actual shared dispatcher, no fake list result.
+  const directoryPath="/v1/privacy/session-directory";
+  const directoryQuota=db.doc(root+"sessionDirectoryQuotas/"+uid);
+  const previewQuota=db.doc(root+"contextPreviewQuotas/"+uid);
+  refs.push(directoryQuota);
+  const oldPreviewQuota=(await previewQuota.get()).data();
+  await db.doc(root+"entitlements/"+uid).delete();
+  await flag.set({enabled:false});
+  const pageToken="fixture-"+randomUUID();
+  const httpFirst=await post(directoryPath,{after:null},pageToken);
+  assert.equal(httpFirst.status,200);assert.deepEqual(httpFirst.body,firstPage);
+  const httpSecond=await post(directoryPath,{after:httpFirst.body.nextAfter});
+  assert.equal(httpSecond.status,200);assert.deepEqual(httpSecond.body,secondPage);
+  assert.equal((await post(directoryPath,{after:null},pageToken)).status,401);
+  assert.equal((await post(directoryPath,{after:null,uid:foreign})).status,400);
+  assert.equal((await post(directoryPath,{after:"../foreign"})).status,400);
+  assert.deepEqual((await directoryQuota.get()).data(),{uid,hour:Math.floor(now/3600000),count:2});
+  assert.deepEqual((await previewQuota.get()).data(),oldPreviewQuota);
+  await directoryQuota.update({count:120});
+  const limited=await post(directoryPath,{after:null});
+  assert.equal(limited.status,429);assert.deepEqual(limited.body,{error:"resource-exhausted"});
+  assert.equal((await directoryQuota.get()).data().count,120);
+  console.log("C1_S3_SIGNED_DIRECTORY_HTTP_PASS");
   await marker.set({schemaVersion:1});
+  const revokedDirectory=await post(directoryPath,{after:null});
+  assert.equal(revokedDirectory.status,403);assert.deepEqual(revokedDirectory.body,{error:"permission-denied"});
   await assert.rejects(directory.listReadableSessionIds({},{uid}),/account-revoked/);
   const denied=await post(preview,{grantId,sourceId,scope:SCOPE});
   assert.equal(denied.status,403);assert.deepEqual(denied.body,{error:"permission-denied"});

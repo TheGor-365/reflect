@@ -812,16 +812,16 @@ test("hosted isolated route allowlist denies all preview, recovery and provider 
     return res.status;
   };
   for(const url of ["/v1/privacy/context-preview","/v1/ai/session-memory-preview","/v1/ai/attempt-status",
-    "/v1/ai/reply","/v1/ai/reply-recovery","/v1/ai/session-memory-reply","/v1/privacy/context-consent?x=1","/v1/ai/diagnostics"]){
+    "/v1/ai/reply","/v1/ai/reply-recovery","/v1/ai/session-memory-reply","/v1/privacy/context-consent?x=1","/v1/privacy/session-directory?x=1","/v1/ai/diagnostics"]){
     assert.equal(await probe(url),404,url);assert.equal(await probe(url,"OPTIONS"),404,url);
   }
   assert.deepEqual(seen,[]);
   assert.equal(await probe("/healthz","GET"),204);
-  for(const url of ["/v1/privacy/context-consent","/v1/privacy/session-deletion","/v1/ai/goal-acceptance"]){
+  for(const url of ["/v1/privacy/context-consent","/v1/privacy/session-deletion","/v1/ai/goal-acceptance","/v1/privacy/session-directory"]){
     assert.equal(await probe(url),204);assert.equal(await probe(url,"OPTIONS"),204);
     assert.equal(await probe(url,"GET"),404);
   }
-  assert.equal(seen.length,7);
+  assert.equal(seen.length,9);
   console.log("C1_S3_PROTOTYPE_HOSTED_LAUNCH_CONTRACT_PASS");
 });
 
@@ -835,20 +835,20 @@ test("synthetic AI candidate exposes recovery and approved memory only, not lega
     return res.status;
   }
   for(const url of ["/v1/ai/reply","/v1/ai/provider-diagnostics","/v1/privacy/context-preview",
-    "/v1/ai/reply-recovery?x=1","/v1/ai/session-memory-reply/","/v1/ai/unknown"]){
+    "/v1/ai/reply-recovery?x=1","/v1/ai/session-memory-reply/","/v1/privacy/session-directory/","/v1/ai/unknown"]){
     assert.equal(await probe(url),404,url);
     assert.equal(await probe(url,"OPTIONS"),404,url);
   }
   assert.deepEqual(seen,[]);
   assert.equal(await probe("/healthz","GET"),204);
-  for(const url of ["/v1/privacy/session-deletion","/v1/privacy/context-consent","/v1/ai/goal-acceptance",
+  for(const url of ["/v1/privacy/session-deletion","/v1/privacy/context-consent","/v1/ai/goal-acceptance","/v1/privacy/session-directory",
     "/v1/ai/diagnostics","/v1/ai/attempt-status","/v1/ai/reply-recovery",
     "/v1/ai/session-memory-preview","/v1/ai/session-memory-reply"]){
     assert.equal(await probe(url),204,url);
     assert.equal(await probe(url,"OPTIONS"),204,url);
     assert.equal(await probe(url,"GET"),404,url);
   }
-  assert.equal(seen.length,17);
+  assert.equal(seen.length,19);
   console.log("C1_S3_SYNTHETIC_AI_HTTP_BOUNDARY_PASS");
 });
 

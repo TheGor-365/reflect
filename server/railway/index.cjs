@@ -594,15 +594,18 @@ function createRuntime({ profile = "legacy", prototypeOptions = null } = {}) {
 // No environment or credential access in the dispatcher. Privacy route
 // composition can be verified without enabling AI or loading provider secrets.
 function createRuntimeDispatcher({ aiRoute, consentRoute = null, previewRoute = null,
-  memoryPreviewRoute = null, deletionRoute = null, goalRoute = null, accountDeletionRoute = null }) {
+  memoryPreviewRoute = null, deletionRoute = null, goalRoute = null, accountDeletionRoute = null, directoryRoute = null }) {
   if (typeof aiRoute !== "function" ||
-      ![consentRoute, previewRoute, memoryPreviewRoute, deletionRoute, goalRoute, accountDeletionRoute].every(
+      ![consentRoute, previewRoute, memoryPreviewRoute, deletionRoute, goalRoute, accountDeletionRoute, directoryRoute].every(
         route => route === null || typeof route === "function")) {
     throw Error("invalid runtime routes");
   }
   return (req, res) => {
     if (accountDeletionRoute && ["/v1/privacy/account-deletion","/v1/privacy/account-deletion/status"].includes(req.url)) {
       return accountDeletionRoute(req,res);
+    }
+    if (directoryRoute && req.url === "/v1/privacy/session-directory") {
+      return directoryRoute(req,res);
     }
     if (deletionRoute && req.url === "/v1/privacy/session-deletion") {
       return deletionRoute(req, res);
@@ -736,7 +739,7 @@ function isSyntheticAiLaunchApproval(value){
 }
 // No Admin preview/recovery egress via direct HTTP requests in the hosted
 // isolated profile. Preserve the in-process test composition and legacy CLI.
-const PROTOTYPE_HOSTED_ROUTES=Object.freeze(["/v1/privacy/session-deletion","/v1/privacy/context-consent","/v1/ai/goal-acceptance"]);
+const PROTOTYPE_HOSTED_ROUTES=Object.freeze(["/v1/privacy/session-directory","/v1/privacy/session-deletion","/v1/privacy/context-consent","/v1/ai/goal-acceptance"]);
 function createPrototypeHostedListener(dispatch) {
   return createHostedRouteBoundary(dispatch,PROTOTYPE_HOSTED_ROUTES);
 }

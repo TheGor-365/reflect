@@ -43,7 +43,7 @@ test("candidate default off and strict staging metadata",()=>{
 });
 test("explicit runtime profile registers exact routes and preflight does not touch owner data",async()=>{
  const {opts,reads,writes}=fixture();const dispatch=createRuntime({profile:PROTOTYPE_RUNTIME_PROFILE,prototypeOptions:opts});
- for(const path of ["/v1/ai/reply","/v1/ai/reply-recovery","/v1/ai/session-memory-reply","/v1/ai/attempt-status","/v1/privacy/context-consent","/v1/privacy/context-preview","/v1/ai/session-memory-preview","/v1/ai/goal-acceptance","/v1/privacy/session-deletion"]){
+ for(const path of ["/v1/ai/reply","/v1/ai/reply-recovery","/v1/ai/session-memory-reply","/v1/ai/attempt-status","/v1/privacy/context-consent","/v1/privacy/context-preview","/v1/ai/session-memory-preview","/v1/ai/goal-acceptance","/v1/privacy/session-deletion","/v1/privacy/session-directory"]){
   assert.equal((await request(dispatch,path)).status,204,path);
   assert.equal((await request(dispatch,path+"?x=1")).status,404,path);
   assert.equal((await request(dispatch,path,{requestOrigin:"https://example.invalid"})).status,403,path);
@@ -56,6 +56,8 @@ test("explicit runtime profile provider remains disabled and cross-route token r
  assert.equal(first.status,503);assert.equal(first.body.error,"provider-disabled");
  const replay=await request(dispatch,"/v1/privacy/session-deletion",{method:"POST",body:{confirmed:true,sessionId:"session-fixture"}});
  assert.equal(replay.status,401);assert.deepEqual(replay.body,{error:"unauthenticated"});
+ const directoryReplay=await request(dispatch,"/v1/privacy/session-directory",{method:"POST",body:{after:null}});
+ assert.equal(directoryReplay.status,401);assert.deepEqual(directoryReplay.body,{error:"unauthenticated"});
  assert.equal(writes.length,1);assert.match(writes[0],/appCheckReplayTokens/);
  assert.ok(reads.every(path=>path.includes("appCheckReplayTokens")));
 });
@@ -65,7 +67,8 @@ test("revoked account blocked from goal, receipt and session deletion routes",as
  const cases=[
  ["/v1/ai/goal-acceptance",{sessionId:"s1",sourceTurnId:"user-request-fixture-0001",assistantTurnId:"assistant-request-fixture-0001",candidateIndex:0,confirmed:true,goalTitle:"Synthetic",goalPurpose:"",goalStep:"Step",goalCriteria:"Criteria"}],
  ["/v1/ai/attempt-status",{}],
- ["/v1/privacy/session-deletion",{confirmed:true,sessionId:"session-fixture"}]
+ ["/v1/privacy/session-deletion",{confirmed:true,sessionId:"session-fixture"}],
+ ["/v1/privacy/session-directory",{after:null}]
  ];
  for(const [i,[path,body]] of cases.entries()){
   const result=await request(dispatch,path,{method:"POST",body,token:"synthetic-app-check-token-revoked-"+i});

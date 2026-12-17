@@ -15,7 +15,7 @@ const {createPreviewHttpListener}=require("../privacy/contextPreviewHttp.cjs");
 const {createSessionMemoryAdapter}=require("../ai/sessionMemory.cjs");
 const {createSessionMemoryPreviewHttpListener}=require("../ai/sessionMemoryPreviewHttp.cjs");
 const {createGoalAcceptanceComposition}=require("../ai/goalAcceptanceComposition.cjs");
-const {createSessionDeletionComposition}=require("../privacy/provenanceRetentionDeletionHttp.cjs");
+const {createSessionDeletionComposition,createSessionDirectoryComposition}=require("../privacy/provenanceRetentionDeletionHttp.cjs");
 function composeAccountRuntime({locallyEnabled=false,projectId,appId,origin,db,auth,appCheck,deleteField,provenance,clock=Date.now}={},fixture=null,accountDeletionRoute=null){
  if(typeof locallyEnabled!=="boolean")throw Error("unsafe-runtime-candidate");
  if(!locallyEnabled)return null;
@@ -47,8 +47,9 @@ function composeAccountRuntime({locallyEnabled=false,projectId,appId,origin,db,a
  const memoryPreviewRoute=createSessionMemoryPreviewHttpListener({...aiTrust,rateLimit:uid=>quota.consume(uid),preview:args=>memory.preview(args)});
  const goalRoute=createGoalAcceptanceComposition({...shared,...aiTrust,locallyEnabled:true,provenance});
  const deletionRoute=createSessionDeletionComposition({...shared,locallyEnabled:true,isolateDerivedMemory:true,deleteField,verifyAuth,verifyAppCheck,authorizeAccount:trust.authorizePrivacyAccount});
+ const directoryRoute=createSessionDirectoryComposition({...shared,locallyEnabled:true,deleteField,verifyAuth,verifyAppCheck,authorizeAccount:trust.authorizePrivacyAccount});
  const aiRoute=createRequestListener({...aiTrust,requireDeliveryActive:createProviderOwnerCheck(shared),ready:()=>true,allowProvider:providerAvailable,checkRuntime:async()=>providerAvailable()&&(await db.doc("_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai").get()).data()?.enabled===true,checkProvider:async()=>"provider-disabled",...handlers,handleContextReply,contextReplyEnabled:true,attemptRecoveryEnabled:true,handleAttemptStatus:(data,uid)=>recovery.status({...validateStatusBody(data),uid})});
- return createRuntimeDispatcher({aiRoute,consentRoute,previewRoute,memoryPreviewRoute,goalRoute,deletionRoute,accountDeletionRoute});
+ return createRuntimeDispatcher({aiRoute,consentRoute,previewRoute,memoryPreviewRoute,goalRoute,deletionRoute,accountDeletionRoute,directoryRoute});
 }
 function createAccountRuntimeCandidate(options){
  return composeAccountRuntime(options);
