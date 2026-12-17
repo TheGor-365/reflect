@@ -839,3 +839,10 @@ Full historical evidence and superseded plans are preserved verbatim at immutabl
 - No browser interaction, AI request, edit, deletion, deployment or data mutation occurred. The connected Browser action available in this chat is read-only.
 - **Do not repeat passive browser inspection.** The only remaining owner acceptance is to navigate from Diary via the existing source action, verify the same four messages, reload once, and capture the post-reload screenshot. Until then A6/C1.4 remains the sole active item; do not advance CURRENT to C1-S3 or claim this gate closed.
 
+
+
+## 2026-12-17 — A6/C1.4 Diary source panel — scoped PASS
+
+- 2026-12-17 owner screenshots (Diary, 18:00/18:01 local display) and matching read-only browser context confirm the 12 Dec Diary card, latest Reflect projection, expanded original question and source/history panel, `Сохранённый сеанс · 4 сообщений`, separated user/Reflect text, and available `Открыть беседу` / `Путь сеанса` actions. This closes the visible Diary source-panel check only; not evidence of source-action execution, stored ID equality or reload persistence.
+- Evidence source: two owner screenshots supplied in the current conversation, corroborated by connected read-only Diary context. No raw personal transcript or screenshot committed. The earlier Sessions view with four entries is already accepted; no repeat inspection needed.
+- Remaining: actual source-button navigation and post-reload persistence. Overall A6/C1.4 remains PARTIAL. No AI request or data mutation performed; no new deployment. Do not advance to C1-S3 until remaining browser acceptance is resolved.
