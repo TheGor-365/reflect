@@ -1,7 +1,8 @@
 // C1-S3: owner-operated, one POST from the already authenticated Reflect staging page.
 // Source: d2586a8 frontend / 30abb194 backend. No rebuild, no app mutation,
 // no session IDs, account ID, bearer/App Check token or raw response printed.
-// On a blocked or ambiguous dispatch, stop and correlate logs before any retry.
+// 2026-12-21: live SDK binding accepted; separate Auth and limited-use App Check diagnostics.
+// One diagnostic attempt per page. On failure/ambiguous dispatch stop and correlate logs.
 (async () => {
   let stage = "origin";
   const guard = Symbol.for("reflect.c1s3.directoryProbe.dispatched");
@@ -62,17 +63,56 @@
       user && typeof user.getIdToken === "function");
     console.log("SDK_BINDING_PASS");
 
-    stage = "tokens";
+    // Separate the two SDK calls so a failure identifies the precise boundary.
+    // No forced refresh, bypass, debug token, token printing, or automatic retry.
+    const attemptGuard = Symbol.for("reflect.c1s3.directoryProbe.tokenDiagnosticAttempt");
+    stage = "token-diagnostic-guard";
+    require(!globalThis[attemptGuard]);
+    globalThis[attemptGuard] = true;
+    const requestToken = async (label, invoke, valid) => {
+      const started = performance.now();
+      let timeout;
+      try {
+        const result = await Promise.race([
+          Promise.resolve().then(invoke),
+          new Promise((_, reject) => {
+            timeout = setTimeout(() => reject(Object.assign(new Error("timeout"), {
+              code: "probe/timeout"
+            })), 60000);
+          })
+        ]);
+        if (!valid(result)) throw Object.assign(new Error("invalid"), {
+          code: "probe/invalid-result"
+        });
+        console.log(label + "_PASS", "elapsed_ms:", Math.round(performance.now() - started));
+        return result;
+      } catch (error) {
+        const code = typeof error?.code === "string" &&
+          /^(?:auth|appCheck|app-check|probe)\/[a-z0-9-]{1,80}$/.test(error.code)
+          ? error.code : "unclassified";
+        const status = error?.customData?.httpStatus;
+        console.log(label + "_BLOCKED", "code:", code, "elapsed_ms:",
+          Math.round(performance.now() - started));
+        if (Number.isInteger(status) && status >= 100 && status <= 599)
+          console.log(label + "_HTTP_STATUS:", status);
+        throw new Error("blocked");
+      } finally {
+        if (timeout !== undefined) clearTimeout(timeout);
+      }
+    };
+    stage = "auth-token";
+    const idToken = await requestToken("AUTH_TOKEN", () => user.getIdToken(),
+      value => typeof value === "string" && value.length > 0);
+    stage = "auth-identity";
+    require(auth.currentUser === user && !globalThis[guard]);
+    stage = "app-check-token";
+    const attestation = await requestToken("APP_CHECK_TOKEN", () => getLimitedUseToken(appCheck),
+      value => typeof value?.token === "string" && value.token.length > 0);
+    stage = "dispatch-admission";
+    require(auth.currentUser === user && !globalThis[guard]);
+    // Start the HTTP deadline only after both asynchronous SDK calls succeed.
     const controller = new AbortController();
     timer = setTimeout(() => controller.abort(), 15000);
-    // Existing Firebase SDK; the limited-use attestation is fresh for this single request.
-    const [idToken, attestation] = await Promise.all([
-      user.getIdToken(), getLimitedUseToken(appCheck)
-    ]);
-    require(!controller.signal.aborted && auth.currentUser === user &&
-      typeof idToken === "string" && idToken.length > 0 &&
-      typeof attestation?.token === "string" && attestation.token.length > 0 &&
-      !globalThis[guard]);
 
     stage = "dispatch";
     globalThis[guard] = true;
