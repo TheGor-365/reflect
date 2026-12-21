@@ -1041,3 +1041,7 @@ Full historical evidence and superseded plans are preserved verbatim at immutabl
 
 ### 2026-12-21 — C1-S3 live Session Directory Rules identity CLOSED
 - Owner terminal read-only Firebase API: AUTH PASS; live cloud.firestore ruleset `projects/reflect-ai-staging/rulesets/85e38c2c-409b-4c76-b5d0-7263aaf5d9e3`; single-source SHA256 `9f81193c3dd0a2b3d0d14f1e9557048f2ea6ba9c06bb0098c265470cfcaffd7b` matches pinned candidate; second release pointer unchanged; RULES_HASH PASS, LIVE_RULES_VERIFIED. Owner terminal evidence, not independent agent API access. Rules publication and readback CLOSED; no repeat absent changed boundary. Next exact prepared Hosting-only publication, public bytes and affected hosted lifecycle; no production or cleanup worker activation.
+
+
+### 2026-12-21 — C1-S3 Session Directory Hosting publication CLOSED
+- Owner terminal: exact prepared artifact `/tmp/reflect-directory-owner-oGaHhD`, Hosting-only deploy to `reflect-ai-staging`, seven dist files, upload complete, version finalized, release complete, Deploy complete. Initial Authentication Error warning did not prevent successful publication; cause unverified. No repeat deploy or reauthentication absent actual blocker. Hosting version ID not printed; public decoded byte verification and affected browser lifecycle remain open. Owner terminal evidence, not independent agent HTTP verification.
