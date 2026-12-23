@@ -110,6 +110,28 @@ function createContextConsentStore({ db, projectId, clock = Date.now, accountFen
     return db.doc(`_reflectAiPrivate/${NAMESPACE}/contextConsentQuotas/${uid}`);
   }
 
+  // Historical owner-memory erasure used two durable markers. Either one
+  // blocks an explicit external-source history grant, even when a legacy
+  // erasure operation left only one marker. Never repair or clear them here.
+  // Ordinary same-session context is a distinct policy in sessionMemory.
+  async function requireNoLegacyMemoryErasure(tx, uid) {
+    let privateFence, publicFence;
+    try {
+      privateFence = await tx.get(db.doc(
+        `_reflectAiPrivate/${NAMESPACE}/memoryErasureFences/${uid}`
+      ));
+      publicFence = await tx.get(db.doc(
+        `artifacts/${NAMESPACE}/users/${uid}/memoryControl/erasure`
+      ));
+    } catch { fail("unavailable"); }
+    if (privateFence?.exists === true || publicFence?.exists === true) {
+      fail("permission-denied");
+    }
+    if (privateFence?.exists !== false || publicFence?.exists !== false) {
+      fail("unavailable");
+    }
+  }
+
   // The secure session deletion transaction writes this permanent marker
   // atomically with source removal. A stale grant must not regain access if
   // the same session ID is accidentally restored by a privileged writer.
@@ -134,6 +156,8 @@ function createContextConsentStore({ db, projectId, clock = Date.now, accountFen
     // individually revoked record; keep the tombstone, do not delete it.
     return db.runTransaction(async tx => {
       await requireActive(tx,cmd.uid);
+      // Revoking an existing grant remains available after memory erasure.
+      if (cmd.action === "grant") await requireNoLegacyMemoryErasure(tx, cmd.uid);
       const currentSnapshot = await tx.get(recordRef);
       const existing = currentSnapshot.exists ? currentSnapshot.data() : null;
 
@@ -219,6 +243,7 @@ function createContextConsentStore({ db, projectId, clock = Date.now, accountFen
         scope !== SCOPE || !safeTime(clock()) || typeof tx?.get !== "function") return false;
     try {
       await requireActive(tx,uid);
+      await requireNoLegacyMemoryErasure(tx, uid);
       const doc=await tx.get(privateGrantRef(uid,grantId));
       if (!doc.exists || !isActiveContextGrant(doc.data(),{
         uid,grantId,sourceId,scope,nowMs:clock()
@@ -242,6 +267,7 @@ function createContextConsentStore({ db, projectId, clock = Date.now, accountFen
       .where("status", "==", "active").limit(100);
     return db.runTransaction(async tx => {
       await requireActive(tx,uid);
+      await requireNoLegacyMemoryErasure(tx, uid);
       const snap = await tx.get(query());
       // Prefer an explicit failure over an incomplete consent ledger.
       if (snap.size >= 100) fail("resource-exhausted");

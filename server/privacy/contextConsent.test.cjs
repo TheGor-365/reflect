@@ -25,6 +25,11 @@ const sessionPath = (uid = UID, id = SESSION) =>
   `artifacts/${NAMESPACE}/users/${uid}/sessions/${id}`;
 const markerPath = (uid = UID, id = SESSION) =>
   `_reflectAiPrivate/${NAMESPACE}/attemptOwners/${uid}/sessions/${id}`;
+const privateMemoryFence = (uid = UID) =>
+  `_reflectAiPrivate/${NAMESPACE}/memoryErasureFences/${uid}`;
+const publicMemoryFence = (uid = UID) =>
+  `artifacts/${NAMESPACE}/users/${uid}/memoryControl/erasure`;
+const memoryFenceReads = [privateMemoryFence(), publicMemoryFence()];
 const quotaPath = (uid = UID) =>
   `_reflectAiPrivate/${NAMESPACE}/contextConsentQuotas/${uid}`;
 
@@ -134,7 +139,7 @@ test("missing session does not create private access or read transcript data", a
   await assert.rejects(() => api.execute(grant(), principal()),
     { code: "not-found" });
   assert.equal(store.created.length, 0);
-  assert.deepEqual(store.reads, [grantPath(), sessionPath()]);
+  assert.deepEqual(store.reads, [...memoryFenceReads, grantPath(), sessionPath()]);
 });
 
 test("explicit session-specific grant writes only a private 15-minute record", async () => {
@@ -347,10 +352,10 @@ test("active owner checks and lists in fenced transactions, foreign fence irrele
  await api.execute(grant(),principal());
  store.reads.length=0;
  assert.equal(await api.check(checkInput),true);
- assert.deepEqual(store.reads,[fencePath(UID),grantPath(),markerPath()]);
+ assert.deepEqual(store.reads,[fencePath(UID),...memoryFenceReads,grantPath(),markerPath()]);
  store.reads.length=0;
  assert.deepEqual(await api.list(principal()),{grants:[{grantId:GRANT,sourceId:SESSION,scope:SCOPE,expiresAtMs:START+TTL_MS}]});
- assert.deepEqual(store.reads,[fencePath(UID),"query:_reflectAiPrivate/"+NAMESPACE+"/contextGrants/"+UID+"/grants",markerPath()]);
+ assert.deepEqual(store.reads,[fencePath(UID),...memoryFenceReads,"query:_reflectAiPrivate/"+NAMESPACE+"/contextGrants/"+UID+"/grants",markerPath()]);
  await api.execute(revoke(),principal());
  assert.equal(await api.check(checkInput),false);
 });
@@ -413,4 +418,50 @@ test("malformed historical source guards deny grant issue, replay, check and lis
   assert.equal((await api.execute(grant(),principal())).status,"active");
   store.state.set(markerPath(),{});
   assert.deepEqual(await api.execute(revoke(),principal()),{status:"revoked"});
+});
+
+test("legacy private or public memory erasure marker blocks external-source grants, replay, check and list", async () => {
+  for (const markers of [[privateMemoryFence()], [publicMemoryFence()], memoryFenceReads]) {
+    const {store,api} = build({accountFenceEnabled:true});
+    store.state.set(sessionPath(), {});
+    store.state.set(sessionPath(OTHER_UID), {});
+    await api.execute(grant(),principal());
+    await api.execute(grant(),principal(OTHER_UID));
+    for (const marker of markers) store.state.set(marker, {malformed:true});
+    const before = structuredClone(store.state);
+    await assert.rejects(api.execute(grant({grantId:"grant-after-erasure-0001"}),principal()), {code:"permission-denied"});
+    await assert.rejects(api.execute(grant(),principal()), {code:"permission-denied"});
+    assert.equal(await api.check(checkInput),false);
+    assert.equal(await store.db.runTransaction(tx=>api.checkInTransaction(tx,checkInput)),false);
+    await assert.rejects(api.list(principal()), {code:"permission-denied"});
+    assert.deepEqual(store.state,before);
+    assert.equal(await api.check({...checkInput,uid:OTHER_UID}),true);
+    assert.equal((await api.list(principal(OTHER_UID))).grants.length,1);
+    assert.deepEqual(await api.execute(revoke(),principal()),{status:"revoked"});
+    assert.deepEqual(await api.execute(revoke(),principal()),{status:"revoked"});
+    assert.equal(store.state.get(quotaPath()).issuedCount,1);
+    for (const marker of markers) assert.deepEqual(store.state.get(marker),{malformed:true});
+  }
+});
+
+test("legacy fence reads fail closed, redact storage errors and preserve revoke", async () => {
+  for (const readFailure of [true,false]) {
+    const {store,api}=build();
+    store.state.set(sessionPath(),{});
+    await api.execute(grant(),principal());
+    const run=store.db.runTransaction.bind(store.db);
+    store.db.runTransaction=fn=>run(tx=>fn({...tx,get:async ref=>{
+      if (ref.path===publicMemoryFence()) {
+        if(readFailure) throw Error("private storage error");
+        return {exists:undefined};
+      }
+      return tx.get(ref);
+    }}));
+    const before=structuredClone(store.state);
+    await assert.rejects(api.execute(grant(),principal()),{code:"unavailable"});
+    assert.equal(await api.check(checkInput),false);
+    await assert.rejects(api.list(principal()),{code:"unavailable"});
+    assert.deepEqual(store.state,before);
+    assert.deepEqual(await api.execute(revoke(),principal()),{status:"revoked"});
+  }
 });
