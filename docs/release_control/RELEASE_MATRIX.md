@@ -5,6 +5,7 @@
 | Scope | Accepted evidence | Boundary |
 |---|---|---|
 | C0 governance | PR141 merged f29aa505; preserved active PR140 | Local unique worktree preservation/release manifest remain C1-RC |
+| C0.7 canonical main and preservation (2026-12-23) | Owner terminal `BACKUP_VERIFIED=YES`, 11 worktrees, 3 restored Git bundles, 18 SHA-256-verified files, fresh remote mirror, no missing local ref objects. GitHub connector readback `main` fast-forward b3a72c2→cdc738f87d83898864f9af4613a8446a2396ec76, 2,529 commits, no force; exact baseline 18/18 active CI PASS, H0 skipped. | All original refs retained. 24 divergent remote tips and two private dirty worktree archives preserved, selective semantic recovery pending. Railway deployment f48289ef remains 30abb194 SUCCESS; only release-control docs/evidence differ. No runtime change, production launch or cloud-data backup claim. |
 | S1 | Synthetic diary persistence/owner isolation accepted in prior CURRENT; browser 47650878373 on fb0f1d7b green | Not actual hosted runtime |
 | S2 | b31e7e6e, [47640451071](https://github.com/TheGor-365/reflect/actions/runs/47640451071), six linked intellectual cycle markers incl C1_S2_SYNTHETIC_INTELLECTUAL_CYCLE_PASS | Synthetic provider; deployed smoke separate |
 | S5 | 8425a16a, [47634068456](https://github.com/TheGor-365/reflect/actions/runs/47634068456), 12 generic-dialog focus variants, 124 PNG archive 15981381515 inspected scoped evidence | No repeat visual redesign/matrix unless impacted or final RC |
