@@ -225,3 +225,20 @@ test('C1 return holds the owner fence and suppresses stale completion after seal
   expect(drained).toBe(true);
   expect(screen.queryByText(/не отправлялось Grok/)).not.toBeInTheDocument();
 });
+
+test('focuses only the exact saved owner observation without write or AI dispatch',()=>{
+  const visit={id:'v1',type:'return-check-in',author:'user',text:'Точное наблюдение'};
+  const other={id:'v2',type:'return-check-in',author:'user',text:'Другая запись'};
+  const session={...props.session,returnCheckIns:[other,visit]};
+  const view=render(<SessionReturnCheckIn {...props} session={session}
+    expanded requestId={1} requestedReturnId="v1"/>);
+  expect(screen.getByText(visit.text).closest('article')).toHaveFocus();
+  expect(saveSessionReturn).not.toHaveBeenCalled();
+  view.rerender(<SessionReturnCheckIn {...props} session={session}
+    expanded requestId={2} requestedReturnId="v2"/>);
+  expect(screen.getByText(other.text).closest('article')).toHaveFocus();
+  view.rerender(<SessionReturnCheckIn {...props} session={session}
+    expanded requestId={3} requestedReturnId="absent"/>);
+  expect(screen.getByText(other.text).closest('article')).toHaveFocus();
+  expect(saveSessionReturn).not.toHaveBeenCalled();
+});

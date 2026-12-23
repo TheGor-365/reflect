@@ -448,7 +448,31 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
   };
 
   const openJourneySource = (ref) => {
-    if (!ref || !sessions.some(session => session.id === ref.sessionId)) return;
+    const session = ref && sessions.find(record => record.id === ref.sessionId);
+    if (!session) return;
+    if (ref.kind === 'return') {
+      const matches = Array.isArray(session.returnCheckIns)
+        ? session.returnCheckIns.filter(entry => entry?.id === ref.returnId) : [];
+      if (userId && typeof ref.returnId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(ref.returnId) &&
+          matches.length === 1 && matches[0].author === 'user' &&
+          matches[0].type === 'return-check-in' &&
+          typeof matches[0].text === 'string' && matches[0].text.trim()) {
+        setExplicitLibraryOwner(null);
+        setFocusTurnId(null);
+        setSessionLibraryRequested(false);
+        setCurrentSessionId(session.id);
+        setReturnGoalIntent(previous => ({
+          userId, sessionId: session.id, returnId: ref.returnId,
+          requestId: (previous?.requestId || 0) + 1
+        }));
+        navigateToTab('sessions');
+      } else {
+        // Stale/ambiguous source: open the owner-scoped session without
+        // silently substituting a different observation.
+        selectSession(session.id);
+      }
+      return;
+    }
     if (ref.kind === 'goal') {
       // The selected owner-scoped goal must belong to the displayed session.
       if (!goals.some(goal => goal.id === ref.goalId &&
@@ -577,9 +601,9 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
         />;
       case 'dashboard':
         return <Dashboard sessions={sessions} goals={goals} userId={userId} replyIdentityEnabled={sessionMemoryReplyUiEnabled}
-          diaryNotes={diaryNotes}
+          diaryNotes={diaryNotes} moods={moods}
           onOpenGoal={openDashboardGoal}
-          onOpenSession={selectSession}
+          onOpenSession={selectSession} onOpenReturn={openJourneySource}
           onOpenJourney={id => {
             if (id && sessions.some(session => session.id === id)) setCurrentSessionId(id);
             navigateToTab('sessionSchema');

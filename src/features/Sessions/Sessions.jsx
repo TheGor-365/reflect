@@ -991,6 +991,8 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                 session={activeSession} userId={userId} goals={goals}
                 requestedGoalId={returnGoalIntent?.sessionId === activeSession.id &&
                   returnGoalIntent?.userId === userId ? returnGoalIntent.goalId : null}
+                requestedReturnId={returnGoalIntent?.sessionId === activeSession.id &&
+                  returnGoalIntent?.userId === userId ? returnGoalIntent.returnId : null}
                 requestId={returnGoalIntent?.requestId || null}
                 onAnalyzeGoal={AI_SESSION_ENABLED && sessionMemoryReplyUiEnabled && railwayAiRecoveryEnabled ? analyzeLinkedGoal : undefined}
                 analysisDisabled={isLoading || modeChangePending || effectiveSessionMode === null || !ownerContext?.sessionContextEnabled || activeSession.sessionContextEnabled === false}

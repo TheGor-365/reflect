@@ -22,15 +22,15 @@ const goalDue=day=>day?new Intl.DateTimeFormat('ru-RU',{
 
 /** A quiet activity overview sourced only from explicitly stored objects. */
 export default function Dashboard({
-  sessions=[],goals=[],diaryNotes=[],onOpenGoal,onOpenSession,
+  sessions=[],goals=[],diaryNotes=[],moods=[],onOpenGoal,onOpenSession,onOpenReturn,
   onOpenJourney,onOpenMindspace,onOpenDiary,onOpenDiaryNote,onNewSession,
   onOpenRecommendations,nowMs,userId,replyIdentityEnabled=false
 }){
   const identityContext={sessions,userId,enabled:replyIdentityEnabled};
   const [days,setDays]=useState(7);
   const snapshot=useMemo(()=>buildDashboardSnapshot({
-    sessions,goals,diaryNotes,days,nowMs
-  }),[sessions,goals,diaryNotes,days,nowMs]);
+    sessions,goals,diaryNotes,moods,days,nowMs
+  }),[sessions,goals,diaryNotes,moods,days,nowMs]);
   const inbox=useMemo(()=>buildRecommendationInbox(sessions),[sessions]);
   const waitingRecommendation=inbox.recommendations.find(item=>
     item.status==='pending'&&!isArchivedRecommendation(item));
@@ -40,8 +40,8 @@ export default function Dashboard({
       waitingRecommendation.challengedCount > 0 ||
       waitingRecommendation.unknowns.length > 0));
   const maxCount=Math.max(1,...snapshot.activity.map(day=>day.total));
-  const hasAny=sessions.length>0||goals.length>0||diaryNotes.length>0;
-  const archivedOnly=hasAny && !diaryNotes.length &&
+  const hasAny=sessions.length>0||goals.length>0||diaryNotes.length>0||snapshot.hasMoodEntries;
+  const archivedOnly=(sessions.length>0||goals.length>0) && !diaryNotes.length && !snapshot.hasMoodEntries &&
     !sessions.some(item=>!isArchivedRecord(item)) &&
     !goals.some(item=>!isArchivedRecord(item));
   const hasPeriodEvents=snapshot.eventCounts.total>0;
@@ -182,12 +182,13 @@ export default function Dashboard({
                   <p><strong>{snapshot.eventCounts.acceptedDecisions}</strong> принятых решений</p>
                   <p><strong>{snapshot.eventCounts.returns}</strong> возвращений к темам</p>
                   <p><strong>{snapshot.eventCounts.diaryEntries}</strong> собственных записей</p>
+                  <p><strong>{snapshot.eventCounts.moodEntries}</strong> Отметки настроения</p>
                 </div>
                 <div className="reflect-dashboard-activity-chart" role="img"
                   aria-label={`Активность за ${days} дней: ${snapshot.eventCounts.total} сохранённых событий. По одному столбцу на календарный день.`}>
                   {snapshot.activity.map(day=>(
                     <div className="reflect-dashboard-activity-day" key={day.day}
-                      title={`${day.day}: решений ${day.decisions}, возвращений ${day.returns}, записей ${day.notes}`}>
+                      title={`${day.day}: решений ${day.decisions}, возвращений ${day.returns}, записей ${day.notes}, отметок настроения ${day.moods}`}>
                       <div className="reflect-dashboard-activity-barbox">
                         <div className="reflect-dashboard-activity-bar"
                           style={{height:`${Math.max(0,Math.round(100*day.total/maxCount))}%`}}/>
@@ -210,7 +211,7 @@ export default function Dashboard({
                 <div>
                   <dt>Период и источники</dt>
                   <dd>Календарные дни UTC. Считаются только сохранённые решения,
-                    наблюдения и записи дневника с датой. Не оценивается психическое здоровье.</dd>
+                    наблюдения, записи дневника и отметки настроения с датой. Не оценивается психическое здоровье.</dd>
                 </div>
                 {!hasPeriodEvents&&(
                   <div>
@@ -245,8 +246,10 @@ export default function Dashboard({
                       </small>
                       <p className="reflect-session-last-identity"><ReflectContentIcon kind="return" size={16}/>Ваше наблюдение</p>
                       <p>{item.text}</p>
-                      {onOpenSession&&<button type="button"
-                        onClick={()=>onOpenSession(item.sessionId)}>Открыть сеанс</button>}
+                      {onOpenReturn&&item.sourceRef?.kind==='return'?<button type="button"
+                        onClick={()=>onOpenReturn(item.sourceRef)}>Открыть наблюдение</button>:
+                        onOpenSession&&<button type="button"
+                          onClick={()=>onOpenSession(item.sessionId)}>Открыть сеанс</button>}
                     </li>
                   ))}
                 </ul>

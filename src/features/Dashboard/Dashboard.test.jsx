@@ -201,3 +201,27 @@ test('A6 dashboard proposal checks its own source only on explicit request',asyn
  await verifyIdentity();
  expect(screen.getByText(/Сведения относятся к исходному ответу/)).toBeInTheDocument();
 });
+
+it('shows actual mood-only history without an empty-account claim or a mental-health score',()=>{
+  render(<Dashboard nowMs={nowMs} moods={[
+    {id:'mood-new',mood:'content',createdAt:at('2026-11-12T11:00:00Z')},
+    {id:'mood-old',mood:'sad',createdAt:at('2026-10-22T12:00:00Z')}
+  ]}/>);
+  expect(screen.queryByText('Ваше пространство пока пусто')).not.toBeInTheDocument();
+  expect(screen.getByText('Отметки настроения')).toHaveTextContent('1 Отметки настроения');
+  expect(screen.getByRole('img',{name:/Активность за 7 дней: 1/})).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button',{name:'30 дней'}));
+  expect(screen.getByText('Отметки настроения')).toHaveTextContent('2 Отметки настроения');
+  expect(screen.getByRole('img',{name:/Активность за 30 дней: 2/})).toBeInTheDocument();
+});
+
+it('opens the exact saved return observation where an owner-scoped source handler exists',()=>{
+  const onOpenReturn=vi.fn(),onOpenSession=vi.fn();
+  render(<Dashboard sessions={sessions} nowMs={nowMs}
+    onOpenReturn={onOpenReturn} onOpenSession={onOpenSession}/>);
+  fireEvent.click(screen.getByRole('button',{name:'Открыть наблюдение'}));
+  expect(onOpenReturn).toHaveBeenCalledExactlyOnceWith({
+    kind:'return',sessionId:'saved-session',returnId:'visit1'
+  });
+  expect(onOpenSession).not.toHaveBeenCalled();
+});

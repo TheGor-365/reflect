@@ -34,6 +34,7 @@ vi.mock('./components/layout/Sidebar', () => ({
     <button type="button" onClick={() => changeTab('sessions')}>Sessions nav</button>
     <button type="button" onClick={onOpenSessionLibrary}>All sessions nav</button>
     <button type="button" onClick={() => changeTab('recommendations')}>Recommendations nav</button>
+    <button type="button" onClick={() => changeTab('sessionSchema')}>Schema nav</button>
   </nav>
 }));
 vi.mock('./components/layout/Header', () => ({ default: () => null }));
@@ -58,7 +59,8 @@ vi.mock('./features/Goals/Goals', () => ({
 }));
 vi.mock('./features/Sessions/Sessions', () => ({
   default: ({ returnGoalIntent, currentSessionId,onSetArchived,libraryRequested }) =>
-    <div data-testid="session-intent" data-library-requested={String(libraryRequested)}>
+    <div data-testid="session-intent" data-library-requested={String(libraryRequested)}
+      data-return-id={returnGoalIntent?.returnId || ''}>
       {currentSessionId}|{returnGoalIntent?.goalId || 'none'}
       <button type="button" onClick={()=>onSetArchived('session1',false).catch(()=>{})}>Test restore session</button>
     </div>
@@ -68,7 +70,12 @@ vi.mock('./features/Recommendations/Recommendations', () => ({
     sessionId:'session1',assistantMessageId:'a1',index:0
   },true).catch(()=>{})}>Test archive recommendation</button>
 }));
-vi.mock('./features/SessionSchema/SessionSchema', () => ({ default: () => null }));
+vi.mock('./features/SessionSchema/SessionSchema', () => ({
+  default: ({onOpenSource}) => <>
+    <button onClick={()=>onOpenSource({kind:'return',sessionId:'saved-session',returnId:'saved-return'})}>Test saved return source</button>
+    <button onClick={()=>onOpenSource({kind:'return',sessionId:'saved-session',returnId:'not-present'})}>Test stale return source</button>
+  </>
+}));
 vi.mock('./components/common/Loader', () => ({
   default: () => <div data-testid="loading" />
 }));
@@ -537,3 +544,21 @@ for(const enabled of [false,true]){
   expect(await screen.findByTestId('ai-settings-content')).toHaveAttribute('data-auto-available',String(enabled));
  });
 }
+
+test('historical return navigation binds an exact owner-loaded observation and rejects a stale ID',async()=>{
+  getDoc.mockResolvedValue({exists:()=>true,data:()=>({name:'Demo'})});
+  useFirestore.mockImplementation(kind=>({
+    data:kind==='sessions'?[{id:'saved-session',returnCheckIns:[
+      {id:'saved-return',type:'return-check-in',author:'user',text:'Сохранённая запись'}
+    ]}]:[],loading:false,error:null
+  }));
+  render(<App/>);
+  fireEvent.click(await screen.findByRole('button',{name:'Schema nav'}));
+  fireEvent.click(screen.getByRole('button',{name:'Test saved return source'}));
+  expect(await screen.findByTestId('session-intent')).toHaveAttribute('data-return-id','saved-return');
+  expect(window.location.search).not.toContain('saved-return');
+  fireEvent.click(screen.getByRole('button',{name:'Schema nav'}));
+  fireEvent.click(screen.getByRole('button',{name:'Test stale return source'}));
+  expect(await screen.findByTestId('session-intent')).toHaveAttribute('data-return-id','');
+  expect(runTransaction).not.toHaveBeenCalled();
+});

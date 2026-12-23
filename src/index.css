@@ -3511,7 +3511,7 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
   color:var(--reflect-accent);border-color:var(--reflect-accent);
 }
 .reflect-dashboard-metrics {
-  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.65rem;
+  display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8.5rem),1fr));gap:.65rem;
 }
 .reflect-dashboard-metrics p {
   background:var(--reflect-bg);border:1px solid var(--reflect-border);

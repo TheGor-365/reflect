@@ -48,7 +48,7 @@ describe('PRODUCT-05 factual dashboard model',()=>{
   it('counts only explicit dated decisions, returns and authored notes',()=>{
     const d=buildDashboardSnapshot({sessions,goals,diaryNotes,days:7,nowMs:now});
     expect(d.eventCounts).toEqual({
-      acceptedDecisions:1,returns:1,diaryEntries:1,total:3
+      acceptedDecisions:1,returns:1,diaryEntries:1,moodEntries:0,total:3
     });
     expect(d.activity.map(day=>day.total).reduce((sum,n)=>sum+n,0)).toBe(3);
     expect(d.recentReturns).toHaveLength(1);
@@ -95,7 +95,7 @@ describe('PRODUCT-05 factual dashboard model',()=>{
       sessions:[past],goals:[],diaryNotes:[],nowMs:now
     });
     expect(d.eventCounts).toEqual({
-      acceptedDecisions:0,returns:1,diaryEntries:0,total:1
+      acceptedDecisions:0,returns:1,diaryEntries:0,moodEntries:0,total:1
     });
     expect(d.recentReturns).toHaveLength(2);
     expect(d.recentReturns[0].text).toBe('Читал два раза');
@@ -120,4 +120,27 @@ it('never reports more completed steps than valid steps for malformed legacy goa
     ]}],nowMs:now
   });
   expect(data.stepProgress).toEqual({done:1,total:1});
+});
+
+it('recovers dated owner mood counts in the existing UTC activity window, without scoring people',()=>{
+  const moods=[
+    {id:'m1',mood:'content',createdAt:time('2026-11-07T00:00:00Z')},
+    {id:'m1',mood:'content',createdAt:time('2026-11-07T00:00:00Z')},
+    {id:'m2',mood:'sad',createdAt:time('2026-11-13T10:00:00Z')},
+    {id:'m3',mood:'neutral',createdAt:time('2026-10-22T12:00:00Z')},
+    {id:'m4',mood:'happy'},
+    {id:'m5',mood:'anxious',createdAt:time('2026-11-13T10:01:00Z')},
+    {id:'m6',mood:'sad',createdAt:time('2026-11-12T12:00:00Z'),archivedAt:time('2026-11-12T13:00:00Z')},
+    {id:'m7',mood:'',createdAt:time('2026-11-12T12:00:00Z')},
+    {mood:'neutral',createdAt:time('2026-11-12T12:00:00Z')}
+  ];
+  const seven=buildDashboardSnapshot({moods,nowMs:now});
+  expect(seven.hasMoodEntries).toBe(true);
+  expect(seven.eventCounts).toEqual({
+    acceptedDecisions:0,returns:0,diaryEntries:0,moodEntries:2,total:2
+  });
+  expect(seven.activity[0]).toMatchObject({day:'2026-11-07',moods:1,total:1});
+  expect(seven.activity.at(-1)).toMatchObject({day:'2026-11-13',moods:1,total:1});
+  expect(buildDashboardSnapshot({moods,days:30,nowMs:now}).eventCounts.moodEntries).toBe(3);
+  expect(buildDashboardSnapshot({moods:[moods[6]],nowMs:now}).hasMoodEntries).toBe(false);
 });

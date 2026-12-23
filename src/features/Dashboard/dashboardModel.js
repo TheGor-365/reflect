@@ -25,7 +25,7 @@ const validDueDay=day=>typeof day==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(day) &&
   new Date(day+'T12:00:00Z').toISOString().slice(0,10)===day;
 
 export function buildDashboardSnapshot({
-  sessions=[],goals=[],diaryNotes=[],days=7,nowMs=Date.now()
+  sessions=[],goals=[],diaryNotes=[],moods=[],days=7,nowMs=Date.now()
 }={}){
   const windowDays=days===30?30:7;
   const now=Number.isFinite(nowMs)&&nowMs>=0?nowMs:Date.now();
@@ -40,7 +40,7 @@ export function buildDashboardSnapshot({
     .filter(s=>idOk(s?.id)).map(s=>[s.id,s]));
   const dated=[],recentReturns=[];
   const counts=Array.from({length:windowDays},(_,index)=>({
-    day:utcKey(start+index*DAY_MS),decisions:0,returns:0,notes:0,total:0
+    day:utcKey(start+index*DAY_MS),decisions:0,returns:0,notes:0,moods:0,total:0
   }));
   const dayByKey=new Map(counts.map(item=>[item.day,item]));
   const addEvent=(kind,at,sourceRef)=>{
@@ -60,12 +60,21 @@ export function buildDashboardSnapshot({
       addEvent('returns',node.timestampMs,node.sourceRef);
       recentReturns.push({
         id:node.id, text:node.label, at:node.timestampMs,
-        timestampSource:node.timestampSource,
+        timestampSource:node.timestampSource,sourceRef:node.sourceRef,
         sessionId:node.sessionId,
         sessionTitle:clean(sessionById.get(node.sessionId)?.title,120)||
           'Сохранённый сеанс'
       });
     }
+  }
+  // Count only existing owner-loaded, non-archived mood reports, not
+  // inferred mood, intensity scores or undated/pending records.
+  const moodIds=new Set();
+  for(const mood of Array.isArray(moods)?moods:[]){
+    if(!idOk(mood?.id)||isArchivedRecord(mood)||!clean(mood.mood,80)||
+        moodIds.has(mood.id))continue;
+    moodIds.add(mood.id);
+    addEvent('moods',timeMs(mood.createdAt),{kind:'mood',recordId:mood.id});
   }
   const authoredNotes=[];
   for(const doc of Array.isArray(diaryNotes)?diaryNotes:[]){
@@ -129,8 +138,10 @@ export function buildDashboardSnapshot({
       acceptedDecisions:dated.filter(e=>e.kind==='decisions').length,
       returns:dated.filter(e=>e.kind==='returns').length,
       diaryEntries:dated.filter(e=>e.kind==='notes').length,
+      moodEntries:dated.filter(e=>e.kind==='moods').length,
       total:dated.length
     },
+    hasMoodEntries:moodIds.size>0,
     activeGoals,stepProgress:stepProgress.total?stepProgress:null,
     recentReturns:recentReturns.slice(0,4),
     recentNotes:authoredNotes.slice(0,4),

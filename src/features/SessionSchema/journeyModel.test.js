@@ -194,3 +194,19 @@ describe('P1 factual first-to-last coverage',()=>{
       .not.toContain('Сеанс ·');
   });
 });
+
+it('links returns by immutable source ID and legacy observations at session level',()=>{
+  const source={...session,returnCheckIns:[...session.returnCheckIns,
+    {author:'user',type:'return-check-in',text:'Legacy observation'},
+    {id:'visit-duplicate',author:'user',type:'return-check-in',text:'One'},
+    {id:'visit-duplicate',author:'user',type:'return-check-in',text:'Two'}
+  ]};
+  const returns=of(projectJourney([source],[]),'return');
+  expect(returns.find(n=>n.id.endsWith('visit-001')).sourceRef).toEqual({
+    kind:'return',sessionId:session.id,returnId:'visit-001'
+  });
+  expect(returns.find(n=>n.label==='Legacy observation').sourceRef).toEqual({
+    kind:'session',sessionId:session.id
+  });
+  expect(returns.filter(n=>n.id.endsWith('visit-duplicate')).every(n=>n.sourceRef.kind==='session')).toBe(true);
+});

@@ -199,12 +199,13 @@ export function projectJourney(sessions = [], goals = [], {
       const visit=visits[i];
       if(visit?.author!=='user'||visit?.type!=='return-check-in'||!safe(visit.text))continue;
       const stable=key(visit.id)?visit.id:`legacy-${i}`;
+      const exactReturn=key(visit.id)&&visits.filter(item=>item?.id===visit.id).length===1;
       const vid=`return:${sessionId}:${stable}`;
       add(node(vid,'return',sessionId,visit.text,{
         author:'user',status:'authored',
         timestampMs:timestampMs(visit.recordedAtClient),
         timestampSource:'client-device',
-        sourceRef:source('session',sessionId)
+        sourceRef:exactReturn?source('return',sessionId,{returnId:visit.id}):source('session',sessionId)
       }));
       connect(sid,vid,'contains-return','user-confirmed-return');
     }

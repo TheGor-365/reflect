@@ -20,7 +20,7 @@ const formatDay = value => {
 
 /** Explicit return, never AI-synthesized or sent to the provider. */
 export default function SessionReturnCheckIn({
-  session, userId, goals = [], requestedGoalId = null,
+  session, userId, goals = [], requestedGoalId = null, requestedReturnId = null,
   requestId = null, expanded = false, onAnalyzeGoal, analysisDisabled = false
 }) {
   const [note, setNote] = useState('');
@@ -34,6 +34,8 @@ export default function SessionReturnCheckIn({
   const pendingVisitId = useRef(null);
   const protectedDraft = useRef(null);
   const consumedRequestRef = useRef(null);
+  const historyRef = useRef(null);
+  const consumedReturnFocus = useRef(null);
   const ownerContext = `${userId}:${session?.id || ''}`;
   const ownerScope = useOwnerDeletionScope();
   const binding = useMemo(() => ({userId, sessionId: session?.id, ownerScope}),
@@ -45,6 +47,7 @@ export default function SessionReturnCheckIn({
     busyRef.current = null;
     pendingVisitId.current = null;
     consumedRequestRef.current = null;
+    consumedReturnFocus.current = null;
     setBusy(false);
     setNote(''); setNextStep(''); setGoalId(''); setAnalysisComment('');
     setError(''); setNotice('');
@@ -77,6 +80,25 @@ export default function SessionReturnCheckIn({
     setGoalId(requestedGoalId);
     setError('');
   }, [binding, ownerContext, requestId, requestedGoalId, goals, session]);
+  // Navigation to an immutable owner observation is read-only. Only focus
+  // an exact, unique rendered source; never substitute by position or text.
+  useEffect(() => {
+    if (!expanded || !requestId || typeof requestedReturnId !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(requestedReturnId) ||
+        !session?.id || !userId) return;
+    const focusKey = `${ownerContext}:${requestId}:${requestedReturnId}`;
+    if (consumedReturnFocus.current === focusKey) return;
+    const saved = Array.isArray(session.returnCheckIns)
+      ? session.returnCheckIns.filter(entry => entry?.id === requestedReturnId) : [];
+    if (saved.length !== 1 || saved[0].author !== 'user' || saved[0].type !== 'return-check-in') return;
+    const targets = Array.from(historyRef.current?.querySelectorAll('[data-return-source-id]') || [])
+      .filter(element => element.getAttribute('data-return-source-id') === requestedReturnId);
+    if (targets.length !== 1) return;
+    consumedReturnFocus.current = focusKey;
+    targets[0].focus({ preventScroll: true });
+    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    targets[0].scrollIntoView?.({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+  }, [binding, ownerContext, expanded, requestId, requestedReturnId, session?.returnCheckIns, userId]);
   if (!session?.id || !userId) return null;
   const chosenGoalId = acceptedGoals.some(goal => goal.id === goalId) ? goalId : '';
   const aiPrimary = Boolean(onAnalyzeGoal && chosenGoalId && requestedGoalId === chosenGoalId && !archivedSession);
@@ -203,10 +225,11 @@ export default function SessionReturnCheckIn({
         {error && <p role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
         {entries.length > 0 && (
-          <div className="reflect-session-return-history">
+          <div ref={historyRef} className="reflect-session-return-history">
             <strong>Подтверждённые записи ({entries.length})</strong>
             {entries.map(entry => (
-              <article key={entry.id} className="reflect-session-return-entry">
+              <article key={entry.id} className="reflect-session-return-entry" tabIndex={-1}
+                data-return-source-id={entry.id}>
                 <small>Ваше наблюдение · время устройства: {formatDay(entry.recordedAtClient)}</small>
                 <p>{entry.text}</p>
                 {entry.goalId && (
