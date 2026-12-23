@@ -84,8 +84,8 @@ jobs:
         with:
           node-version: "22.23.5"
           cache: npm
-      - name: Verify release guard rejects unsafe configurations
-        run: node --test scripts/staging-release-guard.test.cjs
+      - name: Verify release guard and nondeployable evidence contract
+        run: node --test scripts/staging-release-guard.test.cjs scripts/staging-release-evidence.test.cjs
       - name: Install pinned app dependencies
         run: npm ci --no-audit --no-fund
       - name: Standard regression tests and static typecheck (no stage flags)
@@ -99,7 +99,7 @@ jobs:
       - name: Build isolated staging product with synthetic public keys (NEVER deploy)
         env:
           # All of these values are fake CI public placeholders, not owner
-          # credentials. No artifact is uploaded and no Firebase deploy runs.
+          # credentials. Only nondeployable JSON evidence is uploaded; no Firebase deploy runs.
           VITE_FIREBASE_CONFIG: '{"apiKey":"ci-public-firebase-key-nondeployable-0000000","authDomain":"reflect-ai-staging.firebaseapp.com","projectId":"reflect-ai-staging","appId":"1:599679789981:web:d4d8743dbff0fe40af1d74","messagingSenderId":"599679789981"}'
           VITE_APP_ID: "reflect-8fdc8"
           VITE_USE_FIREBASE_EMULATORS: "false"
@@ -115,6 +115,12 @@ jobs:
           VITE_ENABLE_REFLECT_PREVIEW_GATE5_QA: "false"
           VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW: "false"
           VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY: "false"
+          # Last verified historical staging source and owner manifest. This is
+          # evidence, not live rollback authorization. Update only after a verified release.
+          REFLECT_STAGING_REFERENCE_REF: release/reflect-session-directory-30abb194-2026-12-17
+          REFLECT_STAGING_REFERENCE_SHA: 30abb194995a9b4a7911bb494c5c1e5d3419879c
+          REFLECT_STAGING_REFERENCE_MANIFEST: docs/release_control/evidence/reflect-directory-30abb194-owner-manifest.json
+          REFLECT_STAGING_REFERENCE_MANIFEST_SHA256: a8661b0fdc8d534a39976dcd1165ea24f442423e25abd635a5665a889af9f2b1
         run: |
           set -euo pipefail
           REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" npm run qa:staging:preflight
@@ -142,4 +148,13 @@ jobs:
           REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" node scripts/staging-release-guard.cjs --synthetic-ai-candidate --post-build
           # New isolated, exact-flag candidate. No deploy config or real keys.
           export VITE_ENABLE_REFLECT_SESSION_DIRECTORY=true
-          REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" node scripts/staging-release-guard.cjs --session-directory-candidate
+          REFLECT_STAGING_EXPECTED_SHA="$(git rev-parse HEAD)" node scripts/staging-release-evidence.cjs
+      - name: Retain nondeployable exact-source CI evidence
+        uses: actions/upload-artifact@v4
+        with:
+          name: reflect-staging-ci-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/reflect-staging-evidence/release-evidence.json
+            ${{ runner.temp }}/reflect-staging-evidence/release-evidence.sha256
+          if-no-files-found: error
+          retention-days: 14
