@@ -22,6 +22,38 @@ function enabled() {
 }
 const unavailable = () => new Error('session-directory-unavailable');
 
+// Auth/App Check may need a separate network exchange before the directory
+// request. Keep both phases bounded; do not spend the request budget while
+// acquiring credentials. The SDK credential calls cannot be physically
+// cancelled, so abort their caller and discard any late token instead.
+const CREDENTIAL_TIMEOUT_MS = 45000;
+const REQUEST_TIMEOUT_MS = 15000;
+async function boundedPhase(signal, timeoutMs, operation) {
+  if (signal?.aborted) throw unavailable();
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  let onAbort;
+  const cancelled = new Promise((_, reject) => {
+    onAbort = () => reject(unavailable());
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+  });
+  signal?.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(abort, timeoutMs);
+  try {
+    if (signal?.aborted) abort();
+    // Attach handlers even if the original SDK/transport settles after abort.
+    // An obsolete generation cannot resume or send a directory request.
+    return await Promise.race([cancelled, Promise.resolve().then(() => {
+      if (controller.signal.aborted) throw unavailable();
+      return operation(controller.signal);
+    })]);
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+    controller.signal.removeEventListener('abort', onAbort);
+  }
+}
+
 // Validate the entire page before exposing any ID. The server uses ASCII
 // document IDs ordered by name; reject repeats, backwards cursors and
 // unrecognized fields, rather than treating a truncated response as empty.
@@ -52,38 +84,36 @@ export async function readSessionDirectory(ownerId, { assertCurrent = () => {}, 
   let after = null;
   for (let page = 0; page < SESSION_DIRECTORY_MAX_PAGES; page++) {
     current();
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    signal?.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(abort, 15000);
     try {
-      if (signal?.aborted) abort();
-      const [idToken, attestation] = await Promise.all([
-        user.getIdToken(), getLimitedUseToken(appCheckClient)
-      ]);
-      current();
-      if (controller.signal.aborted || typeof idToken !== 'string' || !idToken ||
-          typeof attestation?.token !== 'string' || !attestation.token) throw unavailable();
-      const response = await fetch(ORIGIN + '/v1/privacy/session-directory', {
-        method: 'POST', mode: 'cors', credentials: 'omit', cache: 'no-store',
-        redirect: 'error', signal: controller.signal,
-        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + idToken,
-          'X-Firebase-AppCheck': attestation.token },
-        body: JSON.stringify({ after })
+      const [idToken, attestation] = await boundedPhase(signal, CREDENTIAL_TIMEOUT_MS, () => {
+        current();
+        return Promise.all([user.getIdToken(), getLimitedUseToken(appCheckClient)]);
       });
-      const body = await response.json();
       current();
-      if (controller.signal.aborted || response.status !== 200) throw unavailable();
-      const value = checkedPage(body, after);
+      if (typeof idToken !== 'string' || !idToken ||
+          typeof attestation?.token !== 'string' || !attestation.token) throw unavailable();
+      const value = await boundedPhase(signal, REQUEST_TIMEOUT_MS, async requestSignal => {
+        current();
+        const response = await fetch(ORIGIN + '/v1/privacy/session-directory', {
+          method: 'POST', mode: 'cors', credentials: 'omit', cache: 'no-store',
+          redirect: 'error', signal: requestSignal,
+          headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + idToken,
+            'X-Firebase-AppCheck': attestation.token },
+          body: JSON.stringify({ after })
+        });
+        if (requestSignal.aborted) throw unavailable();
+        const body = await response.json();
+        current();
+        if (requestSignal.aborted || response.status !== 200) throw unavailable();
+        return checkedPage(body, after);
+      });
+      current();
       ids.push(...value.ids);
       if (value.nextAfter === null) return ids;
       after = value.nextAfter;
     } catch {
       // Do not expose response text, token errors or partially read pages.
       throw unavailable();
-    } finally {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', abort);
     }
   }
   // A provisional bound, not evidence that all history fits. Never return

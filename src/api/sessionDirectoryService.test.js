@@ -24,7 +24,7 @@ beforeEach(() => {
   fetchMock.mockResolvedValue(page([]));
   vi.stubGlobal('fetch', fetchMock);
 });
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 describe('guarded session directory transport', () => {
   it('reads two pages using fresh limited-use token for each and never sends UID', async () => {
     state.token.mockResolvedValueOnce({token:'first'}).mockResolvedValueOnce({token:'second'});
@@ -49,6 +49,67 @@ describe('guarded session directory transport', () => {
     await expect(readSessionDirectory('bob')).rejects.toThrow();
     await expect(readSessionDirectory('alice',{assertCurrent:()=>{throw Error('closed');}})).rejects.toThrow();
     expect(state.token).not.toHaveBeenCalled();expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it.each([20000,39000])('slow attestation receives an independent request deadline (%i ms)', async delay => {
+    vi.useFakeTimers();
+    state.token.mockImplementationOnce(() => new Promise(resolve =>
+      setTimeout(() => resolve({token:'fresh-synthetic'}), delay)));
+    fetchMock.mockImplementationOnce(() => new Promise(resolve =>
+      setTimeout(() => resolve(page(['ready'])), 12000)));
+    const result=readSessionDirectory('alice').then(ids=>({ids}),error=>({error:error.message}));
+    await vi.advanceTimersByTimeAsync(delay);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(12000);
+    await expect(result).resolves.toEqual({ids:['ready']});
+  });
+  it('bounds stalled token acquisition and never dispatches a late token', async () => {
+    vi.useFakeTimers();
+    let late;
+    state.token.mockImplementationOnce(()=>new Promise(resolve=>{late=resolve;}));
+    const result=readSessionDirectory('alice').then(ids=>({ids}),error=>({error:error.message}));
+    await vi.advanceTimersByTimeAsync(45000);
+    await expect(result).resolves.toEqual({error:'session-directory-unavailable'});
+    late({token:'late-synthetic'});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it('settles immediately on cancellation while credentials are pending', async () => {
+    vi.useFakeTimers();
+    let late;
+    state.token.mockImplementationOnce(()=>new Promise(resolve=>{late=resolve;}));
+    const controller=new AbortController();
+    const result=readSessionDirectory('alice',{signal:controller.signal})
+      .then(ids=>({ids}),error=>({error:error.message}));
+    await vi.advanceTimersByTimeAsync(1);
+    controller.abort();
+    await expect(result).resolves.toEqual({error:'session-directory-unavailable'});
+    late({token:'late-synthetic'});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+  it('preserves the 15s request deadline even when transport ignores abort',async()=>{
+    vi.useFakeTimers();
+    let late;
+    fetchMock.mockImplementationOnce(()=>new Promise(resolve=>{late=resolve;}));
+    const result=readSessionDirectory('alice').then(ids=>({ids}),error=>({error:error.message}));
+    await vi.advanceTimersByTimeAsync(15000);
+    await expect(result).resolves.toEqual({error:'session-directory-unavailable'});
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    late(page(['late']));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it('includes a stalled response body in the request deadline and never exposes a late page',async()=>{
+    vi.useFakeTimers();
+    let late;
+    fetchMock.mockResolvedValueOnce({status:200,json:()=>new Promise(resolve=>{late=resolve;})});
+    const result=readSessionDirectory('alice').then(ids=>({ids}),error=>({error:error.message}));
+    await vi.advanceTimersByTimeAsync(15000);
+    await expect(result).resolves.toEqual({error:'session-directory-unavailable'});
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    late({ids:['late'],nextAfter:null});
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
   it('rejects owner replacement even with the same UID during token acquisition', async () => {
     state.token.mockImplementationOnce(async()=>{state.auth.currentUser={...state.user};return {token:'synthetic'};});

@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "artifactType": "reflect-synthetic-staging-evidence",
+  "deployable": false,
+  "releaseAuthorized": false,
+  "source": {
+    "head": "d307542de33d80f213eb1191b02df75b1a33d70d",
+    "tree": "2456c6414047944b8210f2f14167a32f99d68fdf"
+  },
+  "actions": {
+    "runId": "51338425556",
+    "attempt": "1",
+    "event": "push"
+  },
+  "candidate": {
+    "profile": "session-directory-ci-v1",
+    "deployable": false,
+    "sourceHead": "d307542de33d80f213eb1191b02df75b1a33d70d",
+    "publicConfigKind": "synthetic-ci",
+    "rulesPath": "tests/staging/firestore.session-directory.candidate.rules",
+    "rulesSha256": "9f81193c3dd0a2b3d0d14f1e9557048f2ea6ba9c06bb0098c265470cfcaffd7b",
+    "rulesConfigPath": null,
+    "rulesConfigSha256": null,
+    "directoryClientSha256": "dba5222a09d8f960356e4c8f4775a573f2a40723e500ca327af63c0334f8ed75",
+    "directorySubscriptionSha256": "8519ab8ab015c1d605a54930f55547a0e544614813e0f90c24f2f5daf4b073ac",
+    "directoryExportSha256": "de65e547acfdc29192793dd23139b5f1cb4855a72b47fdda317dd9c6d08e447e",
+    "directoryTransportSha256": "d01f70b0bb0e62e5f1e44387a5b5e0d418447a5882765fe0529aa0a96d840e93",
+    "directoryRetentionSha256": "e97f30ef3e539d9223c336daeeee6a6da45c436c1f64231b82c276eb85ba6986",
+    "directoryQuotaSha256": "617f564ae3c4323b723ae875187ba1bf1d7ee0c4db03e532084a90a4137c3cf8",
+    "hostingConfigSha256": "8efd377d0b59682f751e30a0c1f929af2a2f2250e42a461f5f9fc7af206be295",
+    "railwayEntrySha256": "3e474151dd9aae6be98530dd356ef87fc113febdc1e99f894b6300880d74e857",
+    "railwayCandidateSha256": "d04d5816daec357c228d6a4985ed6fd5be25c42ff99e8477b4974b0acbca0c12",
+    "lockSha256": "68edc4119a9eff3ed19f4db30d449093a96d0638a97b87467f09569ba1e788e0",
+    "serverPackageSha256": "f0423438f46daa54f53108abc059f6e294734d64daa540f02ffc331c8ec6b62e",
+    "serverLockSha256": "e327f203620b7a8af06c1896c9818fbd11067c2c1e59b84e5008d08f6e41bf92",
+    "toolchain": {
+      "node": "v22.23.5",
+      "npm": "10.9.9"
+    },
+    "flags": {
+      "VITE_ENABLE_REFLECT_RAILWAY_AI": "true",
+      "VITE_ENABLE_REFLECT_RAILWAY_PRECHECK": "false",
+      "VITE_ENABLE_REFLECT_CLOUD_AI": "false",
+      "VITE_ENABLE_REFLECT_CONTEXT_CONSENT": "true",
+      "VITE_ENABLE_REFLECT_CONTEXT_PREVIEW": "false",
+      "VITE_ENABLE_REFLECT_PREVIEW_GATE5_QA": "false",
+      "VITE_ENABLE_REFLECT_SESSION_MEMORY_PREVIEW": "true",
+      "VITE_ENABLE_REFLECT_SESSION_MEMORY_REPLY": "true",
+      "VITE_ENABLE_REFLECT_AI_RECOVERY": "true",
+      "VITE_ENABLE_REFLECT_SESSION_DELETION": "true",
+      "VITE_REFLECT_PROTOTYPE_PRIMARY_COPY": "true",
+      "VITE_ENABLE_REFLECT_SESSION_DIRECTORY": "true"
+    },
+    "distFiles": 7,
+    "distSha256": "f0cecdddce049a50db330b8c58ce9a88da4ee5bc1bdb8e0f95190690b5b2cc86"
+  },
+  "historicalStagingReference": {
+    "ref": "release/reflect-session-directory-30abb194-2026-12-17",
+    "sourceHead": "30abb194995a9b4a7911bb494c5c1e5d3419879c",
+    "manifestPath": "docs/release_control/evidence/reflect-directory-30abb194-owner-manifest.json",
+    "manifestSha256": "a8661b0fdc8d534a39976dcd1165ea24f442423e25abd635a5665a889af9f2b1",
+    "distSha256": "295f246472c6f73387301fa9d6f70d7f414b421bfda0f28385042716d9e5a4de",
+    "rulesSha256": "9f81193c3dd0a2b3d0d14f1e9557048f2ea6ba9c06bb0098c265470cfcaffd7b",
+    "historicalOnly": true,
+    "rollbackApproved": false,
+    "liveCompatibilityVerified": false
+  },
+  "remainingGates": {
+    "fullReleaseCI": "not-attested-by-this-artifact",
+    "ownerPublicConfigArtifact": "not-prepared",
+    "liveBrowser": "not-tested",
+    "rollback": "not-executed-or-authorized",
+    "production": "not-authorized"
+  }
+}
