@@ -857,11 +857,13 @@ async function runVisualAccountDialogMatrix(page){
     await panel.waitFor();
     const close=panel.getByRole("button",{name:"Закрыть",exact:true});
     await page.waitForFunction(()=>document.activeElement?.matches('.reflect-auth-card[role="dialog"]'));
+    assert.equal(await panel.evaluate(el=>getComputedStyle(el).outlineStyle),"none","account panel has no redundant programmatic-focus outline");
     await close.focus();
     await page.keyboard.press("Shift+Tab");
     assert.equal(await panel.locator("details.reflect-owner-recovery > summary").evaluate(el=>el===document.activeElement),true,"collapsed file input excluded from focus wrap");
     await page.keyboard.press("Tab");
     assert.equal(await close.evaluate(el=>el===document.activeElement),true,"account forward wrap");
+    assert.ok(await close.evaluate(el=>el.matches(":focus-visible")&&getComputedStyle(el).outlineStyle!=="none"&&parseFloat(getComputedStyle(el).outlineWidth)>0),"account keyboard focus indicator retained");
     await captureDialog(page,panel,dir,"account-linked-"+width+"-"+mode,close);
     const exportButton=panel.getByRole("button",{name:"Скачать мои данные (JSON)",exact:true});
     await exportButton.focus();

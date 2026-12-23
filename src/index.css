@@ -868,6 +868,11 @@
   color: var(--reflect-ink);
   box-shadow: 0 28px 90px rgba(0, 0, 0, .27);
 }
+/* AccountAccess initially focuses its non-interactive dialog panel for keyboard containment.
+   Do not draw a second browser outline around the whole card; controls retain visible focus. */
+.reflect-app .reflect-auth-card[aria-labelledby="reflect-auth-title"][tabindex="-1"]:focus {
+  outline: none;
+}
 .reflect-auth-close {
   /* Keep the exit visible when the account panel is scrolled. */
   position: sticky; top: 0; z-index: 3;

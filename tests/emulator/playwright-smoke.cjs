@@ -652,6 +652,22 @@ async function runBrowserSuite() {
     await fresh.goto(BASE, { waitUntil: "domcontentloaded" });
     await fresh.getByRole("button", { name: "Создать аккаунт" })
       .waitFor({ timeout: 30000 });
+    // The welcome dialog receives programmatic focus without a large UA ring.
+    // Tab must still move to a real control with a visible keyboard outline.
+    await fresh.waitForFunction(() => document.activeElement?.matches(
+      '.reflect-auth-card[aria-labelledby="reflect-auth-title"][tabindex="-1"]'));
+    if (await fresh.locator('.reflect-auth-card[aria-labelledby="reflect-auth-title"]')
+      .evaluate(el => getComputedStyle(el).outlineStyle) !== "none") {
+      throw new Error("Welcome dialog has an extra programmatic-focus outline");
+    }
+    await fresh.keyboard.press("Tab");
+    const visibleControlFocus = await fresh.evaluate(() => {
+      const el = document.activeElement;
+      const style = getComputedStyle(el);
+      return !!el.closest('.reflect-auth-card') && el.matches('button:focus-visible') &&
+        style.outlineStyle !== "none" && parseFloat(style.outlineWidth) > 0;
+    });
+    if (!visibleControlFocus) throw new Error("Welcome dialog lost keyboard control focus");
     await fresh.getByLabel("Email").fill("reflect-synthetic-fresh@example.test");
     await fresh.getByLabel("Пароль", { exact: true })
       .fill("Synthetic-E2E-fresh-password-2026!");
