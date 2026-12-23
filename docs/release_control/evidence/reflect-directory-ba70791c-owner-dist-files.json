@@ -1,0 +1,36 @@
+{
+  "sourceHead": "ba70791c432f5462b388aa1578afaaf0f51ac3f1",
+  "ownerManifestSha256": "c65f245301f33ebcfb6705056f56f4dea2e10c268d533d1c39fc867ada7b932e",
+  "distSha256": "8e292638c2edd2cab669370c2ccaa03bbb95598de832e222a4ebfd5bf951217c",
+  "evidenceKind": "owner-terminal-file-digests-agent-recomputed-aggregate",
+  "entries": [
+    [
+      "assets/index-BPbD8ni9.js",
+      "86da043141cff248979c267d7ebb66c1a4e39609a6c603ebd1568e274a6707fe"
+    ],
+    [
+      "assets/index-Dw7Cpcxq.css",
+      "c28f90a1a38e15401fccaf18e55c6d63bc451f69dc71f52799612bb738894cd0"
+    ],
+    [
+      "assets/sessionDeletionService-ilbH1t9T.js",
+      "df661259527500198f0c4bbf9106b0fb383f0532355f3c48346cffaa5d711157"
+    ],
+    [
+      "assets/sessionDirectoryService-6iw_UEFZ.js",
+      "4f00f50c356b569c5d570348056850e7d466006d66a12c994014afc0b81ed42c"
+    ],
+    [
+      "assets/sessionDirectorySubscription--iV1oObZ.js",
+      "d20ec788d1cab7c292eed5a787229f789c6debc572cccd0dd3e2e4372a7a123f"
+    ],
+    [
+      "favicon.svg",
+      "8d728dd16295aa14fc77d0e2042b215ae1d33ddd38a1718af1647c9313018fe5"
+    ],
+    [
+      "index.html",
+      "352b67dad02fd12335faabc2759c2924793710a536840e542b597280c10c8d19"
+    ]
+  ]
+}
