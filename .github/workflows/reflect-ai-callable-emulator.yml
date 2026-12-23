@@ -35,6 +35,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            server/package-lock.json
+            tests/ai-stage04c/functions/package.json
       - name: Firestore Emulator Java 21
         uses: actions/setup-java@v4
         with:

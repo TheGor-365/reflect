@@ -53,6 +53,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: package-lock.json
       - name: Install locked frontend dependencies
         run: npm ci --no-audit --no-fund
       - name: Local synthetic-only HTTP gateway tests

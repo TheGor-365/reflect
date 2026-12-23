@@ -37,6 +37,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: server/package-lock.json
       - name: Java 21
         uses: actions/setup-java@v4
         with:
