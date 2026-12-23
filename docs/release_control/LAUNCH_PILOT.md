@@ -1,0 +1,22 @@
+# Reflect — launch pilot decision view (target 2027-01-01)
+
+Updated 2026-12-23. This is the short owner decision view required by the Reflect master plan, **not** a second roadmap or active work queue. Status/next task: [CURRENT](CURRENT.md). Scope and gates: [COMMERCIAL_MVP](COMMERCIAL_MVP.md), [ACCEPTANCE](ACCEPTANCE.md), [EXECUTION](EXECUTION.md). The full dated reverse plan, five risks, alternatives and resource estimates remain in [readiness audit §3–5](../audits/REFLECT_RELEASE_READINESS_AUDIT_2026-12-23.md); payment/demand/economics in [commercial feasibility §3–7](../audits/REFLECT_COMMERCIAL_FEASIBILITY_2026-12-23.md). No new evidence is implied by the calendar.
+
+## Product and outcome
+
+Conditional narrow L0/L1 web pilot: a personal intellectual diary, not a clinical or professional consulting service. One coherent loop: record a thought/mood or start a conversation → helpful non-clinical AI reflection separating subjective fact, feeling and interpretation → user correction and feedback → optional next step/goal (not forced) → saved outcome and return to source-linked history. Preserve the existing five-role manual/inherited/auto policies and transparent actual execution identity, current-session consent, privacy, recovery, reliable deletion/export, responsive UI and safety. Preserve working features; defer optional specialization, automation, integrations and native expansion where accepted gates permit.
+
+Target: 10–20 qualified opt-in prospects, at least 3 substantive synthetic demos/interviews, one lawful paid 30-day period only if eligible and ready. These are target outcomes, not evidence of demand or a guarantee. Measure first useful reflection, save, return/reuse (D1/D7), actual paid/settled/usable funds separately and cost/replies/support/refund. One proposed pilot price $9.90 (local equivalent subject to approval), not an approved offer or margin guarantee. See commercial feasibility for current assumptions and official dated eligibility evidence. No subscriptions or checkout until approved route; no paid claim before actual confirmation.
+
+## Decision dates (Europe/Moscow, conditional)
+
+| Dates | Outcome | Acceptance / fallback |
+|---|---|---|
+| 23–26 Dec | C1-S3 integrated lifecycle; scoped repairs only; classify remaining C1-S4/ACCOUNT/P0 | Affected two-client evidence, exact scoped CI and real staging checks; if Firefox blocked, retain defect and test unaffected flows separately. |
+| 26–28 Dec | Applicable C1/S4/ACCOUNT safety gates + meaningful personal-reflection loop and onboarding | Consent/privacy, persistence/recovery, real provider/ledger, restoration/deletion and required browser evidence; no real-user use of unsafe scope. |
+| 23–29 Dec | Independent demand, lawful payment/receipt/payout route and real cost validation | Founder asks bank/verified provider, privately resolves legal/tax/privacy basis and merchant approval; synthetic demos and opt-in interest only while blocked. |
+| 28 Dec | Formal Go/No-Go | All applicable P0, exact candidate, verified actual components, monitoring/recovery/rollback, production scope approval; paid additionally lawful checkout or invoice, entitlement, settlement evidence. Missing proof = No-Go for affected scope. |
+| 29–31 Dec | Only if Go: exact RC, production promotion, owner approval, meaningful live journey and first eligible offer | Verified running component identities and production acceptance; independent evidence of real user and payment outcome, no automatic deployment. |
+| 01 Jan | Launch decision against evidence | Paid only if approved, eligible and actually verified; safe limited free release only with separate approval and all enabled-scope gates; otherwise synthetic demo / defer with concrete blockers and next date. |
+
+**Current evidence snapshot (not a status replacement):** sole integration main, old PRs preserved; local reproducibility accepted; relevant client transport CI 4/4, Hosting source ba70791c live byte readback 14/14, backend 30abb194 on staging with existing coordinated Rules, durable rollback inputs kept. Real Firefox/dual-client lifecycle, remaining safety/RC/production and actual payments are not established. Follow CURRENT, never restart accepted audits or deploy arbitrary main. Real-use and paid availability require separate evidence; actual rollback unexecuted. No new spending or service assumed, no time-pressure waiver. Commercial preparation may proceed independently without a second engineering queue, private data or unsolicited outreach.
