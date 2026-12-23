@@ -1,5 +1,41 @@
 name: Reflect staging release candidate — no deploy
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/staging-release-guard*'
+      - 'firebase.staging.json'
+      - 'tests/staging/firestore.prototype-isolation.candidate.rules'
+      - 'tests/staging/firestore.session-directory.candidate.rules'
+      - 'src/api/sessionDirectoryService.js'
+      - 'src/hooks/sessionDirectorySubscription.js'
+      - 'src/security/ownerDataExport.js'
+      - 'server/privacy/provenanceRetentionDeletionHttp.cjs'
+      - 'server/privacy/provenanceRetention.cjs'
+      - 'server/privacy/contextPreviewQuota.cjs'
+      - 'firebase.prototype-rules.json'
+      - 'firebase.session-directory-rules.json'
+      - 'server/railway/index.cjs'
+      - 'server/railway/accountRuntimeCandidate.cjs'
+      - 'package.json'
+      - '.github/workflows/reflect-staging-candidate.yml'
+      - 'scripts/**'
+      - 'firebase.*.json'
+      - '.env.staging.example'
+      - 'vercel.json'
+      - 'server/hosted/**'
+      - 'server/privacy/**'
+      - 'server/railway/**'
+      - 'server/package*.json'
+      - 'package*.json'
+      - 'tsconfig.json'
+      - 'vite.config.mjs'
+      - 'index.html'
+      - 'postcss.config.cjs'
+      - 'tailwind.config.js'
+      - 'tests/accountDeletion*.node.cjs'
+      - 'tests/emulator/qa-state*.cjs'
+      - '.gitignore'
   pull_request:
     paths:
       - "scripts/staging-release-guard*"

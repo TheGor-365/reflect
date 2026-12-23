@@ -1,5 +1,10 @@
 name: Reflect M8 private owner event catalog (offline only)
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/memory/**'
+      - '.github/workflows/reflect-m8-private-memory-contract.yml'
   pull_request:
     paths:
       - 'server/memory/**'

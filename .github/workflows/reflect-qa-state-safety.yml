@@ -1,6 +1,13 @@
 name: Reflect QA state snapshot safety
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/emulator/qa-state.cjs'
+      - 'tests/emulator/qa-state.test.cjs'
+      - '.github/workflows/reflect-qa-state-safety.yml'
+      - 'tests/emulator/qa-state*.cjs'
   pull_request:
     paths:
       - 'tests/emulator/qa-state.cjs'

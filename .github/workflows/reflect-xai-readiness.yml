@@ -1,6 +1,15 @@
 name: Reflect Stage04D xAI readiness, no live traffic
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/ai/xaiContract.cjs'
+      - 'server/ai/xaiContract.test.cjs'
+      - '.github/workflows/reflect-xai-readiness.yml'
+      - 'src/api/geminiService.js'
+      - 'server/ai/policy*'
+      - 'tests/ai-stage04c/functions/index.js'
   pull_request:
     paths:
       - 'server/ai/xaiContract.cjs'

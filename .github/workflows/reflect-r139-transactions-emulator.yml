@@ -1,5 +1,28 @@
 name: Reflect R139 isolated transaction emulator
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/staging/r139-transactions.emulator.test.js'
+      - 'tests/staging/firebase.r139.json'
+      - 'tests/staging/firestore.r139.deletion.candidate.rules'
+      - 'vitest.r139.config.mjs'
+      - 'src/features/Sessions/recommendationDecisions.js'
+      - 'server/hosted/firestore.rules'
+      - 'server/ai/aiTurnRecovery.cjs'
+      - 'server/ai/recommendationProvenance*.cjs'
+      - 'server/ai/goalAcceptance*.cjs'
+      - 'server/railway/index.cjs'
+      - 'server/privacy/provenanceRetention*.cjs'
+      - 'server/privacy/memoryErasureWorker*.cjs'
+      - '.github/workflows/reflect-r139-transactions-emulator.yml'
+      - 'server/privacy/**'
+      - 'server/railway/**'
+      - 'server/ai/**'
+      - 'server/package*.json'
+      - 'package*.json'
+      - 'src/firebase/**'
+      - 'tests/staging/firestore.r139*.rules'
   pull_request:
     paths:
       - 'tests/staging/r139-transactions.emulator.test.js'
@@ -16,6 +39,7 @@ on:
       - 'server/privacy/memoryErasureWorker*.cjs'
       - '.github/workflows/reflect-r139-transactions-emulator.yml'
   workflow_dispatch:
+
 permissions:
   contents: read
 jobs:

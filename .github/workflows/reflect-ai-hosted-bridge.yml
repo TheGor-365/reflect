@@ -1,6 +1,32 @@
 name: Reflect Stage04G hosted staging AI bridge (isolated fixtures)
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'firebase.staging.json'
+      - '.env.staging.example'
+      - '.gitignore'
+      - 'server/ai/**'
+      - 'server/hosted/**'
+      - 'tests/ai-stage04g/**'
+      - 'src/firebase/**'
+      - 'src/api/reflectAssistantService.js'
+      - 'src/features/Sessions/**'
+      - '.github/workflows/reflect-ai-hosted-bridge.yml'
+      - 'src/api/geminiService.js'
+      - 'server/railway/legacyCallableRetirement.test.cjs'
+      - 'package*.json'
+      - 'tsconfig.json'
+      - 'vite.config.mjs'
+      - 'index.html'
+      - 'postcss.config.cjs'
+      - 'tailwind.config.js'
+      - 'tests/accountDeletion*.node.cjs'
+      - 'tests/emulator/qa-state*.cjs'
+      - 'server/package*.json'
+      - 'firebase.json'
+      - 'functions/**'
   pull_request:
     paths:
       - 'firebase.staging.json'

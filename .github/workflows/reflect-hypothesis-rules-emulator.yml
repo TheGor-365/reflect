@@ -1,6 +1,14 @@
 name: Reflect M1.5 hypothesis feedback Rules (synthetic only)
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/staging/firebase.hypothesis-*.json'
+      - 'tests/staging/hypothesis-rules-smoke.cjs'
+      - 'server/hosted/firestore.rules'
+      - '.github/workflows/reflect-hypothesis-rules-emulator.yml'
+      - 'tests/staging/firestore.candidate.rules'
   pull_request:
     paths:
       - 'tests/staging/firebase.hypothesis-*.json'

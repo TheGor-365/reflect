@@ -1,6 +1,32 @@
 name: Reflect AI-01G isolated context consent security
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/privacy/**'
+      - 'server/railway/index.cjs'
+      - 'server/railway/appCheckReplayGuard.cjs'
+      - 'server/railway/appCheckReplayGuard.test.cjs'
+      - 'src/features/AISettings/**'
+      - 'src/api/contextConsentService.js'
+      - 'src/api/contextPreviewService.js'
+      - 'src/api/stagingPreviewGate5Audit.js'
+      - 'src/api/stagingPreviewGate5Audit.test.js'
+      - '.env.staging.example'
+      - '.github/workflows/reflect-context-consent-contract.yml'
+      - 'server/ai/**'
+      - 'server/railway/**'
+      - 'src/firebase/**'
+      - 'package*.json'
+      - 'tsconfig.json'
+      - 'vite.config.mjs'
+      - 'index.html'
+      - 'postcss.config.cjs'
+      - 'tailwind.config.js'
+      - 'tests/accountDeletion*.node.cjs'
+      - 'tests/emulator/qa-state*.cjs'
+      - '.gitignore'
   pull_request:
     paths:
       - 'server/privacy/**'
@@ -14,6 +40,7 @@ on:
       - 'src/api/stagingPreviewGate5Audit.test.js'
       - '.env.staging.example'
       - '.github/workflows/reflect-context-consent-contract.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read

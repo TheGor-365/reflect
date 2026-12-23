@@ -1,16 +1,15 @@
 name: Reflect Vite foundation CI (locked npm ci)
 on:
   push:
-    branches: ["work/reflect-vite-foundation-2026-11-04"]
+    branches: [main]
     paths:
-      - "src/**"
-      - "package*.json"
-      - ".github/workflows/reflect-auth-ci.yml"
+      - '.github/workflows/reflect-auth-ci.yml'
   pull_request:
     paths:
       - "src/**"
       - "package*.json"
       - ".github/workflows/reflect-auth-ci.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -1,6 +1,12 @@
 name: Reflect Stage04 AI server policy contract
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/ai/**'
+      - 'src/api/geminiService.js'
+      - '.github/workflows/reflect-ai-contract-gate.yml'
   pull_request:
     paths:
       - 'server/ai/**'

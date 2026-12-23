@@ -2,19 +2,21 @@ name: Reflect R139 privacy Firebase SDK isolated unit gate
 
 on:
   push:
-    branches:
-      - fix/reflect-goal-suggestion-eligibility-r139-2026-11-24
+    branches: [main]
     paths:
-      - server/railway/index.cjs
-      - server/railway/privacyFirebaseSdk.cjs
-      - server/railway/privacyFirebaseSdk.test.cjs
-      - server/railway/accountFenceComposition.test.cjs
-      - server/railway/accountRuntimeCandidate.cjs
-      - server/railway/accountRuntimeCandidate.test.cjs
-      - server/ai/hostedHandler.cjs
-      - server/ai/memoryReply.cjs
-      - server/ai/xaiProviderAdapter.cjs
-      - .github/workflows/reflect-r139-privacy-sdk-unit.yml
+      - 'server/railway/index.cjs'
+      - 'server/railway/privacyFirebaseSdk.cjs'
+      - 'server/railway/privacyFirebaseSdk.test.cjs'
+      - 'server/railway/accountFenceComposition.test.cjs'
+      - 'server/railway/accountRuntimeCandidate.cjs'
+      - 'server/railway/accountRuntimeCandidate.test.cjs'
+      - 'server/ai/hostedHandler.cjs'
+      - 'server/ai/memoryReply.cjs'
+      - 'server/ai/xaiProviderAdapter.cjs'
+      - '.github/workflows/reflect-r139-privacy-sdk-unit.yml'
+      - 'server/privacy/**'
+      - 'server/railway/**'
+      - 'server/ai/**'
   pull_request:
     paths:
       - server/railway/index.cjs
@@ -27,6 +29,7 @@ on:
       - server/ai/memoryReply.cjs
       - server/ai/xaiProviderAdapter.cjs
       - .github/workflows/reflect-r139-privacy-sdk-unit.yml
+  workflow_dispatch:
 
 permissions:
   contents: read

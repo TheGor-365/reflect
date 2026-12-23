@@ -1,6 +1,11 @@
 name: Reflect staging-only Rules candidate
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/staging/**'
+      - '.github/workflows/reflect-staging-rules-candidate.yml'
   pull_request:
     paths:
       - 'tests/staging/**'

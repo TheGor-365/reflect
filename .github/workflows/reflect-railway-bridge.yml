@@ -1,5 +1,26 @@
 name: Reflect Stage04H Railway Grok staging bridge (no provider traffic)
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/railway/**'
+      - 'server/ai/**'
+      - 'src/api/**'
+      - 'src/firebase/**'
+      - '.env.staging.example'
+      - 'tests/ai-stage04g/**'
+      - '.github/workflows/reflect-railway-bridge.yml'
+      - 'server/privacy/**'
+      - 'server/package*.json'
+      - 'package*.json'
+      - 'tsconfig.json'
+      - 'vite.config.mjs'
+      - 'index.html'
+      - 'postcss.config.cjs'
+      - 'tailwind.config.js'
+      - 'tests/accountDeletion*.node.cjs'
+      - 'tests/emulator/qa-state*.cjs'
+      - '.gitignore'
   pull_request:
     paths:
       - 'server/railway/**'
@@ -10,6 +31,7 @@ on:
       - 'tests/ai-stage04g/**'
       - '.github/workflows/reflect-railway-bridge.yml'
   workflow_dispatch:
+
 permissions:
   contents: read
 jobs:

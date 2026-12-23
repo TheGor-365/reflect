@@ -2,13 +2,14 @@ name: Reflect complete dependency security audit
 
 on:
   push:
-    branches: ["work/reflect-dependency-security-2026-11-05"]
+    branches: [main]
     paths:
-      - "package.json"
-      - "package-lock.json"
-      - "server/package.json"
-      - "server/package-lock.json"
-      - ".github/workflows/reflect-runtime-audit.yml"
+      - 'package.json'
+      - 'package-lock.json'
+      - 'server/package.json'
+      - 'server/package-lock.json'
+      - '.github/workflows/reflect-runtime-audit.yml'
+      - 'server/hosted/functions/package*.json'
   pull_request:
     paths:
       - "package.json"
@@ -16,6 +17,7 @@ on:
       - "server/package.json"
       - "server/package-lock.json"
       - ".github/workflows/reflect-runtime-audit.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read

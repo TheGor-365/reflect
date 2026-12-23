@@ -1,6 +1,29 @@
 name: Reflect Stage04E local in-app xAI smoke safety
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/ai/localXaiSmoke*'
+      - 'scripts/start-xai-local-smoke.sh'
+      - 'src/features/Sessions/XaiDevSmoke.jsx'
+      - 'src/features/Sessions/Sessions.jsx'
+      - 'src/index.css'
+      - '.github/workflows/reflect-xai-local-smoke.yml'
+      - 'src/api/geminiService.js'
+      - 'server/ai/xaiContract*'
+      - 'server/ai/policy*'
+      - 'firebase.json'
+      - 'package*.json'
+      - 'tsconfig.json'
+      - 'vite.config.mjs'
+      - 'index.html'
+      - 'postcss.config.cjs'
+      - 'tailwind.config.js'
+      - 'tests/accountDeletion*.node.cjs'
+      - 'tests/emulator/qa-state*.cjs'
+      - '.env.staging.example'
+      - '.gitignore'
   pull_request:
     paths:
       - 'server/ai/localXaiSmoke*'

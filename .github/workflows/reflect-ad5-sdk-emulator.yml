@@ -1,6 +1,17 @@
 name: Reflect AD5 isolated SDK emulator matrix
 
 "on":
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tests/staging/firestore.ad3.account.candidate.rules'
+      - 'tests/staging/firestore.prototype-isolation.candidate.rules'
+      - 'tests/staging/firestore.session-directory.candidate.rules'
+      - '.github/workflows/reflect-ad5-sdk-emulator.yml'
+      - 'firebase.*rules.json'
   pull_request:
     paths:
       - 'server/**'

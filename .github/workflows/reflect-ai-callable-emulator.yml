@@ -1,6 +1,16 @@
 name: Reflect Stage04C isolated real v2 callable gate
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'tests/ai-stage04c/**'
+      - 'server/ai/**'
+      - '.github/workflows/reflect-ai-callable-emulator.yml'
+      - 'src/api/geminiService.js'
+      - 'server/package*.json'
+      - 'firebase.json'
+      - 'functions/**'
   pull_request:
     paths:
       - 'tests/ai-stage04c/**'

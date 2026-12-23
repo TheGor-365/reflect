@@ -1,6 +1,13 @@
 name: Reflect Stage04B isolated mock AI transactions
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/**'
+      - 'tests/ai/**'
+      - '.github/workflows/reflect-ai-mock-integration.yml'
+      - 'src/api/geminiService.js'
   pull_request:
     paths:
       - 'server/**'

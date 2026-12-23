@@ -1,6 +1,24 @@
 name: Reflect Stage04F server-only xAI adapter (no provider traffic)
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'server/ai/**'
+      - '.github/workflows/reflect-xai-server-adapter.yml'
+      - 'src/api/geminiService.js'
+      - 'package*.json'
+      - 'tsconfig.json'
+      - 'vite.config.mjs'
+      - 'index.html'
+      - 'postcss.config.cjs'
+      - 'tailwind.config.js'
+      - 'tests/accountDeletion*.node.cjs'
+      - 'tests/emulator/qa-state*.cjs'
+      - '.env.staging.example'
+      - '.gitignore'
+      - 'firebase.json'
+      - 'functions/**'
   pull_request:
     paths:
       - 'server/ai/**'

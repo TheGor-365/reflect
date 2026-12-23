@@ -1,18 +1,29 @@
 name: Reflect TypeScript 01B (locked compiler)
 on:
   push:
-    branches: ["work/reflect-typescript-foundation-2026-11-04"]
+    branches: [main]
     paths:
-      - "src/**"
-      - "tsconfig.json"
-      - "package*.json"
-      - ".github/workflows/reflect-ts-foundation-ci.yml"
+      - 'src/**'
+      - 'tsconfig.json'
+      - 'package*.json'
+      - '.github/workflows/reflect-ts-foundation-ci.yml'
+      - 'public/**'
+      - 'vite.config.mjs'
+      - 'index.html'
+      - 'postcss.config.cjs'
+      - 'tailwind.config.js'
+      - 'tests/accountDeletion*.node.cjs'
+      - 'tests/emulator/qa-state*.cjs'
+      - '.env.staging.example'
+      - '.gitignore'
+      - '.github/workflows/**'
   pull_request:
     paths:
       - "src/**"
       - "tsconfig.json"
       - "package*.json"
       - ".github/workflows/reflect-ts-foundation-ci.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -1,5 +1,22 @@
 name: Reflect Vite isolated Auth browser QA
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'package*.json'
+      - 'tsconfig.json'
+      - 'tests/emulator/**'
+      - '.github/workflows/reflect-auth-emulator-e2e.yml'
+      - 'public/**'
+      - 'vite.config.mjs'
+      - 'index.html'
+      - 'postcss.config.cjs'
+      - 'tailwind.config.js'
+      - 'tests/accountDeletion*.node.cjs'
+      - 'tests/emulator/qa-state*.cjs'
+      - '.env.staging.example'
+      - '.gitignore'
   pull_request:
     paths:
       - "src/**"
@@ -7,14 +24,7 @@ on:
       - "tsconfig.json"
       - "tests/emulator/**"
       - ".github/workflows/reflect-auth-emulator-e2e.yml"
-  push:
-    branches: ["work/reflect-vite-foundation-2026-11-04", "work/reflect-typescript-foundation-2026-11-04"]
-    paths:
-      - "src/**"
-      - "package*.json"
-      - "tsconfig.json"
-      - "tests/emulator/**"
-      - ".github/workflows/reflect-auth-emulator-e2e.yml"
+  workflow_dispatch:
 
 permissions:
   contents: read
