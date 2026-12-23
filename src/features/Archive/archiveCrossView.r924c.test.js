@@ -53,7 +53,7 @@ describe('R9.2.4C archive-aware active cross-view projections', () => {
     });
     expect(summary.activeGoals.map(g=>g.id)).toEqual(['live-goal']);
     expect(summary.stepProgress).toEqual({done:0,total:1});
-    expect(summary.eventCounts).toEqual({acceptedDecisions:1,returns:1,diaryEntries:1,total:3});
+    expect(summary.eventCounts).toEqual({acceptedDecisions:1,returns:1,diaryEntries:1,moodEntries:0,total:3});
     expect(summary.recentNotes[0].text).toBe('Моя история');
     expect(summary.recentReturns[0].sessionId).toBe('live-session');
   });
