@@ -340,7 +340,7 @@ test("owner on-demand hosted scope accepts distinct consented messages without a
   REFLECT_AI_APPROVED_PROJECT:projectId,REFLECT_AI_APP_CHECK_APP_ID:appId,REFLECT_AI_ALLOWED_ORIGIN:origin},"v22.23.5");
  const {clock,...hosted}=opts;
  const root="_reflectAiPrivate/reflect-8fdc8/",foreign="foreign-fixture";
- const entitlement={enabled:true,role:"staging_tester",model:"grok-4.3",expiresAt:{toMillis:()=>Date.now()+60000}};
+ const entitlement={enabled:true,role:"staging_tester",model:"grok-4.3",accessMode:"owner-on-demand-v1",expiresAt:{toMillis:()=>Date.now()-60000}};
  records.set(root+"entitlements/"+uid,entitlement);
  records.set(root+"entitlements/"+foreign,entitlement);
  let principal=uid;
@@ -398,6 +398,9 @@ test("owner on-demand hosted scope accepts distinct consented messages without a
  assert.equal(records.get(session).chatHistory.length,4);
  assert.equal(records.get(root+"providerAdmissions/"+uid).active.length,0);
  assert.equal(calls,3);
+ records.set(root+"entitlements/"+uid,{...entitlement,enabled:false});
+ assert.equal((await post("/v1/ai/diagnostics",{})).status,403);
+ records.set(root+"entitlements/"+uid,entitlement);
  records.set(root+"accountRevocations/"+uid,{});
  assert.equal((await post("/v1/ai/diagnostics",{})).status,403);
  assert.equal(calls,3);

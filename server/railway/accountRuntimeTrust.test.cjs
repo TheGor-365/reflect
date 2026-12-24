@@ -46,3 +46,37 @@ test("SDK consumed marker is typed denial; SDK outage is not typed denial",async
  opts.appCheck.verifyToken=async()=>{throw Error("synthetic-sdk-outage");};
  await assert.rejects(createAccountRuntimeTrust(opts).verifyAppCheck(token),{message:"synthetic-sdk-outage"});
 });
+
+test("durable private entitlement is explicit, owner-bound, revocable and requires the account fence",async()=>{
+ const {opts,uid,records,reads,now}=fixture();
+ const root="_reflectAiPrivate/reflect-8fdc8/",path=root+"entitlements/"+uid;
+ const owner=createAccountRuntimeTrust({...opts,durableOwnerUid:uid});
+ const finite=createAccountRuntimeTrust(opts);
+ const foreign=createAccountRuntimeTrust({...opts,durableOwnerUid:"foreign-fixture"});
+ const base={enabled:true,role:"staging_tester",model:"grok-4.3"};
+ const expired={...base,expiresAt:{toMillis:()=>now-1}};
+ records.set(path,expired);
+ assert.equal(await owner.authorizeAccount({uid}),false);
+ const durable={...expired,accessMode:"owner-on-demand-v1"};
+ records.set(path,durable);
+ assert.equal(await owner.authorizeAccount({uid}),true);
+ assert.equal(await finite.authorizeAccount({uid}),false);
+ assert.equal(await foreign.authorizeAccount({uid}),false);
+ records.set(path,{...base,accessMode:"owner-on-demand-v1"});
+ assert.equal(await owner.authorizeAccount({uid}),true);
+ for(const patch of [{enabled:false},{role:"client"},{model:"other"},{accessMode:null},{accessMode:"unlimited"}]){
+  records.set(path,{...durable,...patch});assert.equal(await owner.authorizeAccount({uid}),false);
+ }
+ records.set(path,durable);
+ assert.equal(await owner.authorizeAccount({uid,firebase:{sign_in_provider:"anonymous"}}),false);
+ for(const account of [{disabled:true,emailVerified:true,email:"fixture@example.invalid"},{emailVerified:false,email:"fixture@example.invalid"},{emailVerified:true,email:null}]){
+  const denied=createAccountRuntimeTrust({...opts,durableOwnerUid:uid,auth:{...opts.auth,getUser:async()=>({uid,...account})}});
+  assert.equal(await denied.authorizeAccount({uid}),false);
+ }
+ records.set(root+"accountRevocations/"+uid,{});reads.length=0;
+ assert.equal(await owner.authorizeAccount({uid}),false);
+ assert.deepEqual(reads,[root+"accountRevocations/"+uid]);
+ const {createStagingEntitlementVerifier}=require("../ai/stagingEntitlement.cjs");
+ assert.throws(()=>createStagingEntitlementVerifier({db:opts.db,projectId,getUser:opts.auth.getUser,durableOwnerUid:uid}),/unsafe-durable-owner/);
+ assert.throws(()=>createAccountRuntimeTrust({...opts,durableOwnerUid:""}),/unsafe-durable-owner/);
+});

@@ -20,7 +20,8 @@ function composeAccountRuntime({locallyEnabled=false,projectId,appId,origin,db,a
  if(typeof locallyEnabled!=="boolean")throw Error("unsafe-runtime-candidate");
  if(!locallyEnabled)return null;
  // A3 remains open. Only explicit scoped entries supply provider options.
- const trust=createAccountRuntimeTrust({locallyEnabled:true,projectId,appId,origin,db,auth,appCheck,clock});
+ const trust=createAccountRuntimeTrust({locallyEnabled:true,projectId,appId,origin,db,auth,appCheck,clock,
+  durableOwnerUid:fixture?.ownerUid});
  const shared={db,projectId,clock,accountFenceEnabled:true};
  const {verifyAuth,verifyAppCheck,authorizeAccount}=trust;
  const fixtureUid=fixture?.syntheticScope?.uid??fixture?.ownerUid;
