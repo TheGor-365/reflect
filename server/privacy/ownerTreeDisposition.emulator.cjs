@@ -123,17 +123,17 @@ test(
 
   [
    "owner",["memoryTopics","topic1"],
-   "delete-candidate",true
+   "coordinate",true
   ],
 
   [
    "owner",["memoryEvents","event1"],
-   "delete-candidate",true
+   "coordinate",true
   ],
 
   [
    "owner",["memoryProjections","topic1"],
-   "delete-candidate",true
+   "coordinate",true
   ],
 
   [
@@ -701,12 +701,12 @@ test(
 
   assert.deepEqual(
    counters["delete-candidate"],
-   {present:12,absent:2}
+   {present:9,absent:2}
   );
 
   assert.deepEqual(
    counters["coordinate"],
-   {present:2,absent:1}
+   {present:5,absent:1}
   );
 
   assert.deepEqual(

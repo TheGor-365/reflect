@@ -28,10 +28,7 @@ const DIRECT_OWNER=Object.freeze([
  "sessions",
  "goals",
  "diaryNotes",
- "moods",
- "memoryTopics",
- "memoryEvents",
- "memoryProjections"
+ "moods"
 ]);
 
 const DISPOSITIONS=Object.freeze([
@@ -80,6 +77,9 @@ function classifyOwnerDocument(input){
  if(root==="owner"&&path.length===2){
 
   const [collection,id]=path;
+
+  if(["memoryTopics","memoryEvents","memoryProjections"].includes(collection))
+   return "coordinate";
 
   if(DIRECT_OWNER.includes(collection))
    return "delete-candidate";

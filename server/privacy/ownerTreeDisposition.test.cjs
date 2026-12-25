@@ -193,10 +193,7 @@ test("AD5.15a exact public document allowlist",()=>{
   "sessions",
   "goals",
   "diaryNotes",
-  "moods",
-  "memoryTopics",
-  "memoryEvents",
-  "memoryProjections"
+  "moods"
  ]){
   assert.equal(
    disposition("owner",collection,"id1"),
@@ -271,6 +268,10 @@ test("AD5.15a private disposition and memory fence contracts",()=>{
    disposition(root),
    "root-review"
   );
+ }
+
+ for(const collection of ["memoryTopics","memoryEvents","memoryProjections"]){
+  assert.equal(disposition("owner",collection,"id1"),"coordinate");
  }
 
  assert.equal(DISPOSITIONS.length,5);
