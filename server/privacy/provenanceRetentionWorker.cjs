@@ -120,7 +120,7 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
     const health={backoff:0,busy:0,attention:0,stale:0,invalidOrStorageFailure:0};
     for (const snapshot of page.docs) {
       try {
-        target(snapshot.data(),snapshot.id);
+        const listed=target(snapshot.data(),snapshot.id);
         const ref=db.doc(JOB_ROOT+"/"+snapshot.id);
         const owner=randomUUID();
         const claimed=await db.runTransaction(async tx=>{
@@ -133,6 +133,11 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
           if(row.status!=="pending") return {skip:"stale"};
           if(Object.hasOwn(row,"memoryCleanupRequired")&&row.memoryCleanupRequired!==true)
             throw Error("invalid-retention-memory-scope");
+          // Never reinterpret a scoped job as legacy during a claim or transaction retry.
+          if(Object.hasOwn(listed,"memoryCleanupRequired")&&listed.memoryCleanupRequired!==true)
+            throw Error("invalid-retention-memory-scope");
+          if(Object.hasOwn(listed,"memoryCleanupRequired")!==Object.hasOwn(row,"memoryCleanupRequired"))
+            return {skip:"stale"};
           if(row.memoryCleanupRequired===true&&!demoMemoryCleanup)return {skip:"stale"};
           if(!eligible(row,t)) return {skip:"backoff"};
           const a=attempt(row);

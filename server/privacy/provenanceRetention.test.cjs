@@ -758,3 +758,34 @@ test("owner-scoped private deletion gate is fail closed at quota and transaction
   assert.equal(docs.has(live),false);
   assert.ok(docs.has(otherLive));
 });
+
+test("pending job cannot lose memory scope between listing and claim",async()=>{
+  for(const scope of [{memoryCleanupRequired:true},{memoryCleanupRequired:false},{memoryCleanupRequired:null}]){
+    const {db,docs}=fixture();
+    const path=JOB_ROOT+"/"+jobId("alice","s1");
+    const job={schemaVersion:1,uid:"alice",sessionId:"s1",status:"pending"};
+    docs.set(root,{provenanceRevoked:true});
+    docs.set(path,{...job,...scope});
+    const run=db.runTransaction.bind(db);
+    let changed=false;
+    db.runTransaction=work=>{
+      if(!changed){
+        changed=true;
+        docs.set(path,{...job});
+      }
+      return run(work);
+    };
+    const worker=createProvenanceRetentionWorker({db,projectId:"reflect-ai-staging",deleteField:()=>DELETE});
+    const result=await worker.runBatch({diagnostics:true});
+    assert.equal(result.completed,0);
+    assert.equal(changed,true);
+    if(scope.memoryCleanupRequired===true){
+      assert.equal(result.health.stale,1);
+      assert.equal(result.pending,1);
+    }else{
+      assert.equal(result.failed,1);
+    }
+    assert.deepEqual(docs.get(path),job);
+    assert.ok(docs.get(root+"/turns/u000").provenance);
+  }
+});
