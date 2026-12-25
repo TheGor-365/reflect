@@ -101,6 +101,9 @@ test("real Admin SDK privacy quota concurrent boundary and durable window reset"
    await flag.set({enabled:false});
    await assert.rejects(make().rateLimit(uid),{code:"unavailable"});
    assert.equal((await ref.get()).exists,false);
+   await flag.set({enabled:false,ownerEnabled:true,scope:"owner-only-v1",ownerUid:uid});
+   await assert.rejects(make().rateLimit(other),{code:"unavailable"});
+   assert.equal((await foreign.get()).exists,false);
    await flag.set({enabled:true});
    await ref.set({schemaVersion:1,window:0,count:LIMIT-1});
    const outcomes=await Promise.allSettled([make().rateLimit(uid),make().rateLimit(uid)]);
@@ -186,7 +189,7 @@ test("trusted deletion composition with real demo Auth and Firestore, synthetic 
    }
    assert.equal((await invoke(fresh())).status,503);
    assert.equal((await session.get()).exists,true);
-   await flag.set({enabled:true});
+   await flag.set({enabled:false,ownerEnabled:true,scope:"owner-only-v1",ownerUid:uid});
    const token=fresh();
    assert.deepEqual(await invoke(token),{status:200,output:{status:"revoked"}});
    assert.equal((await invoke(token)).status,401);

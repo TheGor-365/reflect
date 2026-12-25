@@ -1,7 +1,7 @@
 "use strict";
 const {createAccountRevocationFence}=require("./accountRevocationFence.cjs");
 // Isolated staging-only runtime. No AI entitlement or provider calls.
-const {DELETION_FLAG}=require("./provenanceRetention.cjs");
+const {DELETION_FLAG,sessionDeletionAllowed}=require("./provenanceRetention.cjs");
 const QUOTA_ROOT="_reflectAiPrivate/reflect-8fdc8/sessionDeletionQuotas";
 const LIMIT=60,WINDOW_MS=3600000;
 const UID=/^[A-Za-z0-9_-]{1,128}$/;
@@ -18,7 +18,7 @@ function createSessionDeletionRuntime({db,projectId,locallyEnabled=false,clock=D
     return db.runTransaction(async tx=>{
       if(accountFence) await accountFence.requireActive(tx,uid);
       const [gate,snapshot]=await Promise.all([tx.get(flag),tx.get(ref)]);
-      if(!gate.exists||gate.data()?.enabled!==true) fail("unavailable");
+      if(!sessionDeletionAllowed(gate,uid)) fail("unavailable");
       const now=clock();
       if(!Number.isSafeInteger(now)||now<0||now>8640000000000000) fail("unavailable");
       const window=Math.floor(now/WINDOW_MS);

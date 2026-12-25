@@ -713,3 +713,48 @@ test("C1 S3 worker-bound required scope cannot be removed or downgraded",async()
   assert.equal((await service.scrubDeletedSession(...args)).done,true);
   assert.equal((await service.scrubDeletedSessionAcceptances(...args)).done,true);
 });
+
+test("owner-scoped private deletion gate is fail closed at quota and transaction",async()=>{
+  const {db,docs}=fixture();
+  const {DELETION_FLAG}=require("./provenanceRetention.cjs");
+  const {createSessionDeletionRuntime,QUOTA_ROOT}=require("./provenanceRetentionDeletionRuntime.cjs");
+  const retention=createProvenanceRetention({db,projectId:"reflect-ai-staging",deleteField:()=>DELETE,requireDeletionFlag:true});
+  const quota=createSessionDeletionRuntime({db,projectId:"reflect-ai-staging",locallyEnabled:true,clock:()=>1000});
+  const otherLive=live.replace("/alice/","/bob/");
+  docs.set(live,{chatHistory:[]});
+  docs.set(otherLive,{chatHistory:[]});
+  const erase=uid=>retention.revokeAndDeleteSession({sessionId:"s1",confirmed:true},{uid});
+  const blocked=async(uid)=>{
+    await assert.rejects(quota.rateLimit(uid),{code:"unavailable"});
+    await assert.rejects(erase(uid),/session-deletion-disabled/);
+    assert.ok(docs.has(uid==="alice"?live:otherLive));
+  };
+  for(const gate of [
+    {enabled:true,scope:"unknown",ownerUid:"alice"},
+    {enabled:true,scope:"owner-only-v1"},
+    {enabled:true,ownerUid:"alice"},
+    {enabled:false,ownerEnabled:true,scope:"owner-only-v1",ownerUid:"../alice"},
+    {enabled:false,ownerEnabled:false,scope:"owner-only-v1",ownerUid:"alice"},
+    {enabled:true,ownerEnabled:true,scope:"owner-only-v1",ownerUid:"alice"},
+    {enabled:true,ownerEnabled:true},
+    {enabled:"true",scope:"owner-only-v1",ownerUid:"alice"}
+  ]){
+    docs.set(DELETION_FLAG,gate);
+    await blocked("alice");
+  }
+  docs.set(DELETION_FLAG,{enabled:false,ownerEnabled:true,scope:"owner-only-v1",ownerUid:"alice"});
+  await blocked("bob");
+  assert.equal(docs.has(QUOTA_ROOT+"/bob"),false);
+  assert.equal(docs.has(JOB_ROOT+"/"+jobId("bob","s1")),false);
+  assert.equal(await quota.rateLimit("alice"),true);
+  // The transaction independently rejects a scope change after admission.
+  docs.set(DELETION_FLAG,{enabled:false,ownerEnabled:true,scope:"owner-only-v1",ownerUid:"bob"});
+  await assert.rejects(erase("alice"),/session-deletion-disabled/);
+  assert.ok(docs.has(live));
+  assert.equal(docs.has(JOB_ROOT+"/"+jobId("alice","s1")),false);
+  docs.set(DELETION_FLAG,{enabled:false,ownerEnabled:true,scope:"owner-only-v1",ownerUid:"alice"});
+  assert.deepEqual(await erase("alice"),{revoked:true});
+  assert.deepEqual(await erase("alice"),{revoked:true});
+  assert.equal(docs.has(live),false);
+  assert.ok(docs.has(otherLive));
+});

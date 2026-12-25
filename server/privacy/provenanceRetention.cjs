@@ -11,6 +11,19 @@ const MAX_BATCH = 100;
 const DIRECTORY_PAGE_SIZE=128,DIRECTORY_SCAN_LIMIT=160;
 const { createHash } = require("node:crypto");
 const DELETION_FLAG = "_reflectAiPrivate/reflect-8fdc8/runtimeFlags/sessionDeletion";
+// Shared private gate for quota admission and the final deletion transaction.
+// A scoped marker never admits another owner; malformed scope fails closed.
+// Explicit legacy enabled-only configuration remains compatible.
+function sessionDeletionAllowed(snapshot,uid){
+  const data=snapshot?.exists?snapshot.data():null;
+  if(!valid(uid)||!data)return false;
+  const scoped=["scope","ownerUid","ownerEnabled"].some(field=>Object.hasOwn(data,field));
+  if(!scoped)return data.enabled===true;
+  // Keep the legacy/global gate OFF: rolling back to a pre-scope runtime
+  // cannot accidentally turn this private permission into a global one.
+  return data.enabled===false&&data.ownerEnabled===true&&data.scope==="owner-only-v1"&&
+    valid(data.ownerUid)&&data.ownerUid===uid;
+}
 const JOB_ROOT = "_reflectAiPrivate/reflect-8fdc8/retentionJobs";
 const jobId = (uid, sid) => createHash("sha256").update(JSON.stringify([uid,sid])).digest("hex");
 
@@ -160,7 +173,7 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
       if(accountFence) await accountFence.requireActive(tx,uid);
       if(requireDeletionFlag){
         const flag=await tx.get(db.doc(DELETION_FLAG));
-        if(!flag.exists||flag.data()?.enabled!==true) throw Error("session-deletion-disabled");
+        if(!sessionDeletionAllowed(flag,uid)) throw Error("session-deletion-disabled");
       }
       const [live, marker, queued] = await Promise.all([tx.get(session), tx.get(guard), tx.get(job)]);
       const revoked = marker.exists && marker.data()?.provenanceRevoked === true;
@@ -319,4 +332,4 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
   }
   return Object.freeze({ scrubDeletedSession, scrubDeletedSessionAcceptances, revokeAndDeleteSession, listReadableSessionIds, inspectSessionDirectoryReadiness });
 }
-module.exports = { createProvenanceRetention, privateTurnProvenancePatch, JOB_ROOT, jobId, DELETION_FLAG, DIRECTORY_PAGE_SIZE, DIRECTORY_SCAN_LIMIT };
+module.exports = { createProvenanceRetention, privateTurnProvenancePatch, JOB_ROOT, jobId, DELETION_FLAG, DIRECTORY_PAGE_SIZE, DIRECTORY_SCAN_LIMIT, sessionDeletionAllowed };
