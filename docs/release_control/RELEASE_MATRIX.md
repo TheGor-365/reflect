@@ -1077,3 +1077,7 @@ Full historical evidence and superseded plans are preserved verbatim at immutabl
 
 ### 2026-12-21 — C1-S3 fresh hosted client identity and initial Sessions render PASS
 - Owner screenshot after fresh navigation with cache disabled: ACTIVE_MAIN_CHUNK `/assets/index-e8quUK4s.js` matches approved 30abb194 artifact; Sessions UI renders existing session and progress, prior 503 absent in tested context. Initial fresh client identity/render CLOSED. Prior stale-client hypothesis supported but exact original failure cause not isolated. Console retains Google Tag Manager QUIC timeout and attempt-status HTTP 403; impact on affected lifecycle unverified, do not suppress or weaken guards. Second independent client, live subscription, disposable QA create/edit/export/delete and cleanup composition remain open. No repeat technical deployment or signed gate.
+
+### 2026-12-26 — C1-S3 retention claim and memory inventory
+
+Owner inventory c184c8d087f837823f08d3f6aab40125c5a3037f classifies direct memory topics, events and projections as coordinate. At 888850d35b8ca8b4c2fb6d7d7cd67b41d639fbed, loss of memory scope between listing and claim reproduced one false completion before the fix. After the fix 41/41 retention tests passed locally. Exact push CI 8/8 passed (51861582781, 51861582831, 51861582857, 51861582735, 51861582773, 51861582694, 51861582732, 51861582858), including AD5 51861582858 with 26/26 jobs. No deploy or hosted worker activation. Scope loss before listing or on a later sweep remains open. No physical erasure inferred.
