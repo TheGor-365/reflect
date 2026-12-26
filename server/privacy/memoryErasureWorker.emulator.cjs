@@ -121,6 +121,7 @@ test("C1 S3 real SDK source-specific shared-topic erasure preserves other eviden
   const eventRefs=events.map(e=>own("memoryEvents/"+e.eventId));
   const source=own("sessions/"+sid),survivor=own("sessions/"+keep);
   const marker=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sid);
+  const survivorGuard=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+keep);
   const job=db.doc(JOB_ROOT+"/"+jobId(ownerId,sid));
   const extra=[own("goals/g1"),own("diaryNotes/d1"),own("memoryEvents/other-topic-event"),
     own("memoryTopics/other"),db.doc(root(foreignId)+"/memoryEvents/e1")];
@@ -128,7 +129,7 @@ test("C1 S3 real SDK source-specific shared-topic erasure preserves other eviden
   const capture=async refs=>Promise.all(refs.map(async ref=>{
     const snap=await ref.get();return {data:snap.data(),exists:snap.exists,updated:snap.updateTime?.toMillis()};
   }));
-  const all=[headRef,cacheRef,...eventRefs,source,survivor,marker,job,...extra];
+  const all=[headRef,cacheRef,...eventRefs,source,survivor,marker,survivorGuard,job,...extra];
   try {
     const seed=db.batch();
     seed.set(headRef,head);seed.set(cacheRef,cache);
@@ -150,6 +151,18 @@ test("C1 S3 real SDK source-specific shared-topic erasure preserves other eviden
     await headRef.set(head);
     await survivor.update({returnCheckIns:[]});
     await assert.rejects(make().eraseDeletedSessionTopic(input),/memory-audit-source-mismatch/);
+    await survivor.set(sourceFor(keep,events));
+    // Indirect Admin/legacy writers can leave a malformed guard or a
+    // conflicting owner identity on a surviving source. No partial topic
+    // compaction or cache invalidation may follow either condition.
+    const stableDerived=await capture([headRef,cacheRef,...eventRefs]);
+    await survivorGuard.set({provenanceRevoked:"false"});
+    await assert.rejects(make().eraseDeletedSessionTopic(input),/memory-source-erasure-survivor-unavailable/);
+    assert.deepEqual(await capture([headRef,cacheRef,...eventRefs]),stableDerived);
+    await survivorGuard.delete();
+    await survivor.update({ownerUid:foreignId});
+    await assert.rejects(make().eraseDeletedSessionTopic(input),/memory-source-erasure-survivor-unavailable/);
+    assert.deepEqual(await capture([headRef,cacheRef,...eventRefs]),stableDerived);
     await survivor.set(sourceFor(keep,events));
     const stableSurvivor=await capture([survivor,...extra]);
     assert.deepEqual(stableSurvivor.map(x=>x.data),preserved.map(x=>x.data));
@@ -439,7 +452,8 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
  const cleanSid="clean",cleanSource=own("sessions/"+cleanSid),cleanJob=jobFor(cleanSid),cleanGuard=guardFor(cleanSid);
  const foreignNested=db.doc("artifacts/reflect-8fdc8/users/foreign-"+uid+"/memoryEvents/absent/nested/x1");
  const sourceCleanup=own("memoryControl/sourceCleanup");
- const fixtures=[source,job,guard,blockedSource,blockedJob,blockedGuard,turn,acceptance,diary,goal,unknown,cleanSource,cleanJob,cleanGuard,foreignNested,sourceCleanup];
+ const privateOwnerErasure=db.doc("_reflectAiPrivate/reflect-8fdc8/memoryErasureFences/"+uid);
+ const fixtures=[source,job,guard,blockedSource,blockedJob,blockedGuard,turn,acceptance,diary,goal,unknown,cleanSource,cleanJob,cleanGuard,foreignNested,sourceCleanup,privateOwnerErasure];
  const seed=db.batch();
  const event=(eventId,topicId,sessionId,sequence=1)=>({schemaVersion:1,eventId,ownerId:uid,topicId,sessionId,sequence,
   kind:"owner.topic.return",origin:"owner",verification:"owner-observed",text:"synthetic-"+eventId,
@@ -473,6 +487,16 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
    // overwritten, and the job must not be claimed or its data scrubbed.
    const expectedPublic={schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"};
    const corruptPublic={...expectedPublic,ownerId:"foreign-"+uid};
+   // A surviving private legacy whole-owner marker independently fences
+   // the source-only claim, even with no public owner-wide erasure marker.
+   await privateOwnerErasure.set({schemaVersion:1,ownerId:uid});
+   const ownerBlocked=await make().runBatch({after:before(sid),diagnostics:true});
+   assert.ok(ownerBlocked.health.invalidOrStorageFailure>=1);
+   assert.deepEqual((await job.get()).data(),{schemaVersion:1,uid,sessionId:sid,status:"pending",memoryCleanupRequired:true});
+   assert.deepEqual((await turn.get()).data(),{billedPossible:true,provenance:{synthetic:true}});
+   assert.equal((await acceptance.get()).exists,true);
+   assert.ok((await db.getAll(...direct)).every(s=>s.exists));
+   await privateOwnerErasure.delete(); // synthetic fixture reset only
    await sourceCleanup.set(corruptPublic);
    const invalidClaim=await make().runBatch({after:before(sid),diagnostics:true});
    assert.ok(invalidClaim.health.invalidOrStorageFailure>=1);

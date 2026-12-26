@@ -45,13 +45,15 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
   async function readMemoryBoundary(tx,uid,sessionId,allowMissing=false){
     const root="artifacts/reflect-8fdc8/users/"+uid;
     const publicRef=db.doc(root+"/memoryControl/sourceCleanup");
-    const [ownerFence,source,guard,publicFence]=await Promise.all([
+    const [ownerFence,privateOwnerFence,source,guard,publicFence]=await Promise.all([
       tx.get(db.doc(root+"/memoryControl/erasure")),
+      tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/memoryErasureFences/"+uid)),
       tx.get(db.doc(root+"/sessions/"+sessionId)),
       tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/"+sessionId)),
       tx.get(publicRef)
     ]);
-    if(ownerFence.exists!==false)throw Error("owner-memory-erasure-fenced");
+    if(ownerFence?.exists!==false||privateOwnerFence?.exists!==false)
+      throw Error("owner-memory-erasure-fenced");
     if(source.exists!==false||guard.exists!==true||guard.data()?.provenanceRevoked!==true)
       throw Error("deleted-source-fence-required");
     if(publicFence.exists===false&&allowMissing)return publicRef;

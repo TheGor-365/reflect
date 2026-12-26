@@ -32,6 +32,24 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
   }
   requireDemo();
 
+  // Historical whole-owner erasure used independent private and public
+  // markers. Either one (or an ambiguous read) forbids source-specific
+  // discovery, compaction, cache invalidation and descendant inspection.
+  // The deleted source itself must still be absent and privately revoked.
+  async function requireDeletedSourceBoundary(tx,ownerId,sessionId){
+    const root=ROOT+"/"+ownerId;
+    const [publicFence,privateFence,marker,source]=await Promise.all([
+      tx.get(db.doc(root+"/memoryControl/erasure")),
+      tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/memoryErasureFences/"+ownerId)),
+      tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sessionId)),
+      tx.get(db.doc(root+"/sessions/"+sessionId))
+    ]);
+    if(publicFence?.exists!==false||privateFence?.exists!==false)
+      throw Error("owner-memory-erasure-fenced");
+    if(marker?.exists!==true||marker.data()?.provenanceRevoked!==true||source?.exists!==false)
+      throw Error("deleted-source-fence-required");
+  }
+
   // All pages are read in ONE transaction. Independent invocations or
   // mutable cursors cannot be concatenated into an erasure attestation.
   async function readBoundedPages(tx, query, cap, errorCode) {
@@ -124,14 +142,11 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
     return db.runTransaction(async tx => {
       requireDemo();
       const checkLease=requireLease===null?()=>{}:await requireLease(tx,ownerId,sessionId);
-      const [wholeOwner,marker,source,head,cache] = await Promise.all([
-        tx.get(db.doc(root+"/memoryControl/erasure")),tx.get(markerRef(sessionId)),
-        tx.get(sourceRef(sessionId)),tx.get(db.doc(root+"/memoryTopics/"+topicId)),
+      await requireDeletedSourceBoundary(tx,ownerId,sessionId);
+      const [head,cache] = await Promise.all([
+        tx.get(db.doc(root+"/memoryTopics/"+topicId)),
         tx.get(db.doc(root+"/memoryProjections/"+topicId))
       ]);
-      if (wholeOwner.exists !== false) throw Error("owner-memory-erasure-fenced");
-      if (marker.exists !== true || marker.data()?.provenanceRevoked !== true ||
-          source.exists !== false) throw Error("deleted-source-fence-required");
       const prefix = root+"/memoryEvents";
       const page = await readBoundedPages(tx,
         db.collection(prefix).where("topicId","==",topicId),
@@ -169,10 +184,18 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
       const sessionsById = Object.create(null);
       for (const sid of survivorIds) {
         const [saved,fence] = await Promise.all([tx.get(sourceRef(sid)),tx.get(markerRef(sid))]);
-        if (saved.exists !== true || (fence.exists && fence.data()?.provenanceRevoked === true)) {
+        // Match the primary directory / consent / AI recovery contract:
+        // only an absent guard or an explicitly false revocation is active.
+        // A root on the owner path is not sufficient if embedded ownership
+        // conflicts (e.g. an indirect Admin writer restored the wrong root).
+        const data=saved?.exists===true?saved.data():null;
+        const guard=fence?.exists===true?fence.data():null;
+        if(!plain(data)||(data.ownerUid!=null&&data.ownerUid!==ownerId)||
+          (data.uid!=null&&data.uid!==ownerId)||
+          !(fence?.exists===false||(fence?.exists===true&&plain(guard)&&guard.provenanceRevoked===false))){
           throw Error("memory-source-erasure-survivor-unavailable");
         }
-        sessionsById[sid] = saved.data();
+        sessionsById[sid] = data;
       }
       const newHead = events.length ? {...topic,lastSequence:events.length,lastEventId:events.at(-1).eventId} : null;
       if (events.length) {
@@ -214,14 +237,7 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
     return db.runTransaction(async tx=>{
       requireDemo();
       const checkLease=requireLease===null?()=>{}:await requireLease(tx,ownerId,sessionId);
-      const [wholeOwner,marker,source]=await Promise.all([
-        tx.get(db.doc(root+"/memoryControl/erasure")),
-        tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sessionId)),
-        tx.get(db.doc(root+"/sessions/"+sessionId))
-      ]);
-      if (wholeOwner.exists !== false) throw Error("owner-memory-erasure-fenced");
-      if (marker.exists !== true || marker.data()?.provenanceRevoked !== true ||
-          source.exists !== false) throw Error("deleted-source-fence-required");
+      await requireDeletedSourceBoundary(tx,ownerId,sessionId);
       const prefix=root+"/memoryEvents";
       const events=db.collection(prefix);
       // Two independent indexes catch a mismatched session/source pointer
@@ -273,14 +289,7 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
     return db.runTransaction(async tx=>{
       requireDemo();
       const checkLease=requireLease===null?()=>{}:await requireLease(tx,ownerId,sessionId);
-      const [wholeOwner,marker,source]=await Promise.all([
-        tx.get(db.doc(root+"/memoryControl/erasure")),
-        tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sessionId)),
-        tx.get(db.doc(root+"/sessions/"+sessionId))
-      ]);
-      if (wholeOwner.exists !== false) throw Error("owner-memory-erasure-fenced");
-      if (marker.exists !== true || marker.data()?.provenanceRevoked !== true ||
-          source.exists !== false) throw Error("deleted-source-fence-required");
+      await requireDeletedSourceBoundary(tx,ownerId,sessionId);
       const prefix=root+"/memoryProjections";
       const page=await readBoundedPages(tx,db.collection(prefix),MAX_TOPIC_EVENTS,"memory-cache-erasure-limit");
       const targets=[];
@@ -334,18 +343,11 @@ function createMemoryErasureWorker({ db, locallyEnabled = false, env = process.e
        ![input.ownerId,input.sessionId].every(v=>typeof v==="string"&&ID.test(v))||
        input.scope!=="deleted-session-derived-memory"||input.confirmed!==true)
       throw Error("invalid-memory-descendant-inspection-scope");
-    const {ownerId,sessionId}=input,root=ROOT+"/"+ownerId;
+    const {ownerId,sessionId}=input;
     const checkFence=()=>db.runTransaction(async tx=>{
       requireDemo();
       const checkLease=requireLease===null?()=>{}:await requireLease(tx,ownerId,sessionId);
-      const [wholeOwner,marker,source]=await Promise.all([
-        tx.get(db.doc(root+"/memoryControl/erasure")),
-        tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+ownerId+"/sessions/"+sessionId)),
-        tx.get(db.doc(root+"/sessions/"+sessionId))
-      ]);
-      if(wholeOwner.exists!==false)throw Error("owner-memory-erasure-fenced");
-      if(marker.exists!==true||marker.data()?.provenanceRevoked!==true||source.exists!==false)
-        throw Error("deleted-source-fence-required");
+      await requireDeletedSourceBoundary(tx,ownerId,sessionId);
       checkLease();
     });
     await checkFence();
