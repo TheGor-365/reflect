@@ -92,7 +92,7 @@ function createSessionDeletionComposition({db,projectId,deleteField,locallyEnabl
   // An individual source tombstone alone cannot protect shared topic/checkpoint reads.
   if(accountFenceEnabled!==true||(!isolateDerivedMemory&&!demoMemoryCleanup))
     throw Error("unsafe-deletion-memory-isolation");
-  const retention=createProvenanceRetention({db,projectId,deleteField,requireDeletionFlag:true,accountFenceEnabled:true,demoMemoryCleanup,isolateDerivedMemory:true});
+  const retention=createProvenanceRetention({db,projectId,deleteField,requireDeletionFlag:true,accountFenceEnabled:true,demoMemoryCleanup,isolateDerivedMemory});
   const runtime=createSessionDeletionRuntime({db,projectId,locallyEnabled,clock,accountFenceEnabled});
   return createSessionDeletionListener({verifyAuth,verifyAppCheck,authorizeAccount,rateLimit:runtime.rateLimit,
     revoke:retention.revokeAndDeleteSession});
