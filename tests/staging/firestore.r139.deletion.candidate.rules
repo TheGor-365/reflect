@@ -45,7 +45,8 @@ service cloud.firestore {
         allow get, list: if own(uid) && memoryNotFenced(uid);
       }
       match /sessions/{sid} {
-        allow read: if own(uid);
+        // A privileged recreation must not restore direct reads after revocation.
+        allow get: if own(uid) && notRevoked(uid, sid);
         allow create, update: if own(uid) && notRevoked(uid, sid);
         allow delete: if false;
       }

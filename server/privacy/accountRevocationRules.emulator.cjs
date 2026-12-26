@@ -144,22 +144,20 @@ test("account fence blocks revoked owner and composes active session and memory 
    }
    assert.equal((await fs.getDocFromServer(fs.doc(alice.store,activeChild))).exists(),true);
    console.log("C1_S3_REVOKED_SESSION_DESCENDANT_READ_FENCE_PASS");
-   if(prototypeIsolation){
-     // Current deployed-candidate Rules are characterized, NOT accepted
-     // as root read isolation. Only synthetic Admin recreation.
-     await db.doc(source).set({synthetic:true});
-     assert.equal((await fs.getDocFromServer(fs.doc(alice.store,source))).exists(),true);
-     const roots=await fs.getDocsFromServer(fs.collection(alice.store,root(alice.uid)+"/sessions"));
-     assert.ok(roots.docs.some(row=>row.id===sourceId));
-     assert.ok(roots.docs.some(row=>row.id==="s1"));
-     await assert.rejects(fs.getDocFromServer(fs.doc(bob.store,source)),denied);
-     await assert.rejects(fs.updateDoc(fs.doc(alice.store,source),{changed:true}),denied);
-     const safe=await retention.listReadableSessionIds({},{uid:alice.uid});
-     assert.deepEqual(safe,{ids:["s1"],nextAfter:null});
-     await db.doc(source).delete();
-     console.log("C1_S3_ROOT_READ_GAP_CHARACTERIZED_NOT_FIXED");
-     console.log("C1_S3_GUARDED_DIRECTORY_REVOKED_ID_EXCLUSION_PASS");
-   }
+   // A privileged recreation cannot restore the revoked parent read path.
+   // Rules deny direct get and list; the signed Admin directory remains the
+   // only list surface and excludes the revoked ID.
+   await db.doc(source).set({synthetic:true});
+   await assert.rejects(fs.getDocFromServer(fs.doc(alice.store,source)),denied);
+   await assert.rejects(fs.getDocsFromServer(fs.collection(alice.store,root(alice.uid)+"/sessions")),denied);
+   assert.equal((await fs.getDocFromServer(fs.doc(alice.store,root(alice.uid)+"/sessions/s1"))).exists(),true);
+   await assert.rejects(fs.getDocFromServer(fs.doc(bob.store,source)),denied);
+   await assert.rejects(fs.updateDoc(fs.doc(alice.store,source),{changed:true}),denied);
+   const safe=await retention.listReadableSessionIds({},{uid:alice.uid});
+   assert.deepEqual(safe,{ids:["s1"],nextAfter:null});
+   await db.doc(source).delete();
+   console.log("C1_S3_REVOKED_PARENT_READ_DENIAL_PASS");
+   console.log("C1_S3_GUARDED_DIRECTORY_REVOKED_ID_EXCLUSION_PASS");
    const activeGuard=track("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+alice.uid+"/sessions/s1");
    const activeSession=fs.doc(alice.store,root(alice.uid)+"/sessions/s1");
    for(const state of [{},{provenanceRevoked:null},{provenanceRevoked:"false"}]){
