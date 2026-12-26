@@ -32,7 +32,8 @@ test("memory reply uses trusted fenced consent instead of injected permissive st
 });
 test("session deletion composition returns redacted 403 before quota writes",async()=>{
  const {db,reads}=fixture();
- const listener=createSessionDeletionComposition({db,projectId,locallyEnabled:true,accountFenceEnabled:true,deleteField:()=>null,verifyAuth:async()=>({uid}),verifyAppCheck:async()=>({appId:APP_ID,alreadyConsumed:false}),authorizeAccount:async()=>true});
+ assert.throws(()=>createSessionDeletionComposition({db,projectId,locallyEnabled:true,accountFenceEnabled:true,deleteField:()=>null,verifyAuth:async()=>({uid}),verifyAppCheck:async()=>({appId:APP_ID,alreadyConsumed:false}),authorizeAccount:async()=>true}),/unsafe-deletion-memory-isolation/);
+ const listener=createSessionDeletionComposition({db,projectId,locallyEnabled:true,accountFenceEnabled:true,isolateDerivedMemory:true,deleteField:()=>null,verifyAuth:async()=>({uid}),verifyAppCheck:async()=>({appId:APP_ID,alreadyConsumed:false}),authorizeAccount:async()=>true});
  const req=Readable.from([JSON.stringify({confirmed:true,sessionId:"session-fixture"})]);
  Object.assign(req,{url:PATH,method:"POST",headers:{origin:ORIGIN,"content-type":"application/json",authorization:"Bearer "+"a".repeat(40),"x-firebase-appcheck":"b".repeat(40)}});
  let status,body;
