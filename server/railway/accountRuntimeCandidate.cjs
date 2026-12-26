@@ -36,7 +36,7 @@ function composeAccountRuntime({locallyEnabled=false,projectId,appId,origin,db,a
  const recovery=createAiTurnRecovery({...shared,provenance});
  // Both explicit scoped entries reuse the protected factories.
  const providerOptions=fixture?{...shared,appId,provenance,
-  readSecret:fixture.readSecret,transport:fixture.transport,syntheticScope:fixture.syntheticScope??null,requireKnownSettlement:true}:null;
+  readSecret:fixture.readSecret,transport:fixture.transport,requireRuntimeEnabled:fixture.requireRuntimeEnabled===true,syntheticScope:fixture.syntheticScope??null,requireKnownSettlement:true}:null;
  const handlers=providerOptions?createRailwayReplyHandlers({...providerOptions,
   interactionEnabled:true,attemptRecoveryEnabled:true}):
   {handleReply:denyProvider,handleRecoveryReply:denyProvider};
@@ -115,15 +115,16 @@ function createAccountRuntimeHostedCandidate(options,approval){
    if(!await enabled()||!withinScope())throw Error("provider-disabled");
    return process.env.REFLECT_SYNTHETIC_AI_XAI_KEY;
  };
- const transport=async(url,request)=>{
+ const transport=(url,request)=>{
    if(url!==require("../ai/xaiContract.cjs").ENDPOINT||request?.method!=="POST"||request.redirect!=="error"||
       typeof request.body!=="string"||(!onDemand&&!scope.bodySha256.includes(require("node:crypto").createHash("sha256").update(request.body,"utf8").digest("hex")))||
-      !await enabled()||!withinScope()||request.signal?.aborted!==false)
+      !withinScope()||request.signal?.aborted!==false)
       throw Error("provider-disabled");
-   // Fixed upstream, no redirect/fallback. Last observed flag is not atomic
-   // with remote receipt; an ambiguous attempt retains the durable ticket.
+   // Fixed upstream, no redirect/fallback. The final hosted authorization reads the flag
+   // and source in one transaction before this synchronous invocation.
+   // That observation is not atomic with the remote receipt.
    return fetch(url,request);
  };
- return composeAccountRuntime(options,{readSecret,transport,...(onDemand?{ownerUid:scope.uid}:{syntheticScope:scope})});
+ return composeAccountRuntime(options,{readSecret,transport,requireRuntimeEnabled:true,...(onDemand?{ownerUid:scope.uid}:{syntheticScope:scope})});
 }
 module.exports={createAccountRuntimeCandidate,createAccountRuntimeOfflineCandidate,createAccountRuntimeHostedCandidate,createAccountDeletionDemoRuntime};

@@ -346,11 +346,16 @@ test("owner on-demand hosted scope accepts distinct consented messages without a
  let principal=uid;
  hosted.auth={...opts.auth,verifyIdToken:async()=>({uid:principal}),getUser:async id=>({uid:id,disabled:false,emailVerified:true,email:"fixture@example.invalid"})};
  hosted.appCheck={...opts.appCheck,verifyToken:async()=>({appId,alreadyConsumed:false,token:{exp:Math.floor(Date.now()/1000)+60}})};
- let calls=0;
+ let calls=0,lateProbe=false,lateAllow=false,lateFetches=0;
  const messages=["First synthetic question","Second distinct synthetic question","Corrected synthetic question"];
  const interaction={version:"reflect.interaction.v1",answer:"Synthetic answer",intent:"understand",stage:"synthesize",clarifyingQuestion:"",insights:[],recommendationCandidates:[],goalCandidates:[],sourceRefs:["current-message"],unknowns:[],safetyFlags:[]};
  t.mock.method(globalThis,"fetch",async(url,request)=>{
   assert.equal(url,"https://api.x.ai/v1/responses");
+  if(lateProbe){
+   lateFetches++;
+   if(!lateAllow)return new Response(null,{status:503});
+   return new Response(JSON.stringify({model:"grok-4.3",status:"completed",output:[{type:"message",role:"assistant",content:[{type:"output_text",text:JSON.stringify(interaction)}]}],usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:195000}}),{status:200,headers:{"content-type":"application/json"}});
+  }
   const body=JSON.parse(request.body);
   assert.equal(body.store,false);assert.equal(body.input.length,calls===2?3:2);
   if(calls===2){assert.match(body.input[1].content,/First synthetic question/);assert.doesNotMatch(body.input[1].content,/Second distinct synthetic question/);}
@@ -398,6 +403,87 @@ test("owner on-demand hosted scope accepts distinct consented messages without a
  assert.equal(records.get(session).chatHistory.length,4);
  assert.equal(records.get(root+"providerAdmissions/"+uid).active.length,0);
  assert.equal(calls,3);
+ // Regression: the old hosted transport performed a second async
+ // runtime flag read after the source check. The final read must instead
+ // share the source transaction before fetch can be invoked.
+ const {requestLedgerPath}=require("../ai/hostedBudget.cjs");
+ const originalDoc=hosted.db.doc;
+ let flagReads=0,lateAction=null;
+ t.mock.method(hosted.db,"doc",p=>{
+  const ref=originalDoc(p);
+  if(p===root+"runtimeFlags/ai"){
+   const get=ref.get;
+   ref.get=async()=>{
+    const snapshot=await get.call(ref);
+    if(lateAction&&++flagReads===2)lateAction();
+    return snapshot;
+   };
+  }
+  return ref;
+ });
+ const originalTransaction=hosted.db.runTransaction;
+ t.mock.method(hosted.db,"runTransaction",fn=>originalTransaction(tx=>fn({...tx,
+  async get(ref){
+   // Ignore budget reservation's flag read, which precedes secret loading.
+   if(ref.path===root+"runtimeFlags/ai"&&lateAction&&flagReads===1){
+    flagReads++;lateAction();
+   }
+   return tx.get(ref);
+  }
+ })));
+ lateProbe=true;
+ for(const kind of ["single-source-revoke","memory-source-revoke","consented-source-revoke","runtime-disable","consented-active"]){
+  now+=61_000;flagReads=0;lateFetches=0;
+  const rid="request-fixture-late-"+kind,sid="session-late-"+kind,turn="user-"+rid;
+  const saved="artifacts/reflect-8fdc8/users/"+uid+"/sessions/"+sid;
+  const guard=root+"attemptOwners/"+uid+"/sessions/"+sid;
+  const current=kind==="memory-source-revoke",external=kind.startsWith("consented-");
+  lateAllow=kind==="consented-active";
+  const text="Synthetic late-bound question",previous=records.get(session).chatHistory.slice(0,2);
+  let context={};
+  if(external){
+   const {SCOPE,CONSENT_VERSION:CONTEXT_VERSION}=require("../privacy/contextConsent.cjs");
+   const grantId="grant-fixture-late-"+kind;
+   records.set(saved,{ownerUid:uid,chatHistory:previous});
+   assert.equal((await post("/v1/privacy/context-consent",{action:"grant",grantId,sourceId:sid,scope:SCOPE,consentVersion:CONTEXT_VERSION})).status,200);
+   const preview=await post("/v1/ai/session-memory-preview",{grantId,sourceId:sid,scope:SCOPE,requestId:rid,message:text});
+   assert.equal(preview.status,200);
+   context={grantId,approvedDigest:preview.body.approvalDigest,externalHistoryApproved:true};
+  }
+  records.set(saved,{ownerUid:uid,chatHistory:[...(current||external?previous:[]),
+   {id:turn,role:"user",content:text,...(current?{contextMode:"current-session"}:{})}]});
+  lateAction=lateAllow?null:()=>{
+   if(kind==="runtime-disable")records.set(root+"runtimeFlags/ai",{enabled:false});
+   else{records.set(guard,{provenanceRevoked:true});records.delete(saved);}
+  };
+  const envelope={requestId:rid,message:text,sessionId:sid,sourceTurnId:turn,
+   consent:{granted:true,version:CONSENT_VERSION,scope:"one-message"},
+   ...(current?{currentSessionContext:true,contextLevel:"optimal"}:context)};
+  const result=await post(current||external?"/v1/ai/session-memory-reply":"/v1/ai/reply-recovery",envelope);
+  lateAction=null;
+  const receipt=records.get(guard+"/turns/"+turn);
+  const ledger=records.get(requestLedgerPath(uid,rid));
+  if(lateAllow){
+   assert.equal(lateFetches,1,kind);
+   assert.equal(result.status,200,JSON.stringify(result.body));
+   assert.equal(result.body.historyUsed,true);
+   assert.equal(receipt?.status,"persisted_reply",kind);
+   assert.equal(ledger?.settlementState,"actual-settled",kind);
+   assert.equal(ledger?.actualUsdTicks,195000,kind);
+   assert.equal(records.get(root+"providerAdmissions/"+uid).active.length,0,kind);
+   continue;
+  }
+  assert.equal(flagReads,2,kind);
+  assert.equal(lateFetches,0,kind+" must never invoke remote fetch");
+  assert.equal(result.status,kind==="runtime-disable"?503:403,kind);
+  assert.equal(receipt?.status,"failed_before_provider",kind);
+  assert.equal(receipt?.noDispatchConfirmed,true,kind);
+  assert.equal(ledger?.settlementState,"not-dispatched",kind);
+  assert.equal(ledger?.actualUsdTicks,0,kind);
+  assert.equal(records.get(root+"providerAdmissions/"+uid).active.length,0,kind);
+  records.set(root+"runtimeFlags/ai",{enabled:true});
+ }
+ lateProbe=false;
  records.set(root+"entitlements/"+uid,{...entitlement,enabled:false});
  assert.equal((await post("/v1/ai/diagnostics",{})).status,403);
  records.set(root+"entitlements/"+uid,entitlement);

@@ -115,7 +115,7 @@ function createAdmittedExecution({db,projectId,accountFenceEnabled=false,clock=D
   };
 }
 function createHostedHandler({
-  db, projectId, appId, readSecret, transport, clock = Date.now,
+  db, projectId, appId, readSecret, transport, requireRuntimeEnabled = false, clock = Date.now,
   interactionEnabled = false, attemptRecoveryEnabled = false,
   evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null, syntheticScope = null,
   requireKnownSettlement = syntheticScope !== null
@@ -126,6 +126,8 @@ function createHostedHandler({
       typeof transport !== "function" ||
       typeof clock !== "function" ||
       typeof evidenceV2Enabled !== "boolean" ||
+      typeof requireRuntimeEnabled !== "boolean" ||
+      (requireRuntimeEnabled&&(!attemptRecoveryEnabled||!accountFenceEnabled)) ||
       (evidenceV2Enabled && (!interactionEnabled || !attemptRecoveryEnabled))) {
     fail("unsafe-environment");
   }
@@ -197,7 +199,7 @@ function createHostedHandler({
         ()=>{providerAttempted=true;lifecycle?.markDispatched();},
         null,prepared.bodySha256,receipt=>{
           observedCharge=receipt.actualUsdTicks;observedUsage=receipt.actualUsage;
-        },recovery?()=>recovery.authorizeSingleMessage(attempt):null);
+        },recovery?()=>recovery.authorizeSingleMessage(attempt,null,requireRuntimeEnabled):null);
       // A validated upstream charge is independent of local persistence.
       observedCharge=value.actualUsdTicks ?? null;
       observedUsage=value.usage ?? null;

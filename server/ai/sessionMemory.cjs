@@ -428,6 +428,22 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
     return true;
   }
   const authorizeCommit=(tx,args,stored)=>authorizeSnapshot(tx,args,stored);
+  // Final hosted egress fence. Reuse the exact digest/scope validation
+  // from atomic reply persistence; check the kill switch in that same
+  // transaction instead of deferring a runtime flag read to the transport.
+  async function authorizeEgress(args){
+    if(!accountFence||typeof db.runTransaction!=="function")fail("permission-denied");
+    const ordinary=args?.currentSessionContext===true;
+    const target=ordinary?currentTarget(args):safeSourcePrincipal(args?.principal,args?.grantId,args?.sourceId,args?.requestId,args?.message);
+    const ref=db.doc(`artifacts/${NAMESPACE}/users/${target.uid}/sessions/${target.sourceId}`);
+    return db.runTransaction(async tx=>{
+      await accountFence.requireActive(tx,target.uid).catch(()=>fail("permission-denied"));
+      const flag=await tx.get(db.doc(`_reflectAiPrivate/${NAMESPACE}/runtimeFlags/ai`));
+      if(flag?.exists!==true||flag.data()?.enabled!==true)fail("unavailable");
+      if(!ordinary&&await consentStore.checkInTransaction(tx,target)!==true)fail("permission-denied");
+      return authorizeSnapshot(tx,args,await tx.get(ref));
+    });
+  }
   async function authorizeDelivery(args,replyText){
     const ordinary=args?.currentSessionContext===true;
     const target=ordinary?currentTarget(args):safeSourcePrincipal(args?.principal,args?.grantId,args?.sourceId,args?.requestId,args?.message);
@@ -438,7 +454,7 @@ function createSessionMemoryAdapter({ db, consentStore, projectId, accountFenceE
       return authorizeSnapshot(tx,args,await tx.get(ref),replyText);
     });
   }
-  return Object.freeze({ preview, authorize, authorizeCommit, authorizeDelivery });
+  return Object.freeze({ preview, authorize, authorizeCommit, authorizeDelivery, authorizeEgress });
 }
 
 module.exports = {

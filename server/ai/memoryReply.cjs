@@ -90,7 +90,7 @@ function validateMemoryReplyPayload(data, {allowCurrentSession=false}={}) {
 function createMemoryReplyExecutor({
   budget, recovery, memory, adapter, readSettings, clock = Date.now,
   appId = APP_ID, evidenceV2Enabled = false, requireOwnerActive = null, admitted = null,
-  requireKnownSettlement = false, allowCurrentSession = false
+  requireKnownSettlement = false, allowCurrentSession = false, requireRuntimeEnabled = false
 }) {
   if (!budget || typeof budget.reserve !== "function" ||
       typeof budget.finish !== "function" ||
@@ -104,6 +104,8 @@ function createMemoryReplyExecutor({
       typeof clock !== "function" || appId !== APP_ID ||
       typeof evidenceV2Enabled !== "boolean" ||
       (requireOwnerActive !== null && typeof requireOwnerActive !== "function") ||
+      typeof requireRuntimeEnabled !== "boolean" ||
+      (requireRuntimeEnabled&&(typeof memory.authorizeEgress!=="function"||!requireOwnerActive||!hasTransportBoundary(adapter))) ||
       (admitted !== null && typeof admitted !== "function") ||
       typeof requireKnownSettlement !== "boolean" || (requireKnownSettlement && !admitted) ||
       typeof allowCurrentSession !== "boolean" ||
@@ -209,6 +211,9 @@ function createMemoryReplyExecutor({
       // Unknown/injected adapters cannot certify that transport was never invoked.
       if(!preciseDispatch)lifecycle?.markDispatched();
       const reauthorizeContext=hasTransportBoundary(adapter)?async()=>{
+        // Hosted: the exact approved digest and runtime flag are checked
+        // in one transaction; do not repeat the non-atomic preview reads.
+        if(requireRuntimeEnabled)return memory.authorizeEgress(target);
         const latest=await memory.authorize(target);
         // Never send a newly generated excerpt bundle in place of the exact
         // approved one. The existing digest covers the selected bytes.
@@ -300,7 +305,7 @@ function createMemoryReplyExecutor({
 }
 
 function createMemoryReplyHandler({
-  db, projectId, appId, readSecret, transport, consentStore,
+  db, projectId, appId, readSecret, transport, consentStore, requireRuntimeEnabled = false,
   clock = Date.now, evidenceV2Enabled = false, accountFenceEnabled = false, provenance = null, syntheticScope = null,
   requireKnownSettlement = syntheticScope !== null, allowCurrentSession = false
 }) {
@@ -309,6 +314,7 @@ function createMemoryReplyHandler({
       !db || !consentStore || typeof consentStore.check !== "function" ||
       typeof readSecret !== "function" ||
       typeof transport !== "function") fail("unsafe-environment");
+  if(typeof requireRuntimeEnabled!=="boolean"||(requireRuntimeEnabled&&!accountFenceEnabled))fail("unsafe-environment");
   if(typeof accountFenceEnabled!=="boolean" || typeof requireKnownSettlement!=="boolean" ||
      typeof allowCurrentSession!=="boolean" || (allowCurrentSession&&(!accountFenceEnabled||!requireKnownSettlement||syntheticScope!==null)) ||
      (syntheticScope!==null&&!requireKnownSettlement) || (requireKnownSettlement&&!accountFenceEnabled)) fail("unsafe-environment");
@@ -329,7 +335,7 @@ function createMemoryReplyHandler({
     }),
     readSettings: uid => readOwnerSettings(db, uid, {projectId,accountFenceEnabled}),
     clock, appId, evidenceV2Enabled, requireOwnerActive,
-    requireKnownSettlement, allowCurrentSession,
+    requireKnownSettlement, allowCurrentSession, requireRuntimeEnabled,
     admitted:createAdmittedExecution({db,projectId,accountFenceEnabled,clock,exclusive:requireKnownSettlement})
   });
 }

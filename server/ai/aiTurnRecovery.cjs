@@ -507,12 +507,20 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
 
   // Read-only reauthorization at the adapter's pre-egress, in-flight and
   // response boundaries. No lock or claim of remote cancellation.
-  async function authorizeSingleMessage(attempt, reply=null) {
+  async function authorizeSingleMessage(attempt, reply=null, requireRuntimeEnabled=false) {
+    if(typeof requireRuntimeEnabled!=="boolean"||(requireRuntimeEnabled&&(!accountFence||reply!==null)))fail("unsafe-environment");
     const target=validateTurnTarget(attempt),{session,receipt,guard}=refs(target);
     return db.runTransaction(async tx=>{
       if(accountFence){
         try{await accountFence.requireActive(tx,target.uid);}
         catch(error){if(error?.message==="account-revoked")fail("permission-denied");throw error;}
+      }
+      // The pinned hosted runtime reads the kill switch and exact claimed
+      // source in the SAME read-only transaction. No async flag read may
+      // follow this authorization before invoking the external transport.
+      if(requireRuntimeEnabled){
+        const flag=await tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/runtimeFlags/ai"));
+        if(flag?.exists!==true||flag.data()?.enabled!==true)fail("unavailable");
       }
       await requireUnrevoked(tx,guard);
       const [stored,snap]=await Promise.all([tx.get(session),tx.get(receipt)]);
