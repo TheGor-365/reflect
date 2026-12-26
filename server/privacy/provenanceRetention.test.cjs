@@ -489,6 +489,7 @@ test("deletion composition uses private quota and atomic flag with no injected q
   docs.set(live,{chatHistory:[]});
   const listener=createSessionDeletionComposition({db,projectId:"reflect-ai-staging",
     deleteField:()=>DELETE,locallyEnabled:true,clock:()=>1000,
+    accountFenceEnabled:true,isolateDerivedMemory:true,
     verifyAuth:async()=>({uid:"alice"}),verifyAppCheck:async()=>({appId:DELETION_APP,alreadyConsumed:false}),
     authorizeAccount:async()=>true});
   const invoke=async()=>{
@@ -505,6 +506,8 @@ test("deletion composition uses private quota and atomic flag with no injected q
   assert.equal(await invoke(),200);
   assert.equal(await invoke(),200);
   assert.ok(!docs.has(live));
+  assert.deepEqual(docs.get("artifacts/reflect-8fdc8/users/alice/memoryControl/sourceCleanup"),
+    {schemaVersion:1,ownerId:"alice",state:"source-cleanup-unverified"});
   assert.deepEqual(docs.get(QUOTA_ROOT+"/alice"),{schemaVersion:1,window:0,count:2});
   assert.equal(docs.get(JOB_ROOT+"/"+jobId("alice","s1")).status,"pending");
   docs.set(DELETION_FLAG,{enabled:false});
