@@ -27,6 +27,19 @@ function sessionDeletionAllowed(snapshot,uid){
 const JOB_ROOT = "_reflectAiPrivate/reflect-8fdc8/retentionJobs";
 const jobId = (uid, sid) => createHash("sha256").update(JSON.stringify([uid,sid])).digest("hex");
 
+// A missing queue flag is not proof of legacy scope. The durable owner
+// source fence is intentionally conservative: it cannot identify which
+// legacy job belongs to the deleted source. Any present/ambiguous marker
+// or retained derived-work evidence blocks legacy processing, including
+// after a new sweep. Never normalize the marker or infer erasure from it.
+async function requireLegacyRetentionScope(tx,db,uid,...rows){
+  if(rows.some(row=>["memoryCleanupRequired","memoryCleanup","manualRetryRevision","lastManualRetry"]
+    .some(field=>Object.hasOwn(row,field))))
+    throw Error("invalid-retention-memory-scope");
+  const fence=await tx.get(db.doc("artifacts/reflect-8fdc8/users/"+uid+"/memoryControl/sourceCleanup"));
+  if(fence?.exists!==false)throw Error("invalid-retention-memory-scope");
+}
+
 // Same exact field disposition for session and drained-account cleanup.
 function privateTurnProvenancePatch(data,deleteField){
   const patch={};
@@ -82,6 +95,7 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
       }
     };
     check();
+    if(!workerMemoryCleanupRequired)await requireLegacyRetentionScope(tx,db,uid,row);
     return check;
   }
   async function scrubDeletedSession(body, principal) {
@@ -332,4 +346,4 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
   }
   return Object.freeze({ scrubDeletedSession, scrubDeletedSessionAcceptances, revokeAndDeleteSession, listReadableSessionIds, inspectSessionDirectoryReadiness });
 }
-module.exports = { createProvenanceRetention, privateTurnProvenancePatch, JOB_ROOT, jobId, DELETION_FLAG, DIRECTORY_PAGE_SIZE, DIRECTORY_SCAN_LIMIT, sessionDeletionAllowed };
+module.exports = { createProvenanceRetention, privateTurnProvenancePatch, requireLegacyRetentionScope, JOB_ROOT, jobId, DELETION_FLAG, DIRECTORY_PAGE_SIZE, DIRECTORY_SCAN_LIMIT, sessionDeletionAllowed };

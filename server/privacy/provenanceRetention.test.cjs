@@ -789,3 +789,97 @@ test("pending job cannot lose memory scope between listing and claim",async()=>{
     assert.ok(docs.get(root+"/turns/u000").provenance);
   }
 });
+
+test("C1 S3 unflagged pending job under durable source cleanup fence cannot be treated as legacy",async()=>{
+  for(const marker of [{schemaVersion:1,ownerId:"alice",state:"source-cleanup-unverified"},{malformed:true}]){
+    const {docs,worker}=fixture();
+    const path=JOB_ROOT+"/"+jobId("alice","s1");
+    const job={schemaVersion:1,uid:"alice",sessionId:"s1",status:"pending"};
+    docs.set(root,{provenanceRevoked:true});
+    docs.set("artifacts/reflect-8fdc8/users/alice/memoryControl/sourceCleanup",marker);
+    docs.set(path,job);
+    docs.set(root+"/acceptances/a",{status:"accepted"});
+    const result=await worker.runBatch({diagnostics:true});
+    assert.equal(result.completed,0);
+    assert.equal(result.health.invalidOrStorageFailure,1);
+    assert.deepEqual(docs.get(path),job);
+    assert.ok(docs.get(root+"/turns/u000").provenance);
+    assert.ok(docs.has(root+"/acceptances/a"));
+  }
+});
+
+test("C1 S3 later sweep cannot complete a lost-scope job with durable fence or derived progress",async()=>{
+  for(const evidence of ["source-fence","memory-progress"]){
+    const {docs,worker}=fixture();
+    const path=JOB_ROOT+"/"+jobId("alice","s1");
+    const job={schemaVersion:1,uid:"alice",sessionId:"s1",status:"pending",
+      ...(evidence==="memory-progress"?{memoryCleanup:{scope:"known-direct-v1",status:"topic-processed"}}:{})};
+    docs.set(root,{provenanceRevoked:true});
+    if(evidence==="source-fence")docs.set("artifacts/reflect-8fdc8/users/alice/memoryControl/sourceCleanup",
+      {schemaVersion:1,ownerId:"alice",state:"source-cleanup-unverified"});
+    docs.set(path,{...job,memoryCleanupRequired:true});
+    assert.equal((await worker.runBatch()).pending,1);
+    docs.set(path,job);
+    const result=await worker.runBatch({diagnostics:true});
+    assert.equal(result.completed,0);
+    assert.equal(result.health.invalidOrStorageFailure,1);
+    assert.deepEqual(docs.get(path),job);
+    assert.ok(docs.get(root+"/turns/u000").provenance);
+  }
+});
+
+test("C1 S3 legacy attempt re-reads durable source fence before either scrub or completion",async()=>{
+  for(const boundary of ["claim","turns","acceptances"]){
+    const {db,docs,service,worker}=fixture();
+    const path=JOB_ROOT+"/"+jobId("alice","s1");
+    docs.set(live,{chatHistory:[]});
+    docs.set(root+"/acceptances/a",{status:"accepted"});
+    await service.revokeAndDeleteSession({sessionId:"s1",confirmed:true},{uid:"alice"});
+    const run=db.runTransaction.bind(db);
+    const marker="artifacts/reflect-8fdc8/users/alice/memoryControl/sourceCleanup";
+    db.runTransaction=async fn=>{
+      const result=await run(fn);
+      const guard=docs.get(root);
+      if(!docs.has(marker)&&docs.get(path)?.attempt&&
+        (boundary==="claim"||(boundary==="turns"&&guard?.turnCleanup?.done)||
+          (boundary==="acceptances"&&guard?.acceptanceCleanup?.done)))
+        docs.set(marker,{schemaVersion:1,ownerId:"alice",state:"source-cleanup-unverified"});
+      return result;
+    };
+    const result=await worker.runBatch({diagnostics:true});
+    assert.ok(docs.has(marker));
+    assert.equal(result.completed,0);
+    assert.equal(docs.get(path).status,"pending");
+    assert.equal(Object.hasOwn(docs.get(root+"/turns/u000"),"provenance"),boundary==="claim");
+    assert.equal(docs.has(root+"/acceptances/a"),boundary!=="acceptances");
+  }
+});
+
+test("unrelated owner source fence does not block an otherwise valid legacy cleanup",async()=>{
+  const {docs,service,worker,foreign}=fixture();
+  docs.set(live,{chatHistory:[]});
+  docs.set("artifacts/reflect-8fdc8/users/bob/memoryControl/sourceCleanup",
+    {schemaVersion:1,ownerId:"bob",state:"source-cleanup-unverified"});
+  await service.revokeAndDeleteSession({sessionId:"s1",confirmed:true},{uid:"alice"});
+  assert.equal((await worker.runBatch()).completed,1);
+  assert.ok(docs.get(foreign).provenance);
+});
+
+test("C1 S3 legacy claim retains derived-work evidence observed during listing",async()=>{
+  const {db,docs,worker}=fixture();
+  const path=JOB_ROOT+"/"+jobId("alice","s1");
+  const job={schemaVersion:1,uid:"alice",sessionId:"s1",status:"pending"};
+  docs.set(root,{provenanceRevoked:true});
+  docs.set(path,{...job,manualRetryRevision:1});
+  const run=db.runTransaction.bind(db);
+  let changed=false;
+  db.runTransaction=fn=>{
+    if(!changed){changed=true;docs.set(path,job);}
+    return run(fn);
+  };
+  const result=await worker.runBatch({diagnostics:true});
+  assert.equal(result.completed,0);
+  assert.equal(result.health.invalidOrStorageFailure,1);
+  assert.deepEqual(docs.get(path),job);
+  assert.ok(docs.get(root+"/turns/u000").provenance);
+});

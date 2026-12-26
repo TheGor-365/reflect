@@ -195,3 +195,38 @@ test("C1 S3 real SDK unsigned recovery respects deletion independently of proven
    const cleanup=db.batch();for(const ref of [receipt,session,guard,job])cleanup.delete(ref);await cleanup.commit();
  }
 });
+
+test("C1 S3 real SDK durable source fence blocks legacy classification on a later sweep",async()=>{
+ const {createProvenanceRetentionWorker}=require("./provenanceRetentionWorker.cjs");
+ const uid="scope-"+randomUUID(),sessionId="scope",id=jobId(uid,sessionId);
+ const job=db.doc(JOB_ROOT+"/"+id);
+ const guard=db.doc(`_reflectAiPrivate/reflect-8fdc8/attemptOwners/${uid}/sessions/${sessionId}`);
+ const marker=db.doc(`artifacts/reflect-8fdc8/users/${uid}/memoryControl/sourceCleanup`);
+ const receipt=guard.collection("turns").doc("u1"),event=guard.collection("acceptances").doc("a1");
+ const fence={schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"};
+ const pending={schemaVersion:1,uid,sessionId,status:"pending"};
+ const worker=createProvenanceRetentionWorker({db,projectId,deleteField:()=>FieldValue.delete()});
+ // The exact ID has a fixed hexadecimal width. Start immediately before
+ // it using a valid cursor, without needing or modifying any other job.
+ const after=(BigInt("0x"+id)-1n).toString(16).padStart(64,"0");
+ try{
+   await guard.set({provenanceRevoked:true});
+   await marker.set(fence);
+   await receipt.set({provenance:{mac:"synthetic"},billedPossible:true});
+   await event.set({status:"accepted"});
+   await job.set({...pending,memoryCleanupRequired:true});
+   await worker.runBatch({after});
+   assert.equal((await job.get()).data().status,"pending");
+   // Simulate loss of only the flag before a later listing.
+   await job.update({memoryCleanupRequired:FieldValue.delete()});
+   const observed=await worker.runBatch({after,diagnostics:true});
+   assert.ok(observed.health.invalidOrStorageFailure>=1);
+   assert.deepEqual((await job.get()).data(),pending);
+   assert.deepEqual((await marker.get()).data(),fence);
+   assert.deepEqual((await guard.get()).data(),{provenanceRevoked:true});
+   assert.deepEqual((await receipt.get()).data(),{provenance:{mac:"synthetic"},billedPossible:true});
+   assert.equal((await event.get()).exists,true);
+ }finally{
+   const cleanup=db.batch();for(const ref of [event,receipt,guard,marker,job])cleanup.delete(ref);await cleanup.commit();
+ }
+});

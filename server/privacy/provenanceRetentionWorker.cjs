@@ -2,7 +2,7 @@
 // Isolated worker: no timer, public endpoint or live runtime registration.
 const {createAccountRevocationFence}=require("./accountRevocationFence.cjs");
 const {randomUUID} = require("node:crypto");
-const { JOB_ROOT, jobId, createProvenanceRetention } = require("./provenanceRetention.cjs");
+const { JOB_ROOT, jobId, createProvenanceRetention, requireLegacyRetentionScope } = require("./provenanceRetention.cjs");
 const {eligible,afterFailure,afterSuccess,readRetry,MAX_FAILURES} = require("./provenanceRetentionRetry.cjs");
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const {validCursor}=require("./provenanceRetentionCursor.cjs");
@@ -138,6 +138,7 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
             throw Error("invalid-retention-memory-scope");
           if(Object.hasOwn(listed,"memoryCleanupRequired")!==Object.hasOwn(row,"memoryCleanupRequired"))
             return {skip:"stale"};
+          if(row.memoryCleanupRequired!==true)await requireLegacyRetentionScope(tx,db,row.uid,row,listed);
           if(row.memoryCleanupRequired===true&&!demoMemoryCleanup)return {skip:"stale"};
           if(!eligible(row,t)) return {skip:"backoff"};
           const a=attempt(row);
@@ -215,6 +216,7 @@ function createProvenanceRetentionWorker({db,projectId,deleteField,clock=Date.no
           // A malformed present flag is not an unflagged legacy job.
           if(memoryRequired ? !Object.hasOwn(row,"memoryCleanupRequired")||row.memoryCleanupRequired!==true :
             Object.hasOwn(row,"memoryCleanupRequired"))return "stale";
+          if(!memoryRequired)await requireLegacyRetentionScope(tx,db,uid,row);
           if(ok&&(finished||memoryAttention||memoryObservation)){
             const marker=await tx.get(db.doc(`_reflectAiPrivate/reflect-8fdc8/attemptOwners/${uid}/sessions/${sessionId}`));
             const state=marker.exists?marker.data():null;
