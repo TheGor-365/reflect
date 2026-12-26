@@ -11,8 +11,10 @@ service cloud.firestore {
       return !exists(guard) || get(guard).data.get('provenanceRevoked', true) == false;
     }
     function memoryNotFenced(uid) {
+      let privateFence = /databases/$(database)/documents/_reflectAiPrivate/reflect-8fdc8/memoryErasureFences/$(uid);
       return !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(uid)/memoryControl/erasure)
-        && !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(uid)/memoryControl/sourceCleanup);
+        && !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(uid)/memoryControl/sourceCleanup)
+        && !exists(privateFence);
     }
     match /_reflectAiPrivate/{document=**} {
       allow read, write: if false;

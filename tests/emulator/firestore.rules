@@ -11,8 +11,10 @@ service cloud.firestore {
     }
 
     function memoryNotFenced(userId) {
+      let privateFence = /databases/$(database)/documents/_reflectAiPrivate/reflect-8fdc8/memoryErasureFences/$(userId);
       return !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(userId)/memoryControl/erasure)
-        && !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(userId)/memoryControl/sourceCleanup);
+        && !exists(/databases/$(database)/documents/artifacts/reflect-8fdc8/users/$(userId)/memoryControl/sourceCleanup)
+        && !exists(privateFence);
     }
 
     // Only the known v1 Reflect app namespace is present in this client.

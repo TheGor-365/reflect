@@ -75,6 +75,22 @@ test("account fence blocks revoked owner and composes active session and memory 
        await assert.rejects(fs.getDocFromServer(fs.doc(person.store,child)),denied);
        await assert.rejects(fs.setDoc(fs.doc(person.store,child),{}),denied);
      }
+     if(!prototypeIsolation){
+       // Private-only legacy owner erasure must deny derived reads.
+       // Public erasure/sourceCleanup are absent; the other owner stays readable.
+       const privateFence=track("_reflectAiPrivate/reflect-8fdc8/memoryErasureFences/"+person.uid);
+       await db.doc(privateFence).set({synthetic:true});
+       for(const suffix of derived){
+         const p=root(person.uid)+suffix;
+         const col=root(person.uid)+suffix.slice(0,suffix.lastIndexOf("/"));
+         await assert.rejects(fs.getDocFromServer(fs.doc(person.store,p)),denied);
+         await assert.rejects(fs.getDocsFromServer(fs.collection(person.store,col)),denied);
+         const otherPath=root(other.uid)+suffix;
+         assert.equal((await fs.getDocFromServer(fs.doc(other.store,otherPath))).exists(),true);
+         await assert.rejects(fs.getDocFromServer(fs.doc(other.store,p)),denied);
+       }
+       await db.doc(privateFence).delete();
+     }
    }
    // Connect the accepted hosted deletion transaction to these actual
    // AD3 candidate Rules, using an isolated emulator-only staging facade.
