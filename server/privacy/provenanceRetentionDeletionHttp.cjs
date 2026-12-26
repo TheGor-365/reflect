@@ -90,7 +90,12 @@ function createSessionDeletionComposition({db,projectId,deleteField,locallyEnabl
   if(!locallyEnabled) return null;
   // Every trusted deletion writer must atomically fence all derived memory.
   // An individual source tombstone alone cannot protect shared topic/checkpoint reads.
-  if(accountFenceEnabled!==true||(!isolateDerivedMemory&&!demoMemoryCleanup))
+  // Hosted/trusted deletion must be account-fenced and source-isolated.
+  // The alternate demo cleanup harness is emulator-only and deliberately
+  // uses its own demo project identity, so it cannot compose that fence.
+  if(demoMemoryCleanup
+    ? accountFenceEnabled!==false||isolateDerivedMemory!==false
+    : accountFenceEnabled!==true||isolateDerivedMemory!==true)
     throw Error("unsafe-deletion-memory-isolation");
   const retention=createProvenanceRetention({db,projectId,deleteField,requireDeletionFlag:true,accountFenceEnabled:true,demoMemoryCleanup,isolateDerivedMemory});
   const runtime=createSessionDeletionRuntime({db,projectId,locallyEnabled,clock,accountFenceEnabled});

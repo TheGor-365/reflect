@@ -591,7 +591,7 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
    const [priorFlag,priorSweep]=await db.getAll(flag,sweep);
    try{
      const trust={verifyAuth:async()=>({uid}),verifyAppCheck:async()=>({appId:APP_ID,alreadyConsumed:false}),authorizeAccount:async()=>true};
-     const composition={...opts,...trust,locallyEnabled:true,accountFenceEnabled:true,demoMemoryCleanup:true};
+     const composition={...opts,...trust,locallyEnabled:true,demoMemoryCleanup:true};
      assert.throws(()=>createSessionDeletionComposition({...composition,db:{projectId:"reflect-ai-staging",doc:db.doc.bind(db),collection:db.collection.bind(db),runTransaction:db.runTransaction.bind(db)}}),/unsafe-memory-erasure/);
      assert.throws(()=>createProvenanceRetentionScheduler({...opts,demoMemoryCleanup:true,worker:{runBatch(){}}}),/unsafe-scheduler-environment/);
      const listener=createSessionDeletionComposition(composition);
