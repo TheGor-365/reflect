@@ -197,7 +197,7 @@ function createHostedHandler({
         ()=>{providerAttempted=true;lifecycle?.markDispatched();},
         null,prepared.bodySha256,receipt=>{
           observedCharge=receipt.actualUsdTicks;observedUsage=receipt.actualUsage;
-        });
+        },recovery?()=>recovery.authorizeSingleMessage(attempt):null);
       // A validated upstream charge is independent of local persistence.
       observedCharge=value.actualUsdTicks ?? null;
       observedUsage=value.usage ?? null;
@@ -219,6 +219,7 @@ function createHostedHandler({
         if (!recovery) throw new PolicyError("unavailable");
       }
       if(requireOwnerActive) await requireOwnerActive(input.uid);
+      if(recovery)await recovery.authorizeSingleMessage(attempt,value);
       return Object.freeze({
         text: value.text,
         ...(interactionEnabled && value.interaction

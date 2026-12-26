@@ -152,17 +152,19 @@ test("AD5.22a actual completed invocation releases only after local settlement",
  });
  assert.equal(await f.drain(),true);
 });
-test("AD5.22a transport callback only permitted on fenced adapter and never before validation",async()=>{
+test("AD5.22a transport callback marks both legacy and fenced dispatch, never before validation",async()=>{
  let keys=0,calls=0,marks=0;
  const deps={readSecret:()=>{keys++;return fakeKey;},transport:()=>{calls++;return syntheticReply();}};
  const plain=createXaiProviderAdapter(deps);
- await assert.rejects(plain.invoke("Synthetic",null,null,null,undefined,()=>marks++),{code:"unsafe-environment"});
+ await assert.rejects(plain.invoke("Synthetic",null,null,null,undefined,true),{code:"unsafe-environment"});
  const guarded=createXaiProviderAdapter({...deps,requireOwnerActive:async()=>true});
  await assert.rejects(guarded.invoke("Synthetic",null,null,null,uid,true),{code:"unsafe-environment"});
  assert.equal(hasTransportBoundary({invoke:guarded.invoke}),false);
  assert.equal(keys,0);assert.equal(calls,0);assert.equal(marks,0);
- await guarded.invoke("Synthetic",null,null,null,uid,()=>marks++);
+ await plain.invoke("Synthetic",null,null,null,undefined,()=>marks++);
  assert.equal(marks,1);assert.equal(calls,1);
+ await guarded.invoke("Synthetic",null,null,null,uid,()=>marks++);
+ assert.equal(marks,2);assert.equal(calls,2);
 });
 function hostedFixture(){
  const f=fixture(),db=f.db;
@@ -203,4 +205,122 @@ test("AD5.22a actual hosted handler transport error conservatively blocks drain"
  const handle=createHostedHandler({...f.options,readSecret:()=>fakeKey,transport:()=>{calls++;throw Error("synthetic unknown");}});
  await assert.rejects(handle(f.request),{code:"unavailable"});
  assert.equal(calls,1);await f.revoke();await assert.rejects(f.drain(),/provider-drain-pending/);
+});
+
+const {requestLedgerPath}=require("../ai/hostedBudget.cjs");
+const {createHash}=require("node:crypto");
+function singleRefs(f){
+ const {sessionId,sourceTurnId,requestId}=f.request.data;
+ const guard="_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/"+sessionId;
+ return {guard,receipt:guard+"/turns/"+sourceTurnId,ledger:requestLedgerPath(uid,requestId)};
+}
+function chargedReply(){
+ return new Response(JSON.stringify({model:MODEL,status:"completed",output:[{type:"message",role:"assistant",
+  content:[{type:"output_text",text:"Synthetic answer."}]}],usage:{input_tokens:10,output_tokens:10,cost_in_usd_ticks:1000}}),
+  {status:200,headers:{"content-type":"application/json"}});
+}
+test("C1 S3 ordinary saved source and exact receipt rechecked after secret resolution",async()=>{
+ for(const change of ["delete","archive","edit","receipt","edit-and-rebind","reply-exists"]){
+  const f=hostedFixture(),{guard,receipt,ledger}=singleRefs(f);let calls=0,keys=0;
+  const handle=createHostedHandler({...f.options,requireKnownSettlement:true,readSecret:async()=>{
+   keys++;
+   const source=f.state.get(f.session),saved=source.chatHistory[0];
+   if(change==="delete"){f.state.set(guard,{provenanceRevoked:true});f.state.delete(f.session);}
+   if(change==="archive")source.archivedAt=new Date();
+   if(change==="edit"||change==="edit-and-rebind")saved.content="Changed synthetic question.";
+   if(change==="receipt")f.state.get(receipt).sessionId="other-session";
+   if(change==="edit-and-rebind")f.state.get(receipt).sourceFingerprint=createHash("sha256")
+    .update(JSON.stringify([saved.id,saved.content,null,null])).digest("hex");
+   if(change==="reply-exists")source.chatHistory.push({id:"assistant-other",role:"assistant",sourceTurnId:saved.id,content:"Existing answer."});
+   return fakeKey;
+  },transport:()=>{calls++;return chargedReply();}});
+  await assert.rejects(handle(f.request),{code:"permission-denied"},change);
+  assert.equal(keys,1,change);assert.equal(calls,0,change);
+  assert.equal(f.state.get(receipt).status,"failed_before_provider",change);
+  assert.equal(f.state.get(receipt).noDispatchConfirmed,true,change);
+  assert.equal(f.state.get(ledger).settlementState,"not-dispatched",change);
+  assert.equal(f.state.get(ledger).actualUsdTicks,0,change);
+  assert.equal(f.state.get(ROOT+"/"+uid).active.length,0,change);
+ }
+});
+test("C1 S3 source deletion during transport cancels local delivery without declaring zero charge",async()=>{
+ const f=hostedFixture(),{guard,receipt,ledger}=singleRefs(f);let calls=0,aborted=false;
+ const handle=createHostedHandler({...f.options,requireKnownSettlement:true,readSecret:()=>fakeKey,transport:(_url,{signal})=>{
+  calls++;f.state.set(guard,{provenanceRevoked:true});f.state.delete(f.session);
+  return new Promise((resolve,reject)=>{signal.addEventListener("abort",()=>{aborted=true;reject(Error("local cancellation"));},{once:true});});
+ }});
+ await assert.rejects(handle(f.request),{code:"permission-denied"});
+ assert.equal(calls,1);assert.equal(aborted,true);assert.equal(f.state.has(f.session),false);
+ assert.equal(f.state.get(receipt).status,"failed_after_provider");
+ assert.equal(f.state.get(receipt).billedPossible,true);
+ assert.equal(f.state.get(ledger).actualUsdTicks,null);
+ assert.equal(f.state.get(ledger).settlementState,"unknown-hold");
+ assert.equal(f.state.get(ROOT+"/"+uid).active.length,1);
+});
+test("C1 S3 deletion or answer replacement after persistence prevents HTTP answer but preserves known charge",async()=>{
+ for(const change of ["delete","replace-answer"]){
+  const f=hostedFixture(),{guard,receipt,ledger}=singleRefs(f);let calls=0,changed=false;
+  const transaction=f.db.runTransaction.bind(f.db);
+  f.db.runTransaction=async fn=>{
+   const result=await transaction(fn);
+   if(!changed&&f.state.get(receipt)?.status==="persisted_reply"){
+    changed=true;
+    if(change==="delete"){f.state.set(guard,{provenanceRevoked:true});f.state.delete(f.session);}
+    else f.state.get(f.session).chatHistory[1].content="Changed answer.";
+   }
+   return result;
+  };
+  const handle=createHostedHandler({...f.options,requireKnownSettlement:true,readSecret:()=>fakeKey,
+   transport:()=>{calls++;return chargedReply();}});
+  await assert.rejects(handle(f.request),{code:"permission-denied"},change);
+  assert.equal(changed,true);assert.equal(calls,1);
+  assert.equal(f.state.get(receipt).status,"persisted_reply");
+  assert.equal(f.state.get(ledger).actualUsdTicks,1000);
+  assert.equal(f.state.get(ledger).settlementState,"actual-settled");
+  assert.equal(f.state.get(ROOT+"/"+uid).active.length,0);
+  if(change==="delete")assert.equal(f.state.has(f.session),false);
+ }
+});
+test("C1 S3 active exact single source persists and delivers once with known settlement",async()=>{
+ const f=hostedFixture(),{guard,receipt,ledger}=singleRefs(f);let calls=0;
+ f.state.set(guard,{provenanceRevoked:false});
+ const handle=createHostedHandler({...f.options,requireKnownSettlement:true,readSecret:()=>fakeKey,
+  transport:()=>{calls++;return chargedReply();}});
+ const result=await handle(f.request);
+ assert.equal(result.text,"Synthetic answer.");assert.equal(result.persistedByServer,true);assert.equal(calls,1);
+ assert.equal(f.state.get(f.session).chatHistory.length,2);
+ assert.equal(f.state.get(receipt).status,"persisted_reply");
+ assert.equal(f.state.get(ledger).settlementState,"actual-settled");
+ assert.equal(f.state.get(ROOT+"/"+uid).active.length,0);
+ await assert.rejects(handle(f.request),{code:"already-exists"});assert.equal(calls,1);
+});
+
+test("C1 S3 structured single-message exact dispatch identity is required through delivery",async()=>{
+ for(const tamper of [false,true]){
+  const f=hostedFixture(),{receipt,ledger}=singleRefs(f);let calls=0;
+  const handle=createHostedHandler({...f.options,requireKnownSettlement:true,interactionEnabled:true,
+   readSecret:async()=>{
+    if(tamper)f.state.get(receipt).executionDispatchDigest="a".repeat(64);
+    return fakeKey;
+   },
+   transport:()=>{
+    calls++;
+    const answer={version:"reflect.interaction.v1",answer:"Synthetic answer.",intent:"understand",stage:"synthesize",
+      clarifyingQuestion:"",insights:[],recommendationCandidates:[],goalCandidates:[],
+      sourceRefs:["current-message"],unknowns:[],safetyFlags:["none"]};
+    return new Response(JSON.stringify({model:MODEL,status:"completed",output:[{type:"message",role:"assistant",
+     content:[{type:"output_text",text:JSON.stringify(answer)}]}],usage:{input_tokens:10,output_tokens:10,cost_in_usd_ticks:1000}}),
+     {status:200,headers:{"content-type":"application/json"}});
+   }});
+  if(tamper){
+   await assert.rejects(handle(f.request),{code:"permission-denied"});
+   assert.equal(calls,0);assert.equal(f.state.get(ledger).settlementState,"not-dispatched");
+  }else{
+   const result=await handle(f.request);assert.equal(calls,1);
+   assert.equal(result.interaction.version,"reflect.interaction.v1");
+   assert.deepEqual(f.state.get(f.session).chatHistory[1].interaction,result.interaction);
+   assert.equal(f.state.get(receipt).executionIdentity.promptVersion,"reflect.interaction.v1");
+   assert.equal(f.state.get(ledger).settlementState,"actual-settled");
+  }
+ }
 });

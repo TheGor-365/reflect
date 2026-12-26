@@ -212,12 +212,17 @@ function createXaiProviderAdapter({
 
   async function invoke(message, interactionConfig = null, consentedContext = null,
     turnEvidence = null, ownerUid = undefined, onTransportStart = null,
-    reauthorizeContext = null, expectedBodySha256 = null, onObservedReceipt = null) {
+    reauthorizeContext = null, expectedBodySha256 = null, onObservedReceipt = null,
+    reauthorizeSingleSource = null) {
     if(onObservedReceipt!==null&&typeof onObservedReceipt!=="function")fail("unsafe-environment");
     // Only a trusted server caller may supply this final authorization.
     // It does not constitute a lock across the external provider boundary.
     if(reauthorizeContext!==null&&(typeof reauthorizeContext!=="function"||consentedContext===null))
       fail("unsafe-environment");
+    if(reauthorizeSingleSource!==null&&(typeof reauthorizeSingleSource!=="function"||
+       consentedContext!==null||reauthorizeContext!==null||expectedBodySha256===null))
+      fail("unsafe-environment");
+    const reauthorize=reauthorizeContext??reauthorizeSingleSource;
     if(onTransportStart!==null&&typeof onTransportStart!=="function")
       fail("unsafe-environment");
     if(requireOwnerActive !== null && (typeof ownerUid!=="string" || !/^[A-Za-z0-9_-]{1,128}$/.test(ownerUid))) fail("permission-denied");
@@ -278,9 +283,9 @@ function createXaiProviderAdapter({
     // Secret resolution and account checks may have suspended execution
     // after the original digest/grant validation. Re-read the exact grant,
     // source and approved digest before starting the external transport.
-    if(reauthorizeContext!==null){
+    if(reauthorize!==null){
       try{
-        if(await abortable(reauthorizeContext,signal)!==true)fail("permission-denied");
+        if(await abortable(reauthorize,signal)!==true)fail("permission-denied");
       }catch(error){
         secret=undefined;
         if(error instanceof PolicyError && error.code==="permission-denied")throw error;
@@ -290,11 +295,11 @@ function createXaiProviderAdapter({
     // Reuse the same owner and exact-context authorization at response
     // boundaries and during transport. A remote request may already have
     // received bytes: cancellation is NOT a remote erasure/drain receipt.
-    const fenced=Boolean(requireOwnerActive||reauthorizeContext);
+    const fenced=Boolean(requireOwnerActive||reauthorize);
     const checkBoundary=async()=>{
       if(requireOwnerActive)await checkOwner();
-      if(reauthorizeContext!==null){
-        try{if(await reauthorizeContext()!==true)fail("permission-denied");}
+      if(reauthorize!==null){
+        try{if(await reauthorize()!==true)fail("permission-denied");}
         catch(error){
           if(error instanceof PolicyError && error.code==="permission-denied")throw error;
           fail("unavailable");

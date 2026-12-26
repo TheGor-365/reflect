@@ -341,6 +341,9 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
   }
   const accountFence=createAccountRevocationFence({db,projectId,locallyEnabled:accountFenceEnabled});
   const claimedMessages = new WeakMap();
+  // Bind explicit ordinary one-message claims to the exact saved source,
+  // independently of the mutable receipt and optional provenance signing.
+  const singleSources = new WeakMap();
   // Only a private source-linked SHA-256 is retained for retry equality;
   // never store the body itself or expose the digest in status/answer.
   const preparedDispatches = new WeakMap();
@@ -434,6 +437,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
         ...(collectEvidence ? { evidenceSnapshot: evidenceSnapshot(data) } : {})
       });
       if (signing) claimedMessages.set(attempt, message);
+      if(expectedContextMode==="single-message")singleSources.set(attempt,sourceFingerprint(source));
       if(previous?.executionIdentity!==undefined)retryBindings.set(attempt,{
         identity:previous.executionIdentity,digest:previous.executionDispatchDigest});
       return attempt;
@@ -475,6 +479,55 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
         ...(identity?{executionIdentity:identity,executionDispatchDigest:prepared.bodySha256}:{}) });
     });
     if(identity)preparedDispatches.set(attempt,{bodySha256:prepared.bodySha256,identity});
+  }
+
+  function requireSingleSource(attempt, stored, snap, status) {
+    const fingerprint=singleSources.get(attempt);
+    const data=snap.exists?snap.data():null;
+    if(!fingerprint||!stored.exists||!plain(data)||data.schemaVersion!==1||
+       data.uid!==attempt.uid||data.sessionId!==attempt.sessionId||
+       data.sourceTurnId!==attempt.sourceTurnId||data.requestId!==attempt.requestId||
+       data.contextMode!=="single-message"||data.sourceFingerprint!==fingerprint||
+       data.status!==status||data.billedPossible!==true)fail("permission-denied");
+    const checked=checkSession(stored,attempt);
+    if(checked.data.archivedAt!=null||!sourceMatches(data,checked.history[checked.index]))
+      fail("permission-denied");
+    const dispatch=preparedDispatches.get(attempt);
+    if(dispatch?(data.executionDispatchDigest!==dispatch.bodySha256||
+       !isDeepStrictEqual(data.executionIdentity,dispatch.identity)):
+       (data.executionIdentity!==undefined||data.executionDispatchDigest!==undefined))
+      fail("permission-denied");
+    if(status==="provider_pending"){
+      const now=clock();
+      if(checked.hasReply||data.assistantTurnId!==null||!nowOk(now)||
+         !nowOk(data.leaseUntilMs)||data.leaseUntilMs<=now)fail("permission-denied");
+    }
+    return {...checked,receipt:data};
+  }
+
+  // Read-only reauthorization at the adapter's pre-egress, in-flight and
+  // response boundaries. No lock or claim of remote cancellation.
+  async function authorizeSingleMessage(attempt, reply=null) {
+    const target=validateTurnTarget(attempt),{session,receipt,guard}=refs(target);
+    return db.runTransaction(async tx=>{
+      if(accountFence){
+        try{await accountFence.requireActive(tx,target.uid);}
+        catch(error){if(error?.message==="account-revoked")fail("permission-denied");throw error;}
+      }
+      await requireUnrevoked(tx,guard);
+      const [stored,snap]=await Promise.all([tx.get(session),tx.get(receipt)]);
+      const current=requireSingleSource(attempt,stored,snap,reply===null?"provider_pending":"persisted_reply");
+      if(reply!==null){
+        const id="assistant-"+attempt.requestId;
+        const matches=current.history.filter(turn=>turn?.id===id);
+        const saved=matches[0];
+        if(current.receipt.assistantTurnId!==id||matches.length!==1||
+           saved.role!=="assistant"||saved.sourceTurnId!==target.sourceTurnId||
+           saved.content!==reply.text.trim()||
+           !isDeepStrictEqual(saved.interaction,reply.interaction))fail("permission-denied");
+      }
+      return true;
+    });
   }
 
   async function finishFailed(attempt, { beforeProvider, error } = {}) {
@@ -523,6 +576,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
       if (!data || data.requestId !== attempt.requestId ||
           data.status !== "provider_pending") fail("already-exists");
       if(!sourceMatches(data,history[index]))fail("permission-denied");
+      if(singleSources.has(attempt))requireSingleSource(attempt,stored,snap,"provider_pending");
       if(dispatch&&(data.executionDispatchDigest!==dispatch.bodySha256||
          !isDeepStrictEqual(data.executionIdentity,executionIdentity)))fail("permission-denied");
       if(retryBindings.has(attempt)&&!dispatch)fail("permission-denied");
@@ -588,7 +642,7 @@ function createAiTurnRecovery({ db, projectId, clock = Date.now, provenance = nu
     });
   }
 
-  return Object.freeze({ claim, assertPreparedRetry, providerStarted, finishFailed, persistReply, status });
+  return Object.freeze({ claim, assertPreparedRetry, providerStarted, authorizeSingleMessage, finishFailed, persistReply, status });
 }
 module.exports = {
   createAiTurnRecovery, validateAttemptPayload, validateStatusBody,

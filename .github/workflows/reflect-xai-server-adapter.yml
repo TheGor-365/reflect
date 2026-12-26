@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'server/ai/**'
+      - 'server/privacy/providerAdmission.cjs'
+      - 'server/privacy/providerAdmission.test.cjs'
       - '.github/workflows/reflect-xai-server-adapter.yml'
       - 'src/api/geminiService.js'
       - 'package*.json'
@@ -22,6 +24,8 @@ on:
   pull_request:
     paths:
       - 'server/ai/**'
+      - 'server/privacy/providerAdmission.cjs'
+      - 'server/privacy/providerAdmission.test.cjs'
       - 'docs/roadmap/STAGE_04F_SERVER_XAI_ADAPTER_2026-11-07.md'
       - '.github/workflows/reflect-xai-server-adapter.yml'
   workflow_dispatch:
@@ -52,6 +56,7 @@ jobs:
         run: |
           node --test \
             server/ai/xaiProviderAdapter.test.cjs \
+            server/privacy/providerAdmission.test.cjs \
             server/ai/interactionContract.test.cjs \
             server/ai/goalInstructor.test.cjs \
             server/ai/sessionMemory.test.cjs \
