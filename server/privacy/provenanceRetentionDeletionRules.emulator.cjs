@@ -49,7 +49,10 @@ test("candidate rules block direct session delete and revoked ID reuse; preserve
    await assert.rejects(fs.setDoc(fs.doc(alice.store,guard.path),{provenanceRevoked:false}),denied);
    const retention=createProvenanceRetention({db,projectId:"reflect-ai-staging",deleteField:()=>FieldValue.delete()});
    assert.deepEqual(await retention.revokeAndDeleteSession({sessionId:"s1",confirmed:true},{uid:alice.uid}),{revoked:true});
-   assert.equal((await fs.getDoc(session)).exists(),false);
+   // A revoked root must be inaccessible even when physically absent.
+   // Admin read proves absence; owner SDK must fail closed, not return a snapshot.
+   assert.equal((await db.doc(session.path).get()).exists,false);
+   await assert.rejects(fs.getDocFromServer(session),denied);
    assert.equal((await guard.get()).data().provenanceRevoked,true);
    assert.equal((await db.doc(JOB_ROOT+"/"+jobId(alice.uid,"s1")).get()).data().status,"pending");
    await assert.rejects(fs.setDoc(session,{chatHistory:[]}),denied);
@@ -76,8 +79,12 @@ test("candidate rules block direct session delete and revoked ID reuse; preserve
    assert.equal((await fs.getDoc(goal)).data().text,"synthetic");
    await fs.updateDoc(goal,{text:"edited"});
    await fs.setDoc(fs.doc(alice.store,root,"sessions","s2"),{chatHistory:[]});
-   // Existing revoked legacy document must not be writable either.
+   assert.equal((await fs.getDocFromServer(activeSession)).exists(),true);
+   // Admin recreation cannot restore direct client reads or writes.
    await db.doc(session.path).set({chatHistory:[]});
+   await assert.rejects(fs.getDocFromServer(session),denied);
+   await assert.rejects(fs.getDocFromServer(fs.doc(bob.store,session.path)),denied);
+   await assert.rejects(fs.getDocsFromServer(fs.collection(alice.store,root,"sessions")),denied);
    await assert.rejects(fs.updateDoc(session,{title:"blocked"}),denied);
    console.log("R139_DELETION_RULES_CANDIDATE_PASS");
  }finally{
