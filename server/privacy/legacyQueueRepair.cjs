@@ -31,9 +31,13 @@ function createLegacyQueueRepair({db,projectId,locallyEnabled=false,isolateDeriv
          return Object.freeze({status,created:false});
        if(isolateDerivedMemory){
          const fence=db.doc("artifacts/reflect-8fdc8/users/"+uid+"/memoryControl/sourceCleanup");
-         const erasure=await tx.get(db.doc("artifacts/reflect-8fdc8/users/"+uid+"/memoryControl/erasure"));
-         const snap=await tx.get(fence);
-         if(erasure.exists!==false)throw Error("owner-memory-erasure-fenced");
+         const [erasure,privateErasure,snap]=await Promise.all([
+           tx.get(db.doc("artifacts/reflect-8fdc8/users/"+uid+"/memoryControl/erasure")),
+           tx.get(db.doc("_reflectAiPrivate/reflect-8fdc8/memoryErasureFences/"+uid)),
+           tx.get(fence)
+         ]);
+         if(erasure.exists!==false||privateErasure.exists!==false)
+           throw Error("owner-memory-erasure-fenced");
          if(snap.exists===false){
            tx.create(fence,{schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"});
          }else{

@@ -100,8 +100,9 @@ test("isolated historical repair creates flagged pending job and public fence at
  const account=db.doc("_reflectAiPrivate/reflect-8fdc8/accountRevocations/"+uid);
  const marker=id=>db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/"+id);
  const job=id=>db.doc(JOB_ROOT+"/"+jobId(uid,id));
- const ids=["first","second","malformed","old","old-pending","old-attention","progress","erased","revoked","bad-guard"];
- const refs=[fence,erasure,account,...ids.flatMap(id=>[marker(id),job(id)])];
+ const ids=["first","second","malformed","old","old-pending","old-attention","progress","erased","private-erased","revoked","bad-guard"];
+ const privateOwnerErasure=db.doc("_reflectAiPrivate/reflect-8fdc8/memoryErasureFences/"+uid);
+ const refs=[fence,erasure,privateOwnerErasure,account,...ids.flatMap(id=>[marker(id),job(id)])];
  try{
    const seed=db.batch();
    for(const id of ids)seed.set(marker(id),id==="bad-guard"?{}:id==="progress"?{provenanceRevoked:true,turnCleanup:{done:true,cursor:null}}:{provenanceRevoked:true});
@@ -155,6 +156,14 @@ test("isolated historical repair creates flagged pending job and public fence at
    await erasure.set({synthetic:true});
    await assert.rejects(run("erased"),{message:"legacy-repair-unavailable"});
    assert.equal((await job("erased").get()).exists,false);
+   await erasure.delete();
+   await privateOwnerErasure.set({schemaVersion:1,ownerId:uid});
+   const fenceBeforePrivateErasure=await fence.get();
+   await assert.rejects(run("private-erased"),{message:"legacy-repair-unavailable"});
+   assert.equal((await job("private-erased").get()).exists,false);
+   assert.equal((await fence.get()).updateTime.isEqual(fenceBeforePrivateErasure.updateTime),true);
+   await privateOwnerErasure.delete();
+   await erasure.set({synthetic:true});
    await assert.rejects(run("old"),{message:"legacy-repair-unavailable"});
    await account.set({schemaVersion:1});
    await assert.rejects(run("revoked"),{message:"legacy-repair-unavailable"});
