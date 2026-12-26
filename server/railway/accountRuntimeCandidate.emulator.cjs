@@ -290,7 +290,8 @@ test("R2 real SDK shared budget and legacy/recovery cross-route replay",{timeout
  }
 });
 
-test("C1 S4 standard recovery preserves known cost after secure session deletion denies persistence",{timeout:60000},async()=>{
+test("C1 S4 standard recovery distinguishes unread and observed charges after secure session deletion",{timeout:60000},async()=>{
+ for(const stage of ["before-body","after-body"]){
  const {createHostedHandler}=require("../ai/hostedHandler.cjs");
  const {createProvenanceRetention,JOB_ROOT,jobId}=require("../privacy/provenanceRetention.cjs");
  const {CONSENT_VERSION}=require("../ai/policy.cjs");
@@ -299,7 +300,11 @@ test("C1 S4 standard recovery preserves known cost after secure session deletion
  const db=getFirestore(actual),projectId="reflect-ai-staging",appId="1:599679789981:web:d4d8743dbff0fe40af1d74";
  const uid="fixture-"+randomUUID(),requestId=randomUUID(),sessionId="s4-closeout",sourceTurnId="user-"+requestId;
  const now=Date.parse("2026-11-09T12:00:00Z"),day="2026-11-09",root="_reflectAiPrivate/reflect-8fdc8/";
- const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),runTransaction:(...args)=>db.runTransaction(...args)};
+ let revokeAfterRead=null;
+ const facade={projectId,doc:p=>db.doc(p),collection:p=>db.collection(p),runTransaction:async(...args)=>{
+  if(revokeAfterRead){const revoke=revokeAfterRead;revokeAfterRead=null;await revoke();}
+  return db.runTransaction(...args);
+ }};
  const hash=x=>createHash("sha256").update(x).digest("hex");
  const flag=db.doc(root+"runtimeFlags/ai"),global=db.doc(root+"globalDays/"+day);
  const owner=db.doc(root+"ownerDays/"+hash("owner\0"+uid+"\0"+day));
@@ -308,40 +313,58 @@ test("C1 S4 standard recovery preserves known cost after secure session deletion
  const guard=db.doc(root+"attemptOwners/"+uid+"/sessions/"+sessionId);
  const receipt=guard.collection("turns").doc(sourceTurnId),job=db.doc(JOB_ROOT+"/"+jobId(uid,sessionId));
  const message="Synthetic ordinary recovery charge fixture",charge=LIMITS_TICKS.maxPerRequestTicks+1;
- let seeded=false,calls=0;
+ let seeded=false,calls=0,bodyReads=0;
  try{
   assert.equal((await flag.get()).exists,false);
   assert.equal((await global.get()).exists,false);
   const seed=db.batch();seed.set(flag,{enabled:true});seed.set(session,{ownerUid:uid,chatHistory:[{id:sourceTurnId,role:"user",content:message}]});await seed.commit();seeded=true;
   const retention=createProvenanceRetention({db:facade,projectId,deleteField:()=>FieldValue.delete()});
+  const revoke=async()=>assert.deepEqual(await retention.revokeAndDeleteSession({sessionId,confirmed:true},{uid}),{revoked:true});
   const handler=createHostedHandler({db:facade,projectId,appId,clock:()=>now,attemptRecoveryEnabled:true,
    readSecret:()=>"xai-"+"X".repeat(40),transport:async()=>{
     calls++;
-    assert.deepEqual(await retention.revokeAndDeleteSession({sessionId,confirmed:true},{uid}),{revoked:true});
-    return new Response(JSON.stringify({model:"grok-4.3",status:"completed",
+    if(stage==="before-body")await revoke();
+    const response=new Response(JSON.stringify({model:"grok-4.3",status:"completed",
      output:[{type:"message",role:"assistant",content:[{type:"output_text",text:"Synthetic denied reply"}]}],
      usage:{input_tokens:120,output_tokens:28,cost_in_usd_ticks:charge}}),{status:200,headers:{"content-type":"application/json"}});
+    // A completed body read permits validated numeric billing metadata to
+    // reach accounting. Revoke at the next transactional boundary, not
+    // before reading a response that the adapter is required to discard.
+    return {status:response.status,ok:response.ok,redirected:response.redirected,headers:response.headers,body:{
+     cancel:()=>response.body.cancel(),
+     getReader(){
+      bodyReads++;const reader=response.body.getReader();let done=false;
+      return {read:async()=>{const chunk=await reader.read();done=chunk.done;return chunk;},
+       cancel:()=>reader.cancel(),releaseLock(){
+        reader.releaseLock();
+        if(done&&stage==="after-body")revokeAfterRead=revoke;
+       }};
+     }
+    }};
    }});
   const request={auth:{uid},app:{appId,alreadyConsumed:false},data:{requestId,sessionId,sourceTurnId,message,consent:{granted:true,scope:"one-message",version:CONSENT_VERSION}}};
   await assert.rejects(()=>handler(request),{code:"permission-denied"});
   assert.equal(calls,1);assert.equal((await session.get()).exists,false);
   assert.equal((await guard.get()).data().provenanceRevoked,true);
   const row=(await ledger.get()).data();
-  assert.equal(row.status,"failed");assert.equal(row.actualUsdTicks,charge);
-  assert.equal(row.reservedUsdTicks,require("../ai/xaiCost.cjs").estimateReservationTicks(row.assembledRequestFootprint.estimatedInputTokens,row.assembledRequestFootprint.maxOutputTokens));assert.equal(row.overReserved,true);
+  const known=stage==="after-body";
+  assert.equal(bodyReads,known?1:0);
+  assert.equal(row.status,"failed");assert.equal(row.actualUsdTicks,known?charge:null);
+  assert.equal(row.reservedUsdTicks,require("../ai/xaiCost.cjs").estimateReservationTicks(row.assembledRequestFootprint.estimatedInputTokens,row.assembledRequestFootprint.maxOutputTokens));assert.equal(row.overReserved,known);
   assert.equal((await flag.get()).data().enabled,true);
-  assert.equal(row.settlementState,"actual-exceeds-reserve");
+  assert.equal(row.settlementState,known?"actual-exceeds-reserve":"unknown-hold");
   assert.equal((await receipt.get()).data().status,"failed_after_provider");
   assert.equal((await receipt.get()).data().billedPossible,true);
-  assert.equal((await owner.get()).data().moneyTicks,charge);
-  assert.equal((await global.get()).data().moneyTicks,charge);
+  assert.equal((await owner.get()).data().moneyTicks,known?charge:row.reservedUsdTicks);
+  assert.equal((await global.get()).data().moneyTicks,known?charge:row.reservedUsdTicks);
   await assert.rejects(()=>handler(request),{code:"permission-denied"});
   assert.equal(calls,1);assert.deepEqual((await ledger.get()).data(),row);
   assert.doesNotMatch(JSON.stringify(row),/Synthetic|xai-/);
-  console.log("C1_S4_STANDARD_KNOWN_CHARGE_ON_DENIED_REPLY_PASS");
+  console.log(known?"C1_S4_STANDARD_KNOWN_CHARGE_ON_DENIED_REPLY_PASS":"C1_S4_STANDARD_UNREAD_CHARGE_UNKNOWN_HOLD_PASS");
  }finally{
   try{if(seeded){const batch=db.batch();for(const ref of [flag,global,owner,ledger,session,guard,receipt,job])batch.delete(ref);await batch.commit();}}
   finally{await db.terminate();await deleteApp(actual);}
+ }
  }
 });
 
