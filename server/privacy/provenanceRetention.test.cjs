@@ -397,7 +397,6 @@ test("scheduler-bound cleanup requires both job attempt and sweep ownership",asy
 
 test("deletion transaction with private gate fails closed and permits idempotent explicit revoke",async()=>{
   const {db,docs}=fixture();
-  db.projectId="reflect-ai-staging";
   const {DELETION_FLAG}=require("./provenanceRetention.cjs");
   const service=createProvenanceRetention({db,projectId:"reflect-ai-staging",deleteField:()=>DELETE,requireDeletionFlag:true});
   docs.set(live,{chatHistory:[]});
@@ -485,6 +484,7 @@ test("privacy quota is independent, durable, bounded and rejects corrupt state",
 });
 test("deletion composition uses private quota and atomic flag with no injected quota bypass",async()=>{
   const {db,docs}=fixture();
+  db.projectId="reflect-ai-staging";
   const {DELETION_FLAG}=require("./provenanceRetention.cjs");
   const {QUOTA_ROOT}=require("./provenanceRetentionDeletionRuntime.cjs");
   docs.set(live,{chatHistory:[]});
