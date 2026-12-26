@@ -88,8 +88,11 @@ function createSessionDeletionComposition({db,projectId,deleteField,locallyEnabl
   verifyAuth,verifyAppCheck,authorizeAccount,clock=Date.now,accountFenceEnabled=false,demoMemoryCleanup=false,isolateDerivedMemory=false}={}){
   if(projectId!=="reflect-ai-staging"||typeof locallyEnabled!=="boolean"||typeof demoMemoryCleanup!=="boolean"||typeof isolateDerivedMemory!=="boolean") throw Error("unsafe-deletion-environment");
   if(!locallyEnabled) return null;
-  // Explicit construction option only; retention enforces the existing demo-only guard.
-  const retention=createProvenanceRetention({db,projectId,deleteField,requireDeletionFlag:true,accountFenceEnabled,demoMemoryCleanup,isolateDerivedMemory});
+  // Every trusted deletion writer must atomically fence all derived memory.
+  // An individual source tombstone alone cannot protect shared topic/checkpoint reads.
+  if(accountFenceEnabled!==true||isolateDerivedMemory!==true)
+    throw Error("unsafe-deletion-memory-isolation");
+  const retention=createProvenanceRetention({db,projectId,deleteField,requireDeletionFlag:true,accountFenceEnabled:true,demoMemoryCleanup,isolateDerivedMemory:true});
   const runtime=createSessionDeletionRuntime({db,projectId,locallyEnabled,clock,accountFenceEnabled});
   return createSessionDeletionListener({verifyAuth,verifyAppCheck,authorizeAccount,rateLimit:runtime.rateLimit,
     revoke:retention.revokeAndDeleteSession});

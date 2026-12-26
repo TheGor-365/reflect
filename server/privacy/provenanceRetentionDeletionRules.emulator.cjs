@@ -169,11 +169,12 @@ test("trusted deletion composition with real demo Auth and Firestore, synthetic 
    const session=db.doc("artifacts/reflect-8fdc8/users/"+uid+"/sessions/s1");
    const marker=db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/s1");
    const job=db.doc(JOB_ROOT+"/"+jobId(uid,"s1"));
+   const sourceCleanup=db.doc("artifacts/reflect-8fdc8/users/"+uid+"/memoryControl/sourceCleanup");
    original=await flag.get();
    await session.set({chatHistory:[]});
    await flag.set({enabled:false});
    const listener=createTrustedSessionDeletion({db:facade,projectId,auth:authAdapter,appCheck:syntheticAppCheck,
-     deleteField:()=>FieldValue.delete(),locallyEnabled:true,clock:()=>now});
+     deleteField:()=>FieldValue.delete(),locallyEnabled:true,accountFenceEnabled:true,clock:()=>now});
    const fresh=()=>{
      const token="synthetic-app-check-"+randomUUID();
      replayRefs.push(db.doc("_reflectAiPrivate/reflect-8fdc8/appCheckReplayTokens/"+createHash("sha256").update(token).digest("hex")));
@@ -195,6 +196,9 @@ test("trusted deletion composition with real demo Auth and Firestore, synthetic 
    assert.equal((await invoke(token)).status,401);
    assert.equal((await session.get()).exists,false);
    assert.equal((await marker.get()).data().provenanceRevoked,true);
+   assert.deepEqual((await sourceCleanup.get()).data(),{
+     schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"
+   });
    assert.equal((await job.get()).data().status,"pending");
    assert.deepEqual(await invoke(fresh()),{status:200,output:{status:"revoked"}});
    assert.equal((await db.doc(QUOTA_ROOT+"/"+uid).get()).data().count,2);
@@ -208,6 +212,7 @@ test("trusted deletion composition with real demo Auth and Firestore, synthetic 
      if(uid){
        batch.delete(db.doc("artifacts/reflect-8fdc8/users/"+uid+"/sessions/s1"));
        batch.delete(db.doc("_reflectAiPrivate/reflect-8fdc8/attemptOwners/"+uid+"/sessions/s1"));
+       batch.delete(db.doc("artifacts/reflect-8fdc8/users/"+uid+"/memoryControl/sourceCleanup"));
        batch.delete(db.doc(JOB_ROOT+"/"+jobId(uid,"s1")));
        batch.delete(db.doc(QUOTA_ROOT+"/"+uid));
      }

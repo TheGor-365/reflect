@@ -264,7 +264,7 @@ function createRequestListener({
 // Isolated wiring candidate: only explicit trusted dependencies can exercise
 // the privacy route in tests. Environment activation remains hard-blocked.
 function createPrivacyDeletionRoute({ db, auth, appCheck, deleteField,
-  projectId, locallyEnabled = false, accountFenceEnabled = false } = {}) {
+  projectId, locallyEnabled = false, accountFenceEnabled = true } = {}) {
   const { createTrustedSessionDeletion } = require("../privacy/provenanceRetentionDeletionAuth.cjs");
   return createTrustedSessionDeletion({
     db, auth, appCheck, deleteField, projectId, locallyEnabled, accountFenceEnabled
