@@ -97,7 +97,7 @@ function createSessionDeletionComposition({db,projectId,deleteField,locallyEnabl
     ? accountFenceEnabled!==false||isolateDerivedMemory!==false
     : accountFenceEnabled!==true||isolateDerivedMemory!==true)
     throw Error("unsafe-deletion-memory-isolation");
-  const retention=createProvenanceRetention({db,projectId,deleteField,requireDeletionFlag:true,accountFenceEnabled:true,demoMemoryCleanup,isolateDerivedMemory});
+  const retention=createProvenanceRetention({db,projectId,deleteField,requireDeletionFlag:true,accountFenceEnabled,demoMemoryCleanup,isolateDerivedMemory});
   const runtime=createSessionDeletionRuntime({db,projectId,locallyEnabled,clock,accountFenceEnabled});
   return createSessionDeletionListener({verifyAuth,verifyAppCheck,authorizeAccount,rateLimit:runtime.rateLimit,
     revoke:retention.revokeAndDeleteSession});
