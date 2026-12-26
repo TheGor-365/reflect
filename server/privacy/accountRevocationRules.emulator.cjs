@@ -85,7 +85,8 @@ test("account fence blocks revoked owner and composes active session and memory 
          const col=root(person.uid)+suffix.slice(0,suffix.lastIndexOf("/"));
          await assert.rejects(fs.getDocFromServer(fs.doc(person.store,p)),denied);
          await assert.rejects(fs.getDocsFromServer(fs.collection(person.store,col)),denied);
-         const otherPath=root(other.uid)+suffix;
+         const otherPath=track(root(other.uid)+suffix);
+         await db.doc(otherPath).set({synthetic:true});
          assert.equal((await fs.getDocFromServer(fs.doc(other.store,otherPath))).exists(),true);
          await assert.rejects(fs.getDocFromServer(fs.doc(other.store,p)),denied);
        }
