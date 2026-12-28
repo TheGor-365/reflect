@@ -757,8 +757,8 @@ test("owner-scoped private deletion gate is fail closed at quota and transaction
   assert.ok(docs.has(live));
   assert.equal(docs.has(JOB_ROOT+"/"+jobId("alice","s1")),false);
   docs.set(DELETION_FLAG,{enabled:false,ownerEnabled:true,scope:"owner-only-v1",ownerUid:"alice"});
-  assert.deepEqual(await erase("alice"),{revoked:true});
-  assert.deepEqual(await erase("alice"),{revoked:true});
+  assert.deepEqual(await erase("alice"),{revoked:true,retentionStatus:"pending",derivedDataStatus:"not-scheduled",providerSettlement:"unverified"});
+  assert.deepEqual(await erase("alice"),{revoked:true,retentionStatus:"pending",derivedDataStatus:"not-scheduled",providerSettlement:"unverified"});
   assert.equal(docs.has(live),false);
   assert.ok(docs.has(otherLive));
 });
