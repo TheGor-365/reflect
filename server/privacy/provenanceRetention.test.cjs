@@ -407,8 +407,8 @@ test("deletion transaction with private gate fails closed and permits idempotent
   docs.set(DELETION_FLAG,{enabled:"true"});
   await assert.rejects(service.revokeAndDeleteSession(...args),/session-deletion-disabled/);
   docs.set(DELETION_FLAG,{enabled:true});
-  assert.deepEqual(await service.revokeAndDeleteSession(...args),{revoked:true});
-  assert.deepEqual(await service.revokeAndDeleteSession(...args),{revoked:true});
+  assert.deepEqual(await service.revokeAndDeleteSession(...args),{revoked:true,retentionStatus:"pending",derivedDataStatus:"not-scheduled",providerSettlement:"unverified"});
+  assert.deepEqual(await service.revokeAndDeleteSession(...args),{revoked:true,retentionStatus:"pending",derivedDataStatus:"not-scheduled",providerSettlement:"unverified"});
   assert.ok(!docs.has(live));
   docs.set(DELETION_FLAG,{enabled:false});
   await assert.rejects(service.revokeAndDeleteSession(...args),/session-deletion-disabled/);
