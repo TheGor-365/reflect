@@ -293,7 +293,7 @@ test("R2 real SDK shared budget and legacy/recovery cross-route replay",{timeout
 test("C1 S4 standard recovery distinguishes unread and observed charges after secure session deletion",{timeout:60000},async()=>{
  for(const stage of ["before-body","after-body"]){
  const {createHostedHandler}=require("../ai/hostedHandler.cjs");
- const {createProvenanceRetention,JOB_ROOT,jobId}=require("../privacy/provenanceRetention.cjs");
+ const {createProvenanceRetention,JOB_ROOT,jobId,DELETION_FLAG}=require("../privacy/provenanceRetention.cjs");
  const {CONSENT_VERSION}=require("../ai/policy.cjs");
  const {LIMITS_TICKS}=require("../ai/hostedBudget.cjs");
  const actual=initializeApp({projectId:"demo-reflect-r139"},"s4-closeout-"+randomUUID());
@@ -306,20 +306,29 @@ test("C1 S4 standard recovery distinguishes unread and observed charges after se
   return db.runTransaction(...args);
  }};
  const hash=x=>createHash("sha256").update(x).digest("hex");
- const flag=db.doc(root+"runtimeFlags/ai"),global=db.doc(root+"globalDays/"+day);
+ const flag=db.doc(root+"runtimeFlags/ai"),global=db.doc(root+"globalDays/"+day),deletionFlag=db.doc(DELETION_FLAG);
  const owner=db.doc(root+"ownerDays/"+hash("owner\0"+uid+"\0"+day));
  const ledger=db.doc(root+"requestLedger/"+hash("request\0"+uid+"\0"+requestId));
- const session=db.doc("artifacts/reflect-8fdc8/users/"+uid+"/sessions/"+sessionId);
+ const ownerRoot="artifacts/reflect-8fdc8/users/"+uid;
+ const session=db.doc(ownerRoot+"/sessions/"+sessionId);
+ const sourceFence=db.doc(ownerRoot+"/memoryControl/sourceCleanup"),revision=db.doc(ownerRoot+"/sessionDirectoryControl/revision");
  const guard=db.doc(root+"attemptOwners/"+uid+"/sessions/"+sessionId);
  const receipt=guard.collection("turns").doc(sourceTurnId),job=db.doc(JOB_ROOT+"/"+jobId(uid,sessionId));
  const message="Synthetic ordinary recovery charge fixture",charge=LIMITS_TICKS.maxPerRequestTicks+1;
- let seeded=false,calls=0,bodyReads=0;
+ let seeded=false,calls=0,bodyReads=0,deletionResult=null;
  try{
   assert.equal((await flag.get()).exists,false);
   assert.equal((await global.get()).exists,false);
-  const seed=db.batch();seed.set(flag,{enabled:true});seed.set(session,{ownerUid:uid,chatHistory:[{id:sourceTurnId,role:"user",content:message}]});await seed.commit();seeded=true;
-  const retention=createProvenanceRetention({db:facade,projectId,deleteField:()=>FieldValue.delete()});
-  const revoke=async()=>assert.deepEqual(await retention.revokeAndDeleteSession({sessionId,confirmed:true},{uid}),{revoked:true,retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"});
+  assert.equal((await deletionFlag.get()).exists,false);
+  const seed=db.batch();seed.set(flag,{enabled:true});
+  seed.set(deletionFlag,{enabled:false,ownerEnabled:true,scope:"owner-only-v1",ownerUid:uid});
+  seed.set(session,{ownerUid:uid,chatHistory:[{id:sourceTurnId,role:"user",content:message}]});await seed.commit();seeded=true;
+  // Use the same trusted deletion scope as the hosted candidate. Keep
+  // the standard recovery handler unchanged: this tests both charge
+  // boundaries without activating any real provider or cleanup worker.
+  const retention=createProvenanceRetention({db:facade,projectId,deleteField:()=>FieldValue.delete(),
+   accountFenceEnabled:true,requireDeletionFlag:true,isolateDerivedMemory:true});
+  const revoke=async()=>{deletionResult=await retention.revokeAndDeleteSession({sessionId,confirmed:true},{uid});};
   const handler=createHostedHandler({db:facade,projectId,appId,clock:()=>now,attemptRecoveryEnabled:true,
    readSecret:()=>"xai-"+"X".repeat(40),transport:async()=>{
     calls++;
@@ -343,7 +352,13 @@ test("C1 S4 standard recovery distinguishes unread and observed charges after se
     }};
    }});
   const request={auth:{uid},app:{appId,alreadyConsumed:false},data:{requestId,sessionId,sourceTurnId,message,consent:{granted:true,scope:"one-message",version:CONSENT_VERSION}}};
-  await assert.rejects(()=>handler(request),{code:stage==="before-body"?"permission-denied":"unavailable"});
+  await assert.rejects(()=>handler(request),{code:"permission-denied"});
+  // Assert outside the simulated transport: its exception mapping must
+  // not turn a failed fixture assertion into an expected unavailable.
+  assert.deepEqual(deletionResult,{revoked:true,retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"});
+  assert.deepEqual((await sourceFence.get()).data(),{schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"});
+  assert.deepEqual((await revision.get()).data(),{version:1});
+  assert.deepEqual((await job.get()).data(),{schemaVersion:1,uid,sessionId,status:"pending",memoryCleanupRequired:true});
   assert.equal(calls,1);assert.equal((await session.get()).exists,false);
   assert.equal((await guard.get()).data().provenanceRevoked,true);
   const row=(await ledger.get()).data();
@@ -362,7 +377,7 @@ test("C1 S4 standard recovery distinguishes unread and observed charges after se
   assert.doesNotMatch(JSON.stringify(row),/Synthetic|xai-/);
   console.log(known?"C1_S4_STANDARD_KNOWN_CHARGE_ON_DENIED_REPLY_PASS":"C1_S4_STANDARD_UNREAD_CHARGE_UNKNOWN_HOLD_PASS");
  }finally{
-  try{if(seeded){const batch=db.batch();for(const ref of [flag,global,owner,ledger,session,guard,receipt,job])batch.delete(ref);await batch.commit();}}
+  try{if(seeded){const batch=db.batch();for(const ref of [flag,deletionFlag,global,owner,ledger,session,guard,receipt,job,sourceFence,revision])batch.delete(ref);await batch.commit();}}
   finally{await db.terminate();await deleteApp(actual);}
  }
  }
