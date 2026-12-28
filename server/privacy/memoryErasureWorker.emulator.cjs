@@ -600,7 +600,7 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
      let status,body;
      await flag.set({enabled:true});
      await listener(request,{writeHead(code){status=code;},end(value){body=JSON.parse(value);}});
-     assert.equal(status,200);assert.deepEqual(body,{status:"revoked"});
+     assert.equal(status,200);assert.deepEqual(body,{status:"revoked",retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"});
      assert.equal((await cleanSource.get()).exists,false);
      assert.equal((await cleanGuard.get()).data().provenanceRevoked,true);
      assert.deepEqual((await cleanJob.get()).data(),{schemaVersion:1,uid,sessionId:cleanSid,status:"pending",memoryCleanupRequired:true});

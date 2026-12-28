@@ -270,7 +270,7 @@ async function main() {
   });
   assert.deepEqual(await retention.revokeAndDeleteSession({
     sessionId, confirmed: true
-  }, principal), { revoked: true });
+  }, principal), {revoked:true,retentionStatus:"pending",derivedDataStatus:"not-scheduled",providerSettlement:"unverified"});
   const marker = `_reflectAiPrivate/${namespace}/attemptOwners/${a.uid}/sessions/${sessionId}`;
   assert.equal((await db.doc(ownSession).get()).exists, false);
   assert.equal((await db.doc(marker).get()).data().provenanceRevoked, true);
@@ -296,7 +296,7 @@ async function main() {
   // Clear the deliberately restored source via the real idempotent path.
   assert.deepEqual(await retention.revokeAndDeleteSession({
     sessionId, confirmed: true
-  }, principal), { revoked: true });
+  }, principal), {revoked:true,retentionStatus:"pending",derivedDataStatus:"not-scheduled",providerSettlement:"unverified"});
   assert.equal((await db.doc(ownSession).get()).exists, false);
   console.log("C1_S3_DELETED_SOURCE_GRANT_FENCE_PASS");
   await integratedMemoryReply();
