@@ -227,7 +227,7 @@ jobs:
             accountRuntimeCandidate) expected=5; suite_dir="railway" ;;
             accountRevocationRules) expected=3; rules="tests/staging/firestore.ad3.account.candidate.rules"; rules_mode="AD3_ACCOUNT_CANDIDATE" ;;
             prototypeIsolationRules) expected=3; rules="tests/staging/firestore.prototype-isolation.candidate.rules"; rules_mode="PROTOTYPE_ISOLATION_CANDIDATE"; test_file="accountRevocationRules" ;;
-            sessionDirectoryRules) expected=2; rules="tests/staging/firestore.session-directory.candidate.rules"; rules_mode="SESSION_DIRECTORY_MIGRATION_CANDIDATE" ;;
+            sessionDirectoryRules) expected=3; rules="tests/staging/firestore.session-directory.candidate.rules"; rules_mode="SESSION_DIRECTORY_MIGRATION_CANDIDATE" ;;
             *) echo "STOP: unsupported SDK suite"; exit 1 ;;
           esac
 

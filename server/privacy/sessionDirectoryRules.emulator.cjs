@@ -154,3 +154,71 @@ test("two authenticated clients observe atomic create and delete revision; recre
    console.log("C1_S3_DIRECTORY_RULES_DUAL_CLIENT_REVISION_PASS");
  });
 });
+
+test("queued offline edits and paired recreation cannot resurrect a source revoked by the other owner client",{timeout:90000},async()=>{
+ await fixture(async({db,owner,second,base,revision,session,guard,create,retention,track,ref})=>{
+   const sid="offline-source",path=session(sid),tomb=guard(sid),kept=session("unrelated");
+   track(DELETION_FLAG);track(JOB_ROOT+"/"+jobId(owner.uid,sid));track(base+"/memoryControl/sourceCleanup");
+   await db.doc(DELETION_FLAG).set({enabled:true});
+   // Existing persisted roots and revision; paired creation was already
+   // qualified by the preceding SDK tests.
+   const seed=db.batch();
+   seed.set(db.doc(path),{title:"before deletion",ownerUid:owner.uid});
+   seed.set(db.doc(kept),{title:"keep",ownerUid:owner.uid});
+   seed.set(db.doc(revision),{version:2});
+   await seed.commit();
+   const target=ref(second,path),keep=ref(second,kept);
+   assert.equal((await fs.getDocFromServer(target)).data().title,"before deletion");
+   assert.equal((await fs.getDocFromServer(keep)).data().title,"keep");
+   let stop=()=>{},timer,offline=true;
+   await fs.disableNetwork(second.store);
+   try{
+     // Observe actual local optimistic data, not just an attempted write.
+     const locallyQueued=new Promise((resolve,reject)=>{
+       timer=setTimeout(()=>reject(Error("offline mutation observation deadline")),12000);
+       stop=fs.onSnapshot(target,{includeMetadataChanges:true},snap=>{
+         if(snap.exists()&&snap.metadata.fromCache&&snap.metadata.hasPendingWrites&&
+            snap.data().title==="queued recreation")resolve();
+       },reject);
+     });
+     const edit=fs.updateDoc(target,{title:"queued edit"});
+     const recreate=create(second,sid,{title:"queued recreation"});
+     const independent=fs.updateDoc(keep,{title:"independent edit"});
+     // Register rejection handlers before reconnect. A resolved drain does
+     // not prove that any particular mutation was accepted.
+     const outcomes=Promise.allSettled([edit,recreate,independent]);
+     let drained=false;
+     const drain=fs.waitForPendingWrites(second.store).then(()=>{drained=true;return true;},()=>false);
+     await locallyQueued;
+     clearTimeout(timer);stop();stop=()=>{};
+     assert.equal(drained,false);
+     assert.equal((await db.doc(path).get()).data().title,"before deletion");
+     assert.equal((await db.doc(kept).get()).data().title,"keep");
+     assert.deepEqual((await db.doc(revision).get()).data(),{version:2});
+     // Trusted deletion races against the disconnected same-UID client.
+     assert.deepEqual(await retention.revokeAndDeleteSession({confirmed:true,sessionId:sid},{uid:owner.uid}),{revoked:true});
+     assert.equal((await db.doc(path).get()).exists,false);
+     assert.equal((await db.doc(tomb).get()).data().provenanceRevoked,true);
+     assert.deepEqual((await db.doc(revision).get()).data(),{version:3});
+     await fs.enableNetwork(second.store);offline=false;
+     const [editResult,recreateResult,keepResult]=await outcomes;
+     assert.equal(await drain,true);
+     assert.equal(drained,true);
+     for(const result of [editResult,recreateResult]){
+       assert.equal(result.status,"rejected");
+       assert.equal(result.reason.code,"permission-denied");
+     }
+     assert.equal(keepResult.status,"fulfilled");
+     assert.equal((await db.doc(path).get()).exists,false);
+     assert.equal((await db.doc(tomb).get()).data().provenanceRevoked,true);
+     assert.deepEqual((await db.doc(revision).get()).data(),{version:3});
+     assert.equal((await db.doc(kept).get()).data().title,"independent edit");
+     await assert.rejects(fs.getDocFromServer(target),denied);
+     assert.deepEqual(await retention.listReadableSessionIds({},{uid:second.uid}),{ids:["unrelated"],nextAfter:null});
+     console.log("C1_S3_DIRECTORY_OFFLINE_DRAIN_NO_RESURRECTION_PASS");
+   }finally{
+     clearTimeout(timer);stop();
+     if(offline)await fs.enableNetwork(second.store);
+   }
+ });
+});
