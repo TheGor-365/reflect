@@ -178,14 +178,14 @@ test("active owner session deletion independent of paid entitlement queues clean
  assert.equal(records.has(session),true);assert.equal(records.has(job),false);
  records.set(revision,{version:7});
  const res=await post();
- assert.equal(res.status,200);assert.deepEqual(res.body,{status:"revoked"});
+ assert.equal(res.status,200);assert.deepEqual(res.body,{status:"revoked",retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"});
  assert.equal(records.has(session),false);assert.equal(records.has(foreign),true);
  assert.deepEqual(records.get(sourceFence),{schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"});
  assert.deepEqual(records.get(derived),{sourceId,synthetic:true});
  const pending={schemaVersion:1,uid,sessionId:sourceId,status:"pending",memoryCleanupRequired:true};
  assert.deepEqual(records.get(job),pending);
  assert.deepEqual(records.get(revision),{version:8});
- assert.deepEqual((await post()).body,{status:"revoked"});
+ assert.deepEqual((await post()).body,{status:"revoked",retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"});
  assert.deepEqual(records.get(revision),{version:8});
  assert.deepEqual(records.get(job),pending);
  // Never relabel an old completed job as having verified derived cleanup.
