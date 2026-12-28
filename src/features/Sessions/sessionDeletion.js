@@ -28,4 +28,14 @@ export async function deleteOwnerSession(ownerId, sessionId, assertCurrent = () 
   assertCurrent();
   return runTransaction(db, async transaction => {
     assertCurrent();
-    ¶»§q«^
+    const snapshot = await transaction.get(sessionRef);
+    assertCurrent();
+    if (!snapshot.exists()) throw new Error('session-no-longer-exists');
+    if (isArchivedRecord(snapshot.data())) {
+      throw new Error('archived-session-deletion-blocked');
+    }
+    assertCurrent();
+    transaction.delete(sessionRef);
+    return sessionId;
+  });
+}
