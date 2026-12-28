@@ -63,7 +63,7 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   await derived.set({synthetic:true,sessionId:sourceId});
   const deletion=()=>post("/v1/privacy/session-deletion",{confirmed:true,sessionId:sourceId});
   const deleted=await deletion();
-  assert.equal(deleted.status,200);assert.deepEqual(deleted.body,{status:"revoked"});
+  assert.equal(deleted.status,200);assert.deepEqual(deleted.body,{status:"revoked",retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"});
   assert.equal((await session.get()).exists,false);
   assert.deepEqual((await revision.get()).data(),{version:1});
   assert.equal((await guard.get()).data().provenanceRevoked,true);
@@ -319,7 +319,7 @@ test("C1 S4 standard recovery distinguishes unread and observed charges after se
   assert.equal((await global.get()).exists,false);
   const seed=db.batch();seed.set(flag,{enabled:true});seed.set(session,{ownerUid:uid,chatHistory:[{id:sourceTurnId,role:"user",content:message}]});await seed.commit();seeded=true;
   const retention=createProvenanceRetention({db:facade,projectId,deleteField:()=>FieldValue.delete()});
-  const revoke=async()=>assert.deepEqual(await retention.revokeAndDeleteSession({sessionId,confirmed:true},{uid}),{revoked:true});
+  const revoke=async()=>assert.deepEqual(await retention.revokeAndDeleteSession({sessionId,confirmed:true},{uid}),{revoked:true,retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"});
   const handler=createHostedHandler({db:facade,projectId,appId,clock:()=>now,attemptRecoveryEnabled:true,
    readSecret:()=>"xai-"+"X".repeat(40),transport:async()=>{
     calls++;

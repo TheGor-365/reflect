@@ -20,14 +20,20 @@ beforeEach(() => {
   state.auth.currentUser = state.user;
   state.user.getIdToken.mockResolvedValue('synthetic-id');
   state.token.mockResolvedValue({ token: 'synthetic-app' });
-  fetchMock.mockResolvedValue({ status: 200, json: async () => ({ status: 'revoked' }) });
+  fetchMock.mockResolvedValue({ status: 200, json: async () => ({
+    status: 'revoked', retentionStatus: 'pending',
+    derivedDataStatus: 'fenced-unverified', providerSettlement: 'unverified'
+  }) });
   vi.stubGlobal('fetch', fetchMock);
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 describe('secure session deletion', () => {
   it('sends only confirmed session ID and signed headers to pinned endpoint', async () => {
     const { deleteOwnerSession } = await import('../features/Sessions/sessionDeletion');
-    await expect(deleteOwnerSession('alice', 's1')).resolves.toBe('s1');
+    await expect(deleteOwnerSession('alice', 's1')).resolves.toEqual({
+      status: 'revoked', retentionStatus: 'pending',
+      derivedDataStatus: 'fenced-unverified', providerSettlement: 'unverified'
+    });
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const [url, options] = fetchMock.mock.calls[0];
     expect(url).toBe('https://reflect-ai-api-staging.up.railway.app/v1/privacy/session-deletion');

@@ -6,6 +6,7 @@ import { railwayAiRecoveryEnabled } from '../../api/reflectRailwayService';
 import ReplyRecoveryPanel from './ReplyRecoveryPanel';
 import { AI_CAPACITY_EXPLANATIONS } from '../../api/aiCapacityErrors';
 import SessionDeleteDialog from './SessionDeleteDialog';
+import SessionDeletionOutcome from './SessionDeletionOutcome';
 import { deleteOwnerSession } from './sessionDeletion';
 import { createDurableSession, appendDurableTurn } from './sessionPersistence';
 import SessionModePicker from './SessionModePicker';
@@ -59,6 +60,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
   const [isDeleting, setIsDeleting] = useState(false);
   const deletionPending = useRef(null);
   const [deleteError, setDeleteError] = useState('');
+  const [deletionOutcome, setDeletionOutcome] = useState(null);
   const [navigationWarning, setNavigationWarning] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [sendError, setSendError] = useState('');
@@ -120,6 +122,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     setSessionSaveError('');
     setDeleteTarget(null);
     setDeleteError('');
+    setDeletionOutcome(null);
     deletionPending.current = null;
     setIsDeleting(false);
     sendLock.current = false;
@@ -831,10 +834,11 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     setIsDeleting(true);
     setDeleteError('');
     try {
-      await runSessionEffect(() => ownerScope === undefined
+      const outcome = await runSessionEffect(() => ownerScope === undefined
         ? deleteOwnerSession(owner, targetId)
         : deleteOwnerSession(owner, targetId, assertWriter));
       if (!currentWriter()) return;
+      setDeletionOutcome(outcome);
       if (sameSession(targetId)) {
         setCurrentSessionId('new');
         setOpeningSession(null);
@@ -914,6 +918,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
   if ((!activeSession && !isNewSessionView) || showLibrary || libraryRequested) {
     return (
       <>
+      <SessionDeletionOutcome outcome={deletionOutcome}/>
       <SessionLibrary sessions={sessions} activeSessionId={currentSessionId}
         userId={userId} replyIdentityEnabled={railwayAiRecoveryEnabled}
         warning={navigationWarning}
@@ -931,6 +936,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
 
   return (
     <section className={`reflect-session-screen ${hasContext ? 'reflect-session-screen--context' : ''}`} aria-label="Рабочее пространство сеанса">
+      <SessionDeletionOutcome outcome={deletionOutcome}/>
       <div className="reflect-session-chat">
         <div className="reflect-session-conversation-bar">
           <div className="reflect-session-heading">

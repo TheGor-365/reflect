@@ -5754,6 +5754,41 @@ html[data-reflect-theme="light"] .reflect-failure-icon { color: #087f80; backgro
   font-size: 12px;
   color: #e7a7b3;
 }
+.reflect-app .reflect-session-deletion-outcome {
+  display: grid;
+  gap: 7px;
+  margin: 0 0 14px;
+  padding: 13px 15px;
+  border: 1px solid color-mix(in srgb, var(--reflect-accent, #83b8a7) 24%, var(--reflect-hairline));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--reflect-accent, #83b8a7) 6%, var(--reflect-panel));
+  color: var(--reflect-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.reflect-app .reflect-session-deletion-outcome p {
+  margin: 0;
+}
+.reflect-app .reflect-session-deletion-outcome__heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--reflect-ink);
+  font-size: 13px;
+}
+.reflect-app .reflect-session-deletion-outcome__heading svg {
+  color: var(--reflect-accent, #83b8a7);
+  flex: none;
+}
+.reflect-app .reflect-session-deletion-outcome__settlement {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+.reflect-app .reflect-session-deletion-outcome__settlement svg {
+  flex: none;
+  margin-top: 2px;
+}
 .reflect-app .reflect-session-delete-actions {
   display: grid;
   grid-template-columns: 1fr 1fr;

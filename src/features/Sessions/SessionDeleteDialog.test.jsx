@@ -29,7 +29,7 @@ test('confirm action fires exactly once when explicitly clicked', () => {
   const confirm = vi.fn();
   render(<SessionDeleteDialog session={example}
     onCancel={vi.fn()} onConfirm={confirm}/>);
-  fireEvent.click(screen.getByRole('button', { name: 'Удалить навсегда' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Удалить сеанс' }));
   expect(confirm).toHaveBeenCalledExactlyOnceWith();
 });
 test('pending and failed deletion remain visible, do not expose private error', () => {

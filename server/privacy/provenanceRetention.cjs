@@ -219,8 +219,10 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
           throw Error("invalid-session-directory-revision");
         nextVersion=(value?.version??0)+1;
       }
+      let retentionStatus="pending";
       if (queued.exists) {
         const prior = queued.data();
+        retentionStatus=prior.status;
         if (memoryRequired && (prior?.memoryCleanupRequired!==true||
             (isolateDerivedMemory&&prior.status==="complete"))) throw Error("invalid-retention-memory-scope");
         if (!revoked || prior.uid !== uid || prior.sessionId !== sessionId ||
@@ -240,7 +242,14 @@ function createProvenanceRetention({ db, projectId, deleteField, workerAttempt =
       if (!revoked) tx.set(guard, {provenanceRevoked:true}, {merge:true});
       if (live.exists) tx.delete(session);
       if(nextVersion!==null)tx.set(revision,{version:nextVersion});
-      return {revoked:true};
+      return {
+        revoked:true,
+        retentionStatus,
+        // Queue completion is not proof that every shared/indirect record was erased.
+        derivedDataStatus:memoryRequired?"fenced-unverified":"not-scheduled",
+        // Deletion does not inspect provider receipts or settle a possible charge.
+        providerSettlement:"unverified"
+      };
     });
   }
   // Read-side migration primitive for the same canonical tombstone. Metadata

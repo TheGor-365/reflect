@@ -178,10 +178,10 @@ for(const alternative of ["bootstrap","dispatcher"]){
         const result=await requestDeletion(route);
         const ownerWrites=f.writes.filter(path=>!path.startsWith(replayRoot));
         if(mode==="active"){
-          assert.deepEqual(result,{status:200,body:{status:"revoked"}});
+          assert.deepEqual(result,{status:200,body:{status:"revoked",retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"}});
           assert.equal(f.docs.has(session),false);
           assert.equal(f.docs.get(sessionMarker).provenanceRevoked,true);
-          assert.deepEqual(f.docs.get(job),{schemaVersion:1,uid,sessionId,status:"pending"});
+          assert.deepEqual(f.docs.get(job),{schemaVersion:1,uid,sessionId,status:"pending",memoryCleanupRequired:true});
           assert.equal(f.docs.get(quota).count,1);
           assert.equal(f.reads.filter(path=>path===accountMarker).length,2);
         }else{

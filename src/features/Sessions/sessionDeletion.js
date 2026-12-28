@@ -36,6 +36,11 @@ export async function deleteOwnerSession(ownerId, sessionId, assertCurrent = () 
     }
     assertCurrent();
     transaction.delete(sessionRef);
-    return sessionId;
+    return Object.freeze({
+      status: 'revoked',
+      retentionStatus: 'not-scheduled',
+      derivedDataStatus: 'not-scheduled',
+      providerSettlement: 'unverified'
+    });
   });
 }

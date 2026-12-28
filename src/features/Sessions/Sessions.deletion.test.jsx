@@ -39,7 +39,7 @@ function Harness({ libraryRequested = false, initial = EXISTING.id,
 }
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.deleted.mockResolvedValue('saved-eric-session');
+  mocks.deleted.mockResolvedValue({status:'revoked',retentionStatus:'pending',derivedDataStatus:'fenced-unverified',providerSettlement:'unverified'});
 });
 test('ellipsis opens session deletion without mutation; confirmed action deletes one owner path', async () => {
   render(<Harness/>);
@@ -47,12 +47,15 @@ test('ellipsis opens session deletion without mutation; confirmed action deletes
   fireEvent.click(screen.getByRole('menuitem', { name: 'Удалить сеанс' }));
   expect(screen.getByRole('alertdialog', { name: 'Удалить сеанс?' })).toBeInTheDocument();
   expect(mocks.deleted).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Удалить навсегда' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Удалить сеанс' }));
   await waitFor(() => expect(mocks.deleted)
     .toHaveBeenCalledExactlyOnceWith('eric-owner', 'saved-eric-session'));
   expect(mocks.ai).not.toHaveBeenCalled();
   await waitFor(() => expect(screen.getByRole('heading', { name: 'Новый сеанс' }))
     .toBeInTheDocument());
+  expect(screen.getByRole('status', { name: 'Результат удаления сеанса' })).toBeInTheDocument();
+  expect(screen.getByText(/Очередь очистки ожидает обработки/)).toBeInTheDocument();
+  expect(screen.getByText(/Состояние возможного списания AI не проверено/)).toBeInTheDocument();
 });
 test('library card exposes a quiet delete action and keeps linked goals', async () => {
   render(<Harness libraryRequested goals={[{
@@ -67,6 +70,19 @@ test('library card exposes a quiet delete action and keeps linked goals', async 
   expect(mocks.deleted).not.toHaveBeenCalled();
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
 });
+test('library deletion displays the same authoritative cleanup disposition after the card disappears', async () => {
+  render(<Harness libraryRequested/>);
+  fireEvent.click(screen.getByRole('button', {
+    name: 'Удалить сеанс: Нервничаю перед заказами'
+  }));
+  fireEvent.click(screen.getByRole('button', { name: 'Удалить сеанс' }));
+  expect(await screen.findByRole('status', {
+    name: 'Результат удаления сеанса'
+  })).toBeInTheDocument();
+  expect(screen.getByText(/Производные данные остаются закрыты защитным ограничением/)).toBeInTheDocument();
+  expect(mocks.ai).not.toHaveBeenCalled();
+});
+
 test.each([
   {
     label: 'ambiguous',
@@ -109,7 +125,7 @@ test.each([
   }));
 
   fireEvent.click(screen.getByRole('button', {
-    name: 'Удалить навсегда'
+    name: 'Удалить сеанс'
   }));
 
   await waitFor(() => {
@@ -171,7 +187,7 @@ test('R9.2.4C-D: archive arriving while confirm dialog is open prevents deletion
   fireEvent.click(screen.getByRole('menuitem', { name: 'Удалить сеанс' }));
   expect(screen.getByRole('alertdialog')).toBeInTheDocument();
   rerender(<Harness session={{ ...EXISTING, archivedAt: { seconds: 1730000000 } }}/>);
-  fireEvent.click(screen.getByRole('button', { name: 'Удалить навсегда' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Удалить сеанс' }));
   expect(screen.getByRole('alert')).toHaveTextContent('Сеанс перемещён в архив');
   expect(mocks.deleted).not.toHaveBeenCalled();
   expect(mocks.ai).not.toHaveBeenCalled();
@@ -189,7 +205,7 @@ test('C1 confirmed session delete holds owner fence and cannot report stale succ
   fireEvent.click(screen.getByRole('button',{name:'Инструменты сеанса'}));
   fireEvent.click(screen.getByRole('menuitem',{name:'Удалить сеанс'}));
   expect(mocks.deleted).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button',{name:'Удалить навсегда'}));
+  fireEvent.click(screen.getByRole('button',{name:'Удалить сеанс'}));
   await waitFor(()=>expect(mocks.deleted).toHaveBeenCalledOnce());
   expect(mocks.deleted).toHaveBeenCalledWith('eric-owner',EXISTING.id,expect.any(Function));
   await act(async()=>{drain=scope.sealAndDrain('eric-owner').then(()=>{drained=true;});});

@@ -196,7 +196,7 @@ test("queued offline edits and paired recreation cannot resurrect a source revok
      assert.equal((await db.doc(kept).get()).data().title,"keep");
      assert.deepEqual((await db.doc(revision).get()).data(),{version:2});
      // Trusted deletion races against the disconnected same-UID client.
-     assert.deepEqual(await retention.revokeAndDeleteSession({confirmed:true,sessionId:sid},{uid:owner.uid}),{revoked:true});
+     assert.deepEqual(await retention.revokeAndDeleteSession({confirmed:true,sessionId:sid},{uid:owner.uid}),{revoked:true,retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"});
      assert.equal((await db.doc(path).get()).exists,false);
      assert.equal((await db.doc(tomb).get()).data().provenanceRevoked,true);
      assert.deepEqual((await db.doc(revision).get()).data(),{version:3});

@@ -24,7 +24,12 @@ beforeEach(() => {
 });
 
 test('deletes exactly one existing, non-archived owner session transactionally', async () => {
-  await expect(deleteOwnerSession('eric-uid', 'session-a')).resolves.toBe('session-a');
+  await expect(deleteOwnerSession('eric-uid', 'session-a')).resolves.toEqual({
+    status: 'revoked',
+    retentionStatus: 'not-scheduled',
+    derivedDataStatus: 'not-scheduled',
+    providerSettlement: 'unverified'
+  });
   expect(doc).toHaveBeenCalledOnce();
   const [db, ...path] = vi.mocked(doc).mock.calls[0];
   expect(db).toEqual({ kind: 'mocked-db' });
@@ -54,7 +59,12 @@ test('archived session cannot be deleted even after an earlier UI confirmation',
 
 test('legacy session without archivedAt is still eligible for confirmed deletion', async () => {
   documentState = { title: 'Legacy' };
-  await expect(deleteOwnerSession('eric-uid', 'session-a')).resolves.toBe('session-a');
+  await expect(deleteOwnerSession('eric-uid', 'session-a')).resolves.toEqual({
+    status: 'revoked',
+    retentionStatus: 'not-scheduled',
+    derivedDataStatus: 'not-scheduled',
+    providerSettlement: 'unverified'
+  });
   expect(tx.delete).toHaveBeenCalledOnce();
 });
 

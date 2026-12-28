@@ -48,7 +48,7 @@ test("candidate rules block direct session delete and revoked ID reuse; preserve
    await assert.rejects(fs.getDoc(fs.doc(alice.store,guard.path)),denied);
    await assert.rejects(fs.setDoc(fs.doc(alice.store,guard.path),{provenanceRevoked:false}),denied);
    const retention=createProvenanceRetention({db,projectId:"reflect-ai-staging",deleteField:()=>FieldValue.delete()});
-   assert.deepEqual(await retention.revokeAndDeleteSession({sessionId:"s1",confirmed:true},{uid:alice.uid}),{revoked:true});
+   assert.deepEqual(await retention.revokeAndDeleteSession({sessionId:"s1",confirmed:true},{uid:alice.uid}),{revoked:true,retentionStatus:"pending",derivedDataStatus:"not-scheduled",providerSettlement:"unverified"});
    // A revoked root must be inaccessible even when physically absent.
    // Admin read proves absence; owner SDK must fail closed, not return a snapshot.
    assert.equal((await db.doc(session.path).get()).exists,false);
@@ -199,7 +199,7 @@ test("trusted deletion composition with real demo Auth and Firestore, synthetic 
    assert.equal((await session.get()).exists,true);
    await flag.set({enabled:false,ownerEnabled:true,scope:"owner-only-v1",ownerUid:uid});
    const token=fresh();
-   assert.deepEqual(await invoke(token),{status:200,output:{status:"revoked"}});
+   assert.deepEqual(await invoke(token),{status:200,output:{status:"revoked",retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"}});
    assert.equal((await invoke(token)).status,401);
    assert.equal((await session.get()).exists,false);
    assert.equal((await marker.get()).data().provenanceRevoked,true);
@@ -207,7 +207,7 @@ test("trusted deletion composition with real demo Auth and Firestore, synthetic 
      schemaVersion:1,ownerId:uid,state:"source-cleanup-unverified"
    });
    assert.equal((await job.get()).data().status,"pending");
-   assert.deepEqual(await invoke(fresh()),{status:200,output:{status:"revoked"}});
+   assert.deepEqual(await invoke(fresh()),{status:200,output:{status:"revoked",retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"}});
    assert.equal((await db.doc(QUOTA_ROOT+"/"+uid).get()).data().count,2);
    await realAuth.updateUser(uid,{disabled:true});
    assert.equal((await invoke(fresh())).status,401);
@@ -300,12 +300,12 @@ test("async dispatcher candidate with real demo Auth and Firestore, synthetic Ap
    assert.equal((await session.get()).exists,true);
    await flag.set({enabled:true});
    const token=fresh();
-   assert.deepEqual(await invoke(token),{status:200,output:{status:"revoked"}});
+   assert.deepEqual(await invoke(token),{status:200,output:{status:"revoked",retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"}});
    assert.equal((await invoke(token)).status,401);
    assert.equal((await session.get()).exists,false);
    assert.equal((await marker.get()).data().provenanceRevoked,true);
    assert.equal((await job.get()).data().status,"pending");
-   assert.deepEqual(await invoke(fresh()),{status:200,output:{status:"revoked"}});
+   assert.deepEqual(await invoke(fresh()),{status:200,output:{status:"revoked",retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"}});
    assert.equal((await db.doc(QUOTA_ROOT+"/"+uid).get()).data().count,2);
    await realAuth.updateUser(uid,{disabled:true});
    assert.equal((await invoke(fresh())).status,401);

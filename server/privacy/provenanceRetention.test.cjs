@@ -159,7 +159,7 @@ test("deletion atomically registers a private discoverable cleanup job", async (
  const {docs,service}=fixture();
  const path=JOB_ROOT+"/"+jobId("alice","s1");
  docs.set(live,{chatHistory:[]});
- assert.deepEqual(await service.revokeAndDeleteSession({sessionId:"s1",confirmed:true},{uid:"alice"}),{revoked:true});
+ assert.deepEqual(await service.revokeAndDeleteSession({sessionId:"s1",confirmed:true},{uid:"alice"}),{revoked:true,retentionStatus:"pending",derivedDataStatus:"not-scheduled",providerSettlement:"unverified"});
  assert.equal(docs.has(live),false);
  assert.equal(docs.get(root).provenanceRevoked,true);
  assert.deepEqual(docs.get(path),{schemaVersion:1,uid:"alice",sessionId:"s1",status:"pending"});
@@ -421,7 +421,7 @@ function deletionHttpFixture(overrides={}){
     verifyAuth:async()=>({uid:"alice"}),
     verifyAppCheck:async()=>({appId:DELETION_APP,alreadyConsumed:false}),
     authorizeAccount:async()=>true,rateLimit:async()=>{},
-    revoke:async(...args)=>{calls.push(args);return {revoked:true,private:"not public"};},
+    revoke:async(...args)=>{calls.push(args);return {revoked:true,retentionStatus:"pending",derivedDataStatus:"not-scheduled",providerSettlement:"unverified",private:"not public"};},
     ...overrides
   });
   async function invoke({body={confirmed:true,sessionId:"s1"},headers={},method="POST",url=DELETION_PATH}={}){
@@ -441,7 +441,7 @@ test("deletion HTTP binds verified principal and rejects forged body, origin and
   assert.equal((await invoke({method:"OPTIONS"})).status,204);
   assert.equal((await invoke({url:DELETION_PATH+"?x=1"})).status,404);
   assert.equal(calls.length,0);
-  assert.deepEqual(await invoke(),{status:200,output:{status:"revoked"}});
+  assert.deepEqual(await invoke(),{status:200,output:{status:"revoked",retentionStatus:"pending",derivedDataStatus:"not-scheduled",providerSettlement:"unverified"}});
   assert.deepEqual(calls,[[{confirmed:true,sessionId:"s1"},{uid:"alice"}]]);
   const replay=deletionHttpFixture({verifyAppCheck:async()=>({appId:DELETION_APP,alreadyConsumed:true})});
   assert.equal((await replay.invoke()).status,401);

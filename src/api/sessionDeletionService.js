@@ -58,11 +58,24 @@ export async function deleteSessionSecurely(ownerId, sessionId, assertCurrent = 
     assertCurrent();
     if (auth.currentUser !== user || user.uid !== ownerId || controller.signal.aborted)
       throw deletionError('unknown');
-    const exact = data && typeof data === 'object' && !Array.isArray(data) &&
+    const exactSuccess = data && typeof data === 'object' && !Array.isArray(data) &&
+      Object.keys(data).sort().join(',') ===
+        'derivedDataStatus,providerSettlement,retentionStatus,status';
+    const exactRefusal = data && typeof data === 'object' && !Array.isArray(data) &&
       Object.keys(data).length === 1;
-    if (exact && response.status === 200 && data.status === 'revoked') return sessionId;
+    if (exactSuccess && response.status === 200 && data.status === 'revoked' &&
+        ['pending','complete','attention'].includes(data.retentionStatus) &&
+        ['fenced-unverified','not-scheduled'].includes(data.derivedDataStatus) &&
+        data.providerSettlement === 'unverified') {
+      return Object.freeze({
+        status: data.status,
+        retentionStatus: data.retentionStatus,
+        derivedDataStatus: data.derivedDataStatus,
+        providerSettlement: data.providerSettlement
+      });
+    }
     const code = refusals.get(response.status);
-    if (exact && code && data.error === code) refusal = code;
+    if (exactRefusal && code && data.error === code) refusal = code;
     throw deletionError('unknown');
   } catch {
     // Never trust error properties supplied by network/token dependencies.

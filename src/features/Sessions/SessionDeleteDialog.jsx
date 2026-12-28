@@ -83,7 +83,7 @@ export default function SessionDeleteDialog({
           <button type="button" onClick={() => onConfirm?.()} disabled={busy}
             className="reflect-session-delete-confirm">
             <Trash2 size={15} aria-hidden="true"/>
-            {busy ? 'Удаление…' : 'Удалить навсегда'}
+            {busy ? 'Удаление…' : 'Удалить сеанс'}
           </button>
         </div>
       </div>

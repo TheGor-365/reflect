@@ -65,8 +65,16 @@ function createSessionPrivacyListener({verifyAuth,verifyAppCheck,authorizeAccoun
            new Set(ids).size!==ids.length||!(next===null||(ids.length>0&&next===ids.at(-1))))throw Error("invalid-result");
         return respond(res,200,{ids,nextAfter:next},true);
       }
-      if(result?.revoked!==true) throw Error("invalid-result");
-      return respond(res,200,{status:"revoked"},true);
+      if(result?.revoked!==true||
+         !["pending","complete","attention"].includes(result.retentionStatus)||
+         !["fenced-unverified","not-scheduled"].includes(result.derivedDataStatus)||
+         result.providerSettlement!=="unverified") throw Error("invalid-result");
+      return respond(res,200,{
+        status:"revoked",
+        retentionStatus:result.retentionStatus,
+        derivedDataStatus:result.derivedDataStatus,
+        providerSettlement:result.providerSettlement
+      },true);
     }catch(error){
       if(error?.message==="account-revoked") return respond(res,403,{error:"permission-denied"},true);
       if(error?.code==="resource-exhausted") return respond(res,429,{error:"resource-exhausted"},true);
