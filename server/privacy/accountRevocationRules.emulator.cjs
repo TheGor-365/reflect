@@ -125,7 +125,7 @@ test("account fence blocks revoked owner and composes active session and memory 
      runTransaction:(...args)=>db.runTransaction(...args)};
    const retention=createProvenanceRetention({db:facade,projectId:"reflect-ai-staging",
      deleteField:()=>FieldValue.delete(),requireDeletionFlag:true,accountFenceEnabled:true,isolateDerivedMemory:true});
-   assert.deepEqual(await retention.revokeAndDeleteSession({sessionId:sourceId,confirmed:true},{uid:alice.uid}),{revoked:true});
+   assert.deepEqual(await retention.revokeAndDeleteSession({sessionId:sourceId,confirmed:true},{uid:alice.uid}),{revoked:true,retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"});
    assert.equal((await db.doc(source).get()).exists,false);
    assert.deepEqual((await db.doc(revision).get()).data(),{version:prototypeIsolation?2:1});
    assert.equal((await db.doc(tombstone).get()).data().provenanceRevoked,true);

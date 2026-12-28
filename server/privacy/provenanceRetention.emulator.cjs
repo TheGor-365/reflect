@@ -47,7 +47,7 @@ test("R139 real Admin SDK: concurrent reply and atomic deletion cannot resurrect
   }
   assert.equal((await session.get()).exists, false);
   assert.equal((await guard.get()).data().provenanceRevoked, true);
-  assert.deepEqual(await retention.revokeAndDeleteSession({ sessionId, confirmed: true }, { uid }), { revoked: true });
+  assert.deepEqual(await retention.revokeAndDeleteSession({ sessionId, confirmed: true }, { uid }), {revoked:true,retentionStatus:"pending",derivedDataStatus:"not-scheduled",providerSettlement:"unverified"});
   const result = await retention.scrubDeletedSession({ sessionId }, { uid });
   assert.equal(result.done, true);
   const retained = (await receipt.get()).data();

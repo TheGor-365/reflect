@@ -477,7 +477,7 @@ test("C1 S3 trusted retention queue composes bounded memory cleanup without fals
    seed.set(turn,{billedPossible:true,provenance:{synthetic:true}});seed.set(acceptance,{synthetic:true});
    for(const ref of [diary,goal,unknown])seed.set(ref,{synthetic:true});
    await seed.commit();
-   assert.deepEqual(await retention.revokeAndDeleteSession({sessionId:sid,confirmed:true},{uid}),{revoked:true});
+   assert.deepEqual(await retention.revokeAndDeleteSession({sessionId:sid,confirmed:true},{uid}),{revoked:true,retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"});
    assert.equal((await source.get()).exists,false);
    assert.deepEqual((await job.get()).data(),{schemaVersion:1,uid,sessionId:sid,status:"pending",memoryCleanupRequired:true});
    await createProvenanceRetentionWorker(opts).runBatch({after:before(sid)});

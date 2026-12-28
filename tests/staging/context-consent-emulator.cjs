@@ -433,7 +433,7 @@ async function integratedMemoryReply(){
   }else{
    assert.equal(out.status,403);assert.deepEqual(out.body,{error:"permission-denied"});
    if(mode==="deleted"){
-    assert.deepEqual(deleteResult,{revoked:true});
+    assert.deepEqual(deleteResult,{revoked:true,retentionStatus:"pending",derivedDataStatus:"not-scheduled",providerSettlement:"unverified"});
     assert.equal((await session.get()).exists,false);
     assert.equal((await db.doc(root+"attemptOwners/"+identity.uid+"/sessions/"+sourceId).get()).data().provenanceRevoked,true);
    }else{

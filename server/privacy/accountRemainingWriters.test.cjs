@@ -35,7 +35,7 @@ test("revoked account cannot consume deletion quota or delete session",async()=>
 });
 test("active quota and session deletion succeed, later replay denied",async()=>{
  const f=fixture();assert.equal(await f.quota.rateLimit(uid),true);
- assert.deepEqual(await f.retention.revokeAndDeleteSession(body,{uid}),{revoked:true});
+ assert.deepEqual(await f.retention.revokeAndDeleteSession(body,{uid}),{revoked:true,retentionStatus:"pending",derivedDataStatus:"not-scheduled",providerSettlement:"unverified"});
  assert.equal(f.state.has(session),false);assert.equal(f.state.get(JOB_ROOT+"/"+jobId(uid,sid)).status,"pending");
  f.state.set(marker,{});const count=f.writes.length;
  await assert.rejects(f.retention.revokeAndDeleteSession(body,{uid}),/account-revoked/);assert.equal(f.writes.length,count);
