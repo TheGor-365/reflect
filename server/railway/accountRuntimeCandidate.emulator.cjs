@@ -63,7 +63,7 @@ test("A5.4 real SDK candidate consent list, preview, replay and revocation",{tim
   await derived.set({synthetic:true,sessionId:sourceId});
   const deletion=()=>post("/v1/privacy/session-deletion",{confirmed:true,sessionId:sourceId});
   const deleted=await deletion();
-  assert.equal(deleted.status,200);assert.deepEqual(deleted.body,{status:"revoked",retentionStatus:"pending",derivedDataStatus:"not-scheduled",providerSettlement:"unverified"});
+  assert.equal(deleted.status,200);assert.deepEqual(deleted.body,{status:"revoked",retentionStatus:"pending",derivedDataStatus:"fenced-unverified",providerSettlement:"unverified"});
   assert.equal((await session.get()).exists,false);
   assert.deepEqual((await revision.get()).data(),{version:1});
   assert.equal((await guard.get()).data().provenanceRevoked,true);
@@ -343,7 +343,7 @@ test("C1 S4 standard recovery distinguishes unread and observed charges after se
     }};
    }});
   const request={auth:{uid},app:{appId,alreadyConsumed:false},data:{requestId,sessionId,sourceTurnId,message,consent:{granted:true,scope:"one-message",version:CONSENT_VERSION}}};
-  await assert.rejects(()=>handler(request),{code:"permission-denied"});
+  await assert.rejects(()=>handler(request),{code:stage==="before-body"?"permission-denied":"unavailable"});
   assert.equal(calls,1);assert.equal((await session.get()).exists,false);
   assert.equal((await guard.get()).data().provenanceRevoked,true);
   const row=(await ledger.get()).data();
