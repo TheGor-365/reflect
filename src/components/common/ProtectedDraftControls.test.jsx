@@ -240,3 +240,18 @@ test('AD6.5c.3a queued autosave cannot write after recovery intent', async () =>
   expect(await screen.findByRole('status')).toHaveTextContent('Завершение удаления не подтверждено');
   expect(handle.write).not.toHaveBeenCalled();
 });
+
+test('directory suspension removes draft controls but retains acknowledged-write cleanup', async () => {
+  const ref=createRef();
+  const view=render(<ProtectedDraftControls {...props} ref={ref}/>);
+  unlockScoped();
+  await waitFor(()=>expect(handle.write).toHaveBeenCalledOnce());
+  view.rerender(<ProtectedDraftControls {...props} ref={ref} suspended/>);
+  expect(screen.queryByLabelText('Защищённый локальный черновик')).toBeNull();
+  expect(screen.queryByPlaceholderText('Минимум 12 символов')).toBeNull();
+  await act(async()=>{await ref.current.clearAfterCommit();});
+  expect(handle.discard).toHaveBeenCalledOnce();
+  view.rerender(<ProtectedDraftControls {...props} ref={ref}/>);
+  expect(screen.getByRole('button',{name:'Включить шифрование черновика'})).toBeInTheDocument();
+  expect(discardProtectedDraft).not.toHaveBeenCalled();
+});

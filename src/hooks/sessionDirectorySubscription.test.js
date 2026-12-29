@@ -28,7 +28,7 @@ beforeEach(()=>{
   abort=new AbortController();states=vi.fn();
   stop=undefined;
 });
-afterEach(()=>{stop?.();abort.abort();});
+afterEach(()=>{stop?.();abort.abort();vi.useRealTimers();});
 function start(){
   stop=subscribeSessionDirectory('alice',{signal:abort.signal,assertCurrent:()=>{},onState:states});
 }
@@ -38,19 +38,69 @@ describe('guarded directory live subscription',()=>{
     expect(listeners.map(l=>l.path)).toEqual([revision]);
     signal(null,{fromCache:true,hasPendingWrites:false});
     expect(f.read).not.toHaveBeenCalled();
-    expect(latest()).toMatchObject({data:[],loading:false,error:expect.any(String)});
+    expect(latest()).toEqual({data:[],loading:true,error:null});
     signal(null);await flush();
     expect(f.read).toHaveBeenCalledOnce();
     expect(listeners.map(l=>l.path)).toEqual([revision,root+'sessions/s1',root+'sessions/s2']);
     row('s1',{title:'cached'},{fromCache:true,hasPendingWrites:false});
     row('s2',{title:'two'});
-    expect(latest().data).toEqual([]);
+    expect(latest()).toEqual({data:[],loading:true,error:null});
     row('s1',{title:'one'});
     expect(latest()).toEqual({data:[{id:'s1',title:'one'},{id:'s2',title:'two'}],loading:false,error:null});
     row('s1',{title:'edited'});
     expect(latest().data[0].title).toBe('edited');
     signal(null);await flush();
     expect(f.read).toHaveBeenCalledOnce();
+  });
+  it('bounds cache-first revision confirmation without a directory request or cached data',async()=>{
+    vi.useFakeTimers();start();
+    signal({version:1},{fromCache:true,hasPendingWrites:false});
+    expect(latest()).toEqual({data:[],loading:true,error:null});
+    await vi.advanceTimersByTimeAsync(29999);
+    expect(latest().error).toBeNull();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(latest()).toMatchObject({data:[],loading:false,error:expect.any(String)});
+    expect(f.read).not.toHaveBeenCalled();
+    signal({version:1});await flush();
+    expect(latest()).toEqual({data:[],loading:false,error:null});
+  });
+  it('bounds initial row confirmation without publishing cache, partial rows or retry',async()=>{
+    vi.useFakeTimers();
+    f.read.mockResolvedValue(['s1','s2']);start();signal({version:1});await flush();
+    const first=find(root+'sessions/s1'),second=find(root+'sessions/s2');
+    row('s1',{title:'confirmed'});
+    second.next({...snapshot('s2',{title:'cached'},{fromCache:true,hasPendingWrites:false}),
+      data:()=>{throw Error('never inspect cache');}});
+    expect(latest()).toEqual({data:[],loading:true,error:null});
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(latest()).toMatchObject({data:[],loading:false,error:expect.any(String)});
+    expect(first.stop).toHaveBeenCalledOnce();expect(second.stop).toHaveBeenCalledOnce();
+    second.next(snapshot('s2',{title:'late'}));signal({version:1});await flush();
+    expect(f.read).toHaveBeenCalledOnce();expect(latest().data).toEqual([]);
+  });
+  it.each([false,true])('preserves a suspended owner workspace on local pending revision (cache=%s)',async fromCache=>{
+    f.read.mockResolvedValueOnce(['old']).mockResolvedValueOnce(['new','old']);
+    start();signal({version:1});await flush();row('old',{title:'old'});
+    const first=find(root+'sessions/old');
+    signal({version:2},{fromCache,hasPendingWrites:true});
+    expect(first.stop).toHaveBeenCalledOnce();
+    expect(latest()).toEqual({data:[],loading:true,error:null,directoryRefreshing:true});
+    expect(f.read).toHaveBeenCalledOnce();
+    signal({version:2});await flush();
+    row('old',{title:'cache'},{fromCache:true,hasPendingWrites:false});
+    row('new',{title:'new'});
+    expect(latest()).toEqual({data:[],loading:true,error:null,directoryRefreshing:true});
+    row('old',{title:'fresh'});
+    expect(latest()).toEqual({data:[{id:'new',title:'new'},{id:'old',title:'fresh'}],loading:false,error:null});
+  });
+  it('confirmed row going offline immediately fails closed',async()=>{
+    f.read.mockResolvedValue(['s1']);start();signal({version:1});await flush();
+    row('s1',{title:'private'});
+    row('s1',{title:'cache'},{fromCache:true,hasPendingWrites:false});
+    expect(latest()).toMatchObject({data:[],loading:false,error:expect.any(String)});
+    expect(latest().directoryRefreshing).toBeUndefined();
+    row('s1',{title:'fresh'});
+    expect(latest()).toEqual({data:[{id:'s1',title:'fresh'}],loading:false,error:null});
   });
   it('invalidates old listeners on create/delete and ignores late callbacks',async()=>{
     f.read.mockResolvedValueOnce(['old']).mockResolvedValueOnce(['new','old']).mockResolvedValueOnce(['new']);

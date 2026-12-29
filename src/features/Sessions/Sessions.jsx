@@ -44,7 +44,7 @@ import { ownerMutationOpen, runOwnerMutation } from '../../security/ownerMutatio
 import { BookOpen, BarChart2, MessageSquareText, ShieldCheck } from 'lucide-react';
 
 const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId, setCurrentSessionId, onStartNewSession, onOpenJourney, onOpenGoals, onOpenRecommendations, focusTurnId, returnGoalIntent = null,
-  libraryRequested = false, onCloseLibrary, onOpenLibrary, onSetArchived }) => {
+  libraryRequested = false, onCloseLibrary, onOpenLibrary, onSetArchived, directoryRefreshing = false }) => {
   const [userInput, setUserInput] = useState('');
   const [composerFocusRequest, setComposerFocusRequest] = useState(0);
   const [contextPreference, setContextPreference] = useState(null);
@@ -88,10 +88,11 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
   const writerBinding = useMemo(() => ({userId, ownerScope}), [userId, ownerScope]);
   const activeWriterBinding = useRef(writerBinding);
   activeWriterBinding.current = writerBinding;
-  // Default runtime retains the established persistence flow; explicit
-  // workspace admission additionally rejects obsolete/unmounted bindings.
+  // Legacy runtime retains its persistence flow. Protected directory and
+  // explicit owner admission reject an obsolete/unmounted writer binding.
+  const protectedDirectory = import.meta.env.VITE_ENABLE_REFLECT_SESSION_DIRECTORY === 'true';
   const currentWriter = () => ownerRef.current === userId &&
-    (ownerScope === undefined || activeWriterBinding.current === writerBinding) &&
+    ((ownerScope === undefined && !protectedDirectory) || activeWriterBinding.current === writerBinding) &&
     ownerMutationOpen(ownerScope, userId);
   const assertWriter = () => {
     if (!currentWriter()) throw Error('account-admission-blocked');
@@ -157,10 +158,10 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
   const messagePaneRef = useRef(null);
 
   const isNewSessionView = currentSessionId === 'new';
-  const savedSession = !isNewSessionView
+  const savedSession = !isNewSessionView && !directoryRefreshing
     ? sessions.find(session => session.id === currentSessionId) : null;
   // Bridge the short subscription delay after the first confirmed write.
-  const activeSession = savedSession || (
+  const activeSession = savedSession || (!protectedDirectory &&
     openingSession?.userId === userId && openingSession?.id === currentSessionId
       ? openingSession.session : null
   );
@@ -214,6 +215,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     ? manualModeSuggestion(userInput,effectiveSessionMode,ownerContext?.interactionMode):null;
   const handleSendMessage = async (e, review = null, suggestedMode = null) => {
     e?.preventDefault?.();
+    if (directoryRefreshing) return;
     if (isArchivedRecord(activeSession)) {
       setSendError('Сеанс находится в архиве. Восстановите его перед отправкой.');
       return;
@@ -296,7 +298,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
             () => requireSession('new'));
           durableSessionId = created.id;
           if (currentWriter()) {
-            setOpeningSession({
+            if (!protectedDirectory) setOpeningSession({
               userId: owner, id: durableSessionId,
               session: {
                 id: durableSessionId, title: created.title,
@@ -304,7 +306,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
                 chatHistory: [userTurn], recommendations: [], exercises: []
               }
             });
-            setCurrentSessionId(durableSessionId);
+            if (!protectedDirectory) setCurrentSessionId(durableSessionId);
           }
         } else {
           await runSessionEffect(() => appendDurableTurn(owner, durableSessionId, userTurn),
@@ -327,6 +329,13 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       // No nested lock around draft discard. Re-admit each external
       // effect after that await; a sealed workspace must not start Grok.
       if (!currentWriter()) return;
+      if (protectedDirectory && isNewSessionView) {
+        // The acknowledged first turn belongs to the previous draft surface.
+        // Select the saved ID only AFTER cleanup of that surface has settled;
+        // changing the surface earlier invalidates its encrypted controller.
+        if (!sameSession('new')) return;
+        setCurrentSessionId(durableSessionId);
+      }
       const assertDispatch = () => {
         assertWriter();
         // A new session's ID is set by this very send, possibly batched
@@ -870,7 +879,8 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
       if (currentWriter()) setIsDeleting(false);
     }
   };
-  const deletionDialog = deleteTarget?.ownerId === userId ? (
+  const deletionDialog = deleteTarget?.ownerId === userId &&
+    (!protectedDirectory || sessions.some(session => session.id === deleteTarget.id)) ? (
     <SessionDeleteDialog
       session={deleteTarget}
       linkedGoalCount={goals.filter(goal => goal.sessionId === deleteTarget.id).length}
@@ -915,7 +925,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
     setNavigationWarning('');
   }, [currentSessionId]);
 
-  if ((!activeSession && !isNewSessionView) || showLibrary || libraryRequested) {
+  if (!directoryRefreshing && ((!activeSession && !isNewSessionView) || showLibrary || libraryRequested)) {
     return (
       <>
       <SessionDeletionOutcome outcome={deletionOutcome}/>
@@ -936,8 +946,9 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
 
   return (
     <section className={`reflect-session-screen ${hasContext ? 'reflect-session-screen--context' : ''}`} aria-label="Рабочее пространство сеанса">
-      <SessionDeletionOutcome outcome={deletionOutcome}/>
+      {!directoryRefreshing && <SessionDeletionOutcome outcome={deletionOutcome}/>}
       <div className="reflect-session-chat">
+        {!directoryRefreshing && <>
         <div className="reflect-session-conversation-bar">
           <div className="reflect-session-heading">
             <h2>{isNewSessionView ? 'Новый сеанс' : sessionDisplayTitle(activeSession)}</h2>
@@ -1106,14 +1117,15 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
           </div>
         </div>
 
+        </>}
         <div className="reflect-session-compose-dock">
-          {modeChangePending && (
+          {!directoryRefreshing && modeChangePending && (
             <p className="reflect-mode-save-notice" role="status">
               <ReflectContentIcon kind="privacy" size={15}/>
               Применяю выбранный режим. Отправка возобновится после сохранения.
             </p>
           )}
-          {AI_SESSION_ENABLED && (
+          {!directoryRefreshing && AI_SESSION_ENABLED && (
             <div className="reflect-ai-send-consent">
               <SessionPrivacyDisclosure contextEnabled={Boolean(sessionMemoryReplyUiEnabled &&
                 ownerContext?.sessionContextEnabled && activeSession?.sessionContextEnabled !== false)}/>
@@ -1129,6 +1141,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
             </div>
           )}
           <SessionComposer
+            suspended={directoryRefreshing}
             value={userInput}
             focusRequest={composerFocusRequest}
             onChange={(value) => { noteSave.clearFeedback(); setSendError(''); setUserInput(value); }}
@@ -1146,7 +1159,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
             privacyNoticeId={AI_SESSION_ENABLED ? 'reflect-session-send-privacy' : undefined}
             error={sendError}
             draftControls={
-              <ProtectedDraftControls compact ref={sessionDraftRef} userId={userId}
+              <ProtectedDraftControls compact suspended={directoryRefreshing} ref={sessionDraftRef} userId={userId}
                 surface={currentSessionId ? `session-${currentSessionId}` : 'session-new'}
                 value={{ text: userInput }} onRestore={draft => setUserInput(draft.text)} />
             }
@@ -1154,7 +1167,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
         </div>
       </div>
 
-      {hasContext && (
+      {!directoryRefreshing && hasContext && (
         <aside className="reflect-session-context" aria-label="Результаты сеанса">
           {realRecommendations.length > 0 && (
             <InfoCard title="Рекомендации" content={realRecommendations}
@@ -1166,7 +1179,7 @@ const Sessions = ({ sessions = [], goals = [], profile, userId, currentSessionId
           ))}
         </aside>
       )}
-      {deletionDialog}
+      {!directoryRefreshing && deletionDialog}
     </section>
   );
 };

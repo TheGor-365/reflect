@@ -74,7 +74,7 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
   activeProfileBinding.current = profileBinding;
   const profileBusyRef = useRef(null);
 
-  const { data: sessions, loading: sessionsLoading, error: sessionsError } = useFirestore('sessions', userId);
+  const { data: sessions, loading: sessionsLoading, error: sessionsError, directoryRefreshing } = useFirestore('sessions', userId);
   const { data: goals, loading: goalsLoading, error: goalsError } = useFirestore('goals', userId);
   const { data: moods, loading: moodsLoading, error: moodsError } = useFirestore('moods', userId);
   const { data: diaryNotes, loading: notesLoading, error: notesError } = useFirestore('diaryNotes', userId);
@@ -490,8 +490,15 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
 
   // --- Render Logic ---
   const profileIsLoading = profileState.uid !== userId || profileState.status === 'loading';
-  const isLoadingData = sessionsLoading || goalsLoading || moodsLoading || notesLoading || profileIsLoading;
+  const otherDataLoading = goalsLoading || moodsLoading || notesLoading || profileIsLoading;
+  const isLoadingData = sessionsLoading || otherDataLoading;
   const readError = sessionsError || goalsError || moodsError || notesError || profileState.error;
+  // Keep the owner-bound operation state alive only during an explicitly
+  // identified directory revalidation, not an auth/permission/initial-load
+  // failure. Render no private content or active controls until fresh.
+  const pauseSessionWorkspace = directoryRefreshing === true && sessionsLoading &&
+    !otherDataLoading && !readError && activeTab === 'sessions' &&
+    !showProfileModal && profileState.status === 'ready';
 
   if (!isAuthReady) return <Loader />;
 
@@ -508,7 +515,7 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
     return <LoadErrorView message={authError || 'Авторизация пока недоступна. Повторите попытку позже.'} />;
   }
 
-  if (isLoadingData) return <Loader />;
+  if (isLoadingData && !pauseSessionWorkspace) return <Loader />;
 
   if (readError) return <LoadErrorView message={readError} />;
 
@@ -662,7 +669,9 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
           onOpenSource={openJourneySource}
         />;
       case 'sessions':
-        return <Sessions 
+        return <Sessions
+          key={userId}
+          directoryRefreshing={pauseSessionWorkspace}
           sessions={sessions} 
           goals={goals}
           profile={profile}
@@ -690,20 +699,21 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
 
   return (
     <div className="reflect-app min-h-screen font-sans" data-theme={theme}>
-      {showAccountModal && !deletionRequested && (
+      {pauseSessionWorkspace && <Loader />}
+      {!pauseSessionWorkspace && showAccountModal && !deletionRequested && (
         <AccountAccess user={user} hasLocalData={hasLocalData}
           guestProfileOnly={guestProfileOnly}
           deletionDemo={deletionDemo} onOpenDeletion={onOpenDeletion}
           onClose={() => setShowAccountModal(false)}
           onAccountChanged={account => refreshUser?.(account)} />
       )}
-      <a className="reflect-skip-link" href="#reflect-main">Перейти к содержимому</a>
+      {!pauseSessionWorkspace && <a className="reflect-skip-link" href="#reflect-main">Перейти к содержимому</a>}
 
-      {feedbackGoal?.feedbackBinding === profileBinding && <ChecklistFeedbackModal goal={feedbackGoal} onSave={handleSaveFeedback} onCancel={() => setFeedbackGoal(null)} />}
-      {(reflectionGoal || editingNote)?.editBinding === profileBinding && <ReflectionModal entry={reflectionGoal || editingNote} onSave={handleSaveReflection} onCancel={() => {setReflectionGoal(null); setEditingNote(null);}} />}
-      {viewingContent && <ContentModal content={viewingContent} onClose={() => setViewingContent(null)} />}
+      {!pauseSessionWorkspace && feedbackGoal?.feedbackBinding === profileBinding && <ChecklistFeedbackModal goal={feedbackGoal} onSave={handleSaveFeedback} onCancel={() => setFeedbackGoal(null)} />}
+      {!pauseSessionWorkspace && (reflectionGoal || editingNote)?.editBinding === profileBinding && <ReflectionModal entry={reflectionGoal || editingNote} onSave={handleSaveReflection} onCancel={() => {setReflectionGoal(null); setEditingNote(null);}} />}
+      {!pauseSessionWorkspace && viewingContent && <ContentModal content={viewingContent} onClose={() => setViewingContent(null)} />}
 
-      <Sidebar
+      {!pauseSessionWorkspace && <Sidebar
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
         activeTab={activeTab}
@@ -719,27 +729,28 @@ function AppWorkspace({ authState, deletionDemo, onOpenDeletion, deletionRequest
         onProfileClick={() => { setProfileSaveError(null); setShowProfileModal(true); }}
         onAccountClick={() => { setIsSidebarOpen(false); setShowAccountModal(true); }}
         accountLabel={user.isAnonymous ? 'Гостевой доступ' : 'Email подключён'}
-      />
+      />}
 
-      <div className="reflect-layout">
-        <Header
+      <div className="reflect-layout" hidden={pauseSessionWorkspace}
+        style={pauseSessionWorkspace ? {display:"none"} : undefined}>
+        {!pauseSessionWorkspace && <Header
           activeTab={activeTab}
           onMenuClick={() => setIsSidebarOpen(true)}
           theme={theme}
           onToggleTheme={() => setTheme(current => current === 'dark' ? 'light' : 'dark')}
           onOpenAiSettings={() => changeTab('aiSettings')}
-        />
+        />}
         <main className={`reflect-main reflect-workspace ${activeTab === 'sessions' ? 'reflect-main--sessions' : ''}`} id="reflect-main" tabIndex={-1}>
           {renderActiveTab()}
         </main>
       </div>
 
-      <MobileDock
+      {!pauseSessionWorkspace && <MobileDock
         activeTab={activeTab}
         currentSessionId={currentSessionId}
         changeTab={changeTab}
         handleNewSession={handleNewSession}
-      />
+      />}
     </div>
   );
 }

@@ -17,11 +17,12 @@ vi.mock('./sessionDirectorySubscription', () => ({ subscribeSessionDirectory: gu
 let handlers;
 let unsubscribe;
 function FirestoreHarness({ userId, collectionName = 'diaryNotes' }) {
-  const { data, loading, error } = useFirestore(collectionName, userId);
+  const { data, loading, error, directoryRefreshing } = useFirestore(collectionName, userId);
   return (
     <div>
       <span data-testid="records">{data.map((record) => record.title).join(',')}</span>
       <span data-testid="loading">{loading ? 'yes' : 'no'}</span>
+      <span data-testid="refreshing">{directoryRefreshing ? 'yes' : 'no'}</span>
       {error && <p role="alert">{error}</p>}
     </div>
   );
@@ -97,6 +98,9 @@ test('guarded sessions use only protected subscription and detach at scope closu
     const options=guarded.subscribe.mock.calls[0][1];
     act(()=>options.onState({data:[{title:'guarded'}],loading:false,error:null}));
     expect(screen.getByTestId('records')).toHaveTextContent('guarded');
+    act(()=>options.onState({data:[],loading:true,error:null,directoryRefreshing:true}));
+    expect(screen.getByTestId('records')).toBeEmptyDOMElement();
+    expect(screen.getByTestId('refreshing')).toHaveTextContent('yes');
     await act(async()=>{await scope.sealAndDrain('first');});
     expect(detach).toHaveBeenCalledOnce();
     expect(options.signal.aborted).toBe(true);

@@ -24,13 +24,14 @@ const SessionComposer = ({
   privacyNoticeId,
   draftControls = null,
   modeSuggestion = null,
-  onSuggestedSend
+  onSuggestedSend,
+  suspended = false
 }) => {
   const textareaRef = useRef(null);
   const sendButtonRef = useRef(null);
   const [replyAttention, setReplyAttention] = useState(false);
   const supportsSpeech = typeof window !== 'undefined' && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
-  const canSend = aiAvailable && !isLoading && !sendDisabled &&
+  const canSend = !suspended && aiAvailable && !isLoading && !sendDisabled &&
     diarySaveStatus !== 'saving' && Boolean(value.trim());
   const visibleSuggestion=canSend&&modeSuggestion&&onSuggestedSend?modeSuggestion:null;
   const lastSuggestion=useRef(null);
@@ -41,7 +42,7 @@ const SessionComposer = ({
   // Reply is visibly actionable: focus and a brief non-blocking highlight.
   // No prompt copying, automatic send, or draft replacement.
   useEffect(() => {
-    if (focusRequest <= 0 || isLoading || diarySaveStatus === 'saving') return;
+    if (suspended || focusRequest <= 0 || isLoading || diarySaveStatus === 'saving') return;
     const field = textareaRef.current;
     // Focusing the fixed composer must not scroll an overflow:hidden chat
     // parent. scrollIntoView also scrolls ancestors, hiding the transcript.
@@ -49,7 +50,7 @@ const SessionComposer = ({
     setReplyAttention(true);
     const timer = window.setTimeout(() => setReplyAttention(false), 850);
     return () => window.clearTimeout(timer);
-  }, [focusRequest, isLoading, diarySaveStatus]);
+  }, [focusRequest, isLoading, diarySaveStatus, suspended]);
 
   useLayoutEffect(() => {
     const field = textareaRef.current;
@@ -58,7 +59,7 @@ const SessionComposer = ({
     const contentHeight = field.scrollHeight;
     field.style.height = `${Math.min(248, Math.max(44, contentHeight))}px`;
     field.style.overflowY = contentHeight > 248 ? 'auto' : 'hidden';
-  }, [value]);
+  }, [value, suspended]);
 
   const handleKeyDown = (event) => {
     if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
@@ -70,9 +71,10 @@ const SessionComposer = ({
   return (
     <section className={`reflect-session-composer${replyAttention ? ' reflect-session-composer--reply-focus' : ''}`}
       aria-label="Поле ввода для сеанса">
-      {error && <p className="reflect-session-error" role="alert">{error}</p>}
-      <SaveFeedback status={diarySaveStatus} />
-      <form className="reflect-session-composer-form" onSubmit={onSubmit}>
+      {!suspended && error && <p className="reflect-session-error" role="alert">{error}</p>}
+      {!suspended && <SaveFeedback status={diarySaveStatus} />}
+      <form className="reflect-session-composer-form" onSubmit={suspended ? event => event.preventDefault() : onSubmit}>
+        {!suspended && <>
         <label className="sr-only" htmlFor="reflect-session-message">Сообщение для сеанса</label>
         <textarea
           id="reflect-session-message"
@@ -111,18 +113,19 @@ const SessionComposer = ({
             </div>
           </div>}
         </AnimatedRegion>
+        </>}
         <div className="reflect-session-composer-footer">
           <div className="reflect-session-composer-controls">
             {draftControls && (
               <details className="reflect-session-draft-settings">
-                <summary title="Настройки защищённого черновика"
+                {!suspended && <summary title="Настройки защищённого черновика"
                   aria-label="Настройки защищённого черновика">
                   <LockKeyhole size={18} aria-hidden="true" />
-                </summary>
+                </summary>}
                 <div className="reflect-session-draft-popover">{draftControls}</div>
               </details>
             )}
-            {onSaveToDiary && (
+            {!suspended && onSaveToDiary && (
               <button type="button" onClick={onSaveToDiary} disabled={!canSave}
                 className="reflect-session-save-note"
                 aria-label="Сохранить текст в дневник"
@@ -131,7 +134,7 @@ const SessionComposer = ({
                 <span>{diarySaveStatus === 'saving' ? 'Сохраняется…' : 'В дневник'}</span>
               </button>
             )}
-            {supportsSpeech && (
+            {!suspended && supportsSpeech && (
               <button type="button" onClick={onToggleRecording}
                 className={`reflect-session-control reflect-session-record ${isRecording ? 'reflect-session-record--on' : ''}`}
                 aria-label={isRecording ? 'Остановить диктовку' : 'Начать диктовку'}
@@ -140,11 +143,11 @@ const SessionComposer = ({
                 {isRecording ? <MicOff size={20} aria-hidden="true" /> : <Mic size={20} aria-hidden="true" />}
               </button>
             )}
-            <button type="submit" ref={sendButtonRef} disabled={!canSend}
+            {!suspended && <button type="submit" ref={sendButtonRef} disabled={!canSend}
               className="reflect-session-control reflect-session-send"
               aria-label="Отправить сообщение" title={aiAvailable ? 'Отправить сообщение' : 'ИИ пока недоступен'}>
               <ArrowUp size={22} aria-hidden="true" />
-            </button>
+            </button>}
           </div>
         </div>
       </form>

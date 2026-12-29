@@ -13,7 +13,7 @@ import { useOwnerDeletionScope } from '../../security/OwnerDeletionContext';
  * is stored in localStorage. All saves are serialized and checked for conflicts.
  */
 const ProtectedDraftControls = forwardRef(function ProtectedDraftControls({
-  userId, surface, value, onRestore, compact = false
+  userId, surface, value, onRestore, compact = false, suspended = false
 }, ref) {
   const scope = useOwnerDeletionScope();
   const [available, setAvailable] = useState(false);
@@ -199,6 +199,9 @@ const ProtectedDraftControls = forwardRef(function ProtectedDraftControls({
     }
   };
 
+  // Retain the bound controller for acknowledged-write cleanup, but no
+  // draft, phrase, controls or private state in the DOM while revalidating.
+  if (suspended) return null;
   return (
     <section className={`reflect-protected-draft${compact ? ' reflect-protected-draft--compact' : ''}`} aria-label="Защищённый локальный черновик">
       <div className="reflect-protected-draft-heading">

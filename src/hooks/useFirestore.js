@@ -94,5 +94,6 @@ export const useFirestore = (collectionName, userId) => {
     return { data: [], loading: Boolean(userId), error: null };
   }
 
-  return { data: state.data, loading: state.loading, error: state.error };
+  return { data: state.data, loading: state.loading, error: state.error,
+    ...(state.directoryRefreshing === true ? { directoryRefreshing: true } : {}) };
 };
