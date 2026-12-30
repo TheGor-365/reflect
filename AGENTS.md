@@ -1,6 +1,6 @@
 # Reflect — agent entry point
 
-Updated 2026-12-23. **Start with this file + [CURRENT](docs/release_control/CURRENT.md) and actual GitHub main HEAD.** No other full-file reading is required by default. This supersedes the former mandatory seven-document read, not product, safety or release rules.
+Updated 2026-12-30. **Start with actual GitHub main HEAD + this file + [CURRENT](docs/release_control/CURRENT.md) + [MVP_PROGRESS](docs/release_control/MVP_PROGRESS.md).** No other full-file reading is required by default. This supersedes the former mandatory seven-document read, not product, safety or release rules.
 
 ## One delivery line
 - Repository TheGor-365/reflect; `main` only active integration/development line. One active task in CURRENT. Historic PRs/branches, retained local archives and immutable deployment pins are evidence/recovery sources only. No new competing branches, blind merges, force, rewriting shared history or deletion of older assets/worktrees without owner approval.
@@ -24,4 +24,9 @@ Always preserve owner/auth/App Check isolation, source-specific consent/revocati
 - [FEATURE_REGISTER](docs/release_control/FEATURE_REGISTER.md): affected capability rows only; [RELEASE_MATRIX](docs/release_control/RELEASE_MATRIX.md): exact scope/commit evidence lookup only. [LAUNCH_PILOT](docs/release_control/LAUNCH_PILOT.md): release decision, not another roadmap.
 - Full prior binding owner decisions preserved verbatim in [immutable AGENTS snapshot](https://github.com/TheGor-365/reflect/blob/d2792ee64a06ac7ca1edd25a24ea9a5985898560/AGENTS.md); apply relevant detailed product/safety requirements if not reproduced here. Its superseded bulk-read/manual-only operational rules are not active. [Prior CURRENT](https://github.com/TheGor-365/reflect/blob/d2792ee64a06ac7ca1edd25a24ea9a5985898560/docs/release_control/CURRENT.md) is exact evidence/residual reference, not a task queue.
 
-Russian communication. At handoff: actual SHA, changed outcome, evidence and limits, one next action. Ask owner only when genuinely needed; no restatement of recorded decisions.
+## Same contract across models and chats
+- Instant and reasoning models discover actual tools; connector-first, not terminal by default. Use existing exact CI/patch/artifact results before launching work. No duplicate operation due to quota/model switch. One writer; resume pending exact step, reconcile concurrent HEAD changes, no overwrite. Read only affected evidence.
+- Product acceptance is the end of a vertical slice, not code/CI/HTTP alone. Do not move to unrelated work while acceptance is pending unless a concrete blocker and exit condition or approved isolation is recorded. Reuse green evidence within unchanged affected boundary; targeted changed/risk checks and final applicable exact candidate regression remain mandatory.
+- MVP_PROGRESS is the only observation ledger (never another queue): stable acceptance points, A=1 and Q/O/B=0, percentages derived from accepted/total. Update with new acceptance or genuine invalidation, not on every message. At each delivery iteration give three compact tables: ready blocks, active block criteria/status/%, remaining blocks and aggregate paid/core progress + delta and GO/NO-GO. No fabricated percent or new tests to fill tables. See EXECUTION model-independent operating contract.
+
+Russian communication. At handoff: actual SHA, changed outcome, evidence and limits, existing pending job/patch/artifact/required approval if any, one next action. Ask owner only when genuinely needed; no restatement of recorded decisions.
